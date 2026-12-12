@@ -31,6 +31,9 @@ namespace dovaky
             muteParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "mute"));
             lenParams[(size_t) l]    = apvts.getRawParameterValue (paramId (l, "len"));
             fadeParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "fade"));
+            lenMsParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "lenms"));
+            startParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "start"));
+            curveParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "curve"));
         }
         swingParam = apvts.getRawParameterValue ("swing");
         lengthParam = apvts.getRawParameterValue ("length");
@@ -72,6 +75,19 @@ namespace dovaky
                 juce::ParameterID { paramId (l, "fade"), 2 }, name + " Fondu",
                 juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
                 juce::AudioParameterFloatAttributes().withLabel ("%")));
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { paramId (l, "lenms"), 3 }, fr ("Piste ") + juce::String (l + 1) + fr (" Durée libre"),
+                juce::NormalisableRange<float> (5.0f, 4000.0f, 1.0f, 0.35f), 250.0f,
+                juce::AudioParameterFloatAttributes().withLabel ("ms")));
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { paramId (l, "start"), 3 }, fr ("Piste ") + juce::String (l + 1) + fr (" Début"),
+                juce::NormalisableRange<float> (0.0f, 1000.0f, 0.1f, 0.35f), 0.0f,
+                juce::AudioParameterFloatAttributes().withLabel ("ms")));
+            juce::StringArray curves;
+            for (int c = 0; c < numFadeCurves; ++c)
+                curves.add (juce::String::fromUTF8 (fadeCurveName (c)));
+            layout.add (std::make_unique<juce::AudioParameterChoice> (
+                juce::ParameterID { paramId (l, "curve"), 3 }, name + " Courbe du fondu", curves, curveLinear));
         }
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (
@@ -125,8 +141,9 @@ namespace dovaky
                 increments[(size_t) l] = samples[(size_t) l]->sampleRate / currentSampleRate
                                          * pitchToRatio (pitchParams[(size_t) l]->load());
             if (samples[(size_t) l] != nullptr)
-                shapes[(size_t) l] = makeVoiceShape (getLaneLengthBeats (l), getLaneFade (l), blockBpm, currentSampleRate,
-                                                     samples[(size_t) l]->buffer.getNumSamples() / increments[(size_t) l]);
+                shapes[(size_t) l] = makeVoiceShape (getShapeSettings (l), blockBpm, currentSampleRate,
+                                                     samples[(size_t) l]->sampleRate,
+                                                     samples[(size_t) l]->buffer.getNumSamples(), increments[(size_t) l]);
             gains[(size_t) l] = decibelsToGain (volumeParams[(size_t) l]->load());
             muted[(size_t) l] = muteParams[(size_t) l]->load() > 0.5f;
         }
@@ -314,6 +331,26 @@ namespace dovaky
         return true;
     }
 
+    ShapeSettings DovakyBeatProcessor::getShapeSettings (int lane) const
+    {
+        const auto i = (size_t) lane;
+        const int choice = (int) std::round (lenParams[i]->load());
+        ShapeSettings s;
+        s.startMs = startParams[i]->load();
+        s.lengthBeats = lengthChoiceBeats (choice);
+        s.lengthMs = choice == freeLengthChoice ? (double) lenMsParams[i]->load() : 0.0;
+        s.fadePercent = fadeParams[i]->load();
+        s.curve = (int) std::round (curveParams[i]->load());
+        return s;
+    }
+
+    SampleData::Ptr DovakyBeatProcessor::getSample (int lane) const
+    {
+        const auto& l = lanes[(size_t) lane];
+        const juce::SpinLock::ScopedLockType sl (l.lock);
+        return l.current;
+    }
+
     juce::String DovakyBeatProcessor::getLanePack (int lane) const
     {
         SampleEntry entry;
@@ -449,8 +486,7 @@ namespace dovaky
             out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
             out.volumeDb = volumeParams[(size_t) l]->load();
             out.muted = muteParams[(size_t) l]->load() > 0.5f;
-            out.lengthBeats = getLaneLengthBeats (l);
-            out.fadePercent = getLaneFade (l);
+            out.shape = getShapeSettings (l);
         }
 
         // On abandonne une demande precedente restee sans reponse.

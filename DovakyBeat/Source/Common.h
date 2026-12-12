@@ -22,18 +22,21 @@ namespace dovaky
     inline int stepsForBars (int bars) { return juce::jlimit (1, numBars, bars) * stepsPerBar; }
     inline double beatsForBars (int bars) { return stepsForBars (bars) * beatsPerStep; }
 
-    /** Duree d'un son (parametre "len" de chaque piste), du plus court au sample entier. */
-    constexpr int numLengthChoices = 9;
-    constexpr int fullLengthChoice = numLengthChoices - 1;
-    inline double lengthChoiceBeats (int choice)    // 0 = sample entier
+    /** Duree d'un son (parametre "len" de chaque piste) : valeurs calees sur le tempo, sample entier,
+        ou duree libre en millisecondes (parametre "lenms"). */
+    constexpr int numLengthChoices = 10;
+    constexpr int fullLengthChoice = 8;
+    constexpr int freeLengthChoice = 9;
+    constexpr int numTempoLengthChoices = 8;   // indices 0..7 : durees en temps
+    inline double lengthChoiceBeats (int choice)    // 0 = pas une duree en temps (entier ou libre)
     {
-        static const double beats[numLengthChoices] = { 1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 3, 1.0 / 2, 3.0 / 4, 1.0, 2.0, 0.0 };
+        static const double beats[numLengthChoices] = { 1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 3, 1.0 / 2, 3.0 / 4, 1.0, 2.0, 0.0, 0.0 };
         return beats[juce::jlimit (0, numLengthChoices - 1, choice)];
     }
     inline const char* lengthChoiceName (int choice)
     {
         static const char* names[numLengthChoices] = { "1/16 temps", "1/8 temps", "1/4 temps", "1/3 temps", "1/2 temps",
-                                                       "3/4 temps", "1 temps", "2 temps", "Entier" };
+                                                       "3/4 temps", "1 temps", "2 temps", "Entier", "Libre" };
         return names[juce::jlimit (0, numLengthChoices - 1, choice)];
     }
 
@@ -43,6 +46,37 @@ namespace dovaky
     constexpr int accentVelocity  = 127;
     /** Note MIDI d'entree de la premiere piste (C1) ; les suivantes montent d'un demi-ton. */
     constexpr int firstLaneMidiNote = 36;
+
+    /** Courbe du fondu de sortie. */
+    enum FadeCurve { curveLinear = 0, curveFast, curveSlow, numFadeCurves };
+    inline const char* fadeCurveName (int curve)
+    {
+        static const char* names[numFadeCurves] = { "Linéaire", "Rapide", "Lente" };
+        return names[juce::jlimit (0, numFadeCurves - 1, curve)];
+    }
+    /** Gain pendant le fondu ; x = part du fondu qui reste (1 = debut du fondu, 0 = fin). */
+    inline float fadeCurveGain (int curve, float x)
+    {
+        x = juce::jlimit (0.0f, 1.0f, x);
+        switch (curve)
+        {
+            case curveFast: return x * x * x;                                  // chute vite, longue queue discrete
+            case curveSlow: { const float y = 1.0f - x; return 1.0f - y * y * y; }  // tient, puis tombe a la fin
+            default:        return x;
+        }
+    }
+
+    /** Reglages de forme d'une piste (editeur visuel + boutons DUREE / FONDU). */
+    struct ShapeSettings
+    {
+        double startMs = 0.0;       // debut du son, en ms du sample d'origine
+        double lengthBeats = 0.0;   // > 0 : duree calee sur le tempo
+        double lengthMs = 0.0;      // > 0 (si lengthBeats == 0) : duree libre
+        float fadePercent = 0.0f;   // part de la duree occupee par le fondu
+        int curve = curveLinear;
+
+        bool isNeutral() const { return startMs <= 0.0 && lengthBeats <= 0.0 && lengthMs <= 0.0 && fadePercent <= 0.0f; }
+    };
 
     enum StepState : uint8_t { stepOff = 0, stepOn = 1, stepAccent = 2 };
 

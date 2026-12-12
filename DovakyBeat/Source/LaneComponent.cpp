@@ -127,6 +127,10 @@ namespace dovaky
         play.onClick = [this] { processor.preview (lane); };
         lock.setClickingTogglesState (true);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
+        shapeButton.setIconColour (colour);
+        shapeButton.onClick = [this] { if (onEditShape) onEditShape (lane); };
+        addAndMakeVisible (shapeButton);
+
         samePack.setClickingTogglesState (true);
         samePack.onClick = [this] { processor.setSamePack (lane, samePack.getToggleState()); refresh(); };
         addAndMakeVisible (samePack);
@@ -186,7 +190,13 @@ namespace dovaky
             processor.apvts, DovakyBeatProcessor::paramId (lane, "mute"), mute);
         volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
         pitch.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
-        length.textFromValueFunction = [] (double v) { return juce::String::fromUTF8 (lengthChoiceName ((int) std::round (v))); };
+        length.textFromValueFunction = [this] (double v)
+        {
+            const int choice = (int) std::round (v);
+            if (choice == freeLengthChoice)
+                return fr ("Libre · ") + juce::String (juce::roundToInt (processor.getShapeSettings (lane).lengthMs)) + " ms";
+            return juce::String::fromUTF8 (lengthChoiceName (choice));
+        };
         fade.textFromValueFunction = [] (double v) { return juce::String ((int) v) + " %"; };
 
         addAndMakeVisible (grid);
@@ -263,6 +273,7 @@ namespace dovaky
                           juce::dontSendNotification);
 
         lock.setToggleState (processor.isLocked (lane), juce::dontSendNotification);
+        updateShapeIndicator();
 
         const auto pack = processor.getLanePack (lane);
         samePack.setToggleState (processor.isSamePack (lane), juce::dontSendNotification);
@@ -273,6 +284,13 @@ namespace dovaky
               + (processor.isSamePack (lane) && total > 0 ? fr (" (") + juce::String (total) + fr (" sons)") : juce::String()));
         if (filter.getText() != processor.getFilter (lane) && ! filter.hasKeyboardFocus (true))
             filter.setText (processor.getFilter (lane), juce::dontSendNotification);
+    }
+
+    void LaneComponent::updateShapeIndicator()
+    {
+        const bool shaped = ! processor.getShapeSettings (lane).isNeutral();
+        if (shapeButton.getToggleState() != shaped)
+            shapeButton.setToggleState (shaped, juce::dontSendNotification);
     }
 
     void LaneComponent::paint (juce::Graphics& g)
@@ -324,6 +342,8 @@ namespace dovaky
         position.setBounds (top.removeFromRight (56));
         top.removeFromRight (4);
         samePack.setBounds (top.removeFromRight (28));
+        top.removeFromRight (4);
+        shapeButton.setBounds (top.removeFromRight (28));
         top.removeFromRight (6);
         sampleName.setBounds (top);
 

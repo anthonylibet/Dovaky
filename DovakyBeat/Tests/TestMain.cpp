@@ -553,16 +553,69 @@ public:
         formats.registerBasicFormats();
 
         beginTest ("forme d'un son");
-        auto sh = makeVoiceShape (0.5, 0.0f, 120.0, 48000.0, 48000.0);
+        auto beats = [] (double b, float fade = 0.0f) { ShapeSettings st; st.lengthBeats = b; st.fadePercent = fade; return st; };
+        auto sh = makeVoiceShape (beats (0.5), 120.0, 48000.0, 48000.0, 48000, 1.0);
         expectEquals (sh.length, 12000);                 // 1/2 temps a 120 BPM
         expectEquals (sh.fade, 144);                     // 3 ms anti-clic
-        expect (! makeVoiceShape (0.0, 0.0f, 120.0, 48000.0, 1000.0).isActive());
-        expect (! makeVoiceShape (2.0, 0.0f, 120.0, 48000.0, 1000.0).isActive(), "plus long que le sample : entier");
-        sh = makeVoiceShape (0.0, 50.0f, 120.0, 48000.0, 1000.0);
+        expect (! makeVoiceShape (ShapeSettings {}, 120.0, 48000.0, 48000.0, 1000, 1.0).changesSound());
+        expect (! makeVoiceShape (beats (2.0), 120.0, 48000.0, 48000.0, 1000, 1.0).isActive(), "plus long que le sample : entier");
+        sh = makeVoiceShape (beats (0.0, 50.0f), 120.0, 48000.0, 48000.0, 1000, 1.0);
         expectEquals (sh.length, 1000);
         expectEquals (sh.fade, 500);
         expectEquals (juce::String (lengthChoiceName (fullLengthChoice)), juce::String ("Entier"));
+        expectEquals (juce::String (lengthChoiceName (freeLengthChoice)), juce::String ("Libre"));
         expectEquals (lengthChoiceBeats (4), 0.5);
+
+        beginTest ("debut decale, duree libre en ms, courbes de fondu");
+        {
+            ShapeSettings st;
+            st.startMs = 100.0;                          // saute l'attaque : 4800 echantillons
+            sh = makeVoiceShape (st, 120.0, 48000.0, 48000.0, 48000, 1.0);
+            expectEquals (sh.start, 4800);
+            expect (sh.changesSound() && ! sh.isActive());
+            st.lengthMs = 50.0;                          // 50 ms = 2400 echantillons
+            sh = makeVoiceShape (st, 120.0, 48000.0, 48000.0, 48000, 1.0);
+            expectEquals (sh.length, 2400);
+            st.startMs = 990.0;                          // il ne reste que 10 ms : on joue jusqu'a la fin
+            expect (! makeVoiceShape (st, 120.0, 48000.0, 48000.0, 48000, 1.0).isActive());
+            sh = makeVoiceShape (beats (0.5), 120.0, 48000.0, 48000.0, 48000, 2.0);   // transpose d'une octave
+            expectEquals (sh.length, 12000, "la duree calee sur le tempo ne depend pas du pitch");
+
+            expectWithinAbsoluteError (fadeCurveGain (curveLinear, 0.5f), 0.5f, 1e-6f);
+            expectWithinAbsoluteError (fadeCurveGain (curveFast, 0.5f), 0.125f, 1e-6f);
+            expectWithinAbsoluteError (fadeCurveGain (curveSlow, 0.5f), 0.875f, 1e-6f);
+            expectEquals (fadeCurveGain (curveFast, 1.0f), 1.0f);
+            expectEquals (fadeCurveGain (curveSlow, 0.0f), 0.0f);
+            expect (ShapeSettings {}.isNeutral());
+            expect (! st.isNeutral());
+        }
+
+        beginTest ("sample exporte : debut, duree et courbe appliques");
+        {
+            LaneExport lane;
+            auto data = new SampleData();
+            data->sampleRate = 48000.0;
+            data->buffer.setSize (1, 48000);
+            for (int i = 0; i < 48000; ++i)
+                data->buffer.setSample (0, i, (float) i / 48000.0f);   // rampe : la valeur dit d'ou vient l'echantillon
+            lane.sample = data;
+            lane.shape.startMs = 250.0;
+            lane.shape.lengthMs = 100.0;
+            lane.shape.fadePercent = 50.0f;
+            lane.shape.curve = curveFast;
+            expect (lane.isShaped (120.0));
+            const auto out = renderShapedSample (lane, 120.0);
+            expectEquals (out.getNumSamples(), 4800);
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.25f, 1e-5f);          // commence a 250 ms
+            expectWithinAbsoluteError (out.getSample (0, 2399), 2399.0f / 48000.0f + 0.25f, 1e-5f);   // avant le fondu
+            const float mid = (12000.0f + 3600.0f) / 48000.0f;
+            expectWithinAbsoluteError (out.getSample (0, 3600), mid * 0.125f, 1e-4f);   // milieu du fondu "rapide"
+
+            LaneExport plain;
+            plain.sample = data;
+            expect (! plain.isShaped (120.0));
+            expectEquals (renderShapedSample (plain, 120.0).getNumSamples(), 48000);
+        }
 
         beginTest ("duree et fondu dans le plugin (kick qui s'arrete a la moitie du temps)");
         {
@@ -592,6 +645,26 @@ public:
             expectWithinAbsoluteError (out.getSample (0, 3000), 0.5f, 1e-3f);
             expectWithinAbsoluteError (out.getSample (0, 9000), 0.25f, 1e-3f);   // milieu du fondu
             expectWithinAbsoluteError (out.getSample (0, 12100), 0.0f, 1e-6f);
+
+            setParam (proc, "l1_curve", (float) curveSlow);
+            out = hit();
+            expectWithinAbsoluteError (out.getSample (0, 9000), 0.5f * 0.875f, 1e-3f);   // courbe lente : tient plus longtemps
+
+            setParam (proc, "l1_len", (float) freeLengthChoice);
+            setParam (proc, "l1_lenms", 100.0f);
+            setParam (proc, "l1_fade", 0.0f);
+            out = hit();
+            expectWithinAbsoluteError (out.getSample (0, 4000), 0.5f, 1e-3f);
+            expectWithinAbsoluteError (out.getSample (0, 4900), 0.0f, 1e-6f);   // 100 ms = 4800 echantillons
+
+            setParam (proc, "l1_start", 990.0f);             // il ne reste que 10 ms du sample
+            out = hit();
+            expectWithinAbsoluteError (out.getSample (0, 100), 0.5f, 1e-3f);
+            expectWithinAbsoluteError (out.getSample (0, 600), 0.0f, 1e-6f);
+            const auto st = proc.getShapeSettings (0);
+            expectWithinAbsoluteError (st.startMs, 990.0, 0.5);
+            expectWithinAbsoluteError (st.lengthMs, 100.0, 0.5);
+            expectEquals (st.curve, (int) curveSlow);
         }
 
         beginTest ("boucle sur 1 mesure / 4 mesures");
@@ -643,7 +716,7 @@ public:
             auto& kick = req.lanes[0];
             kick.name = "Kick";
             kick.sample = SampleData::load (writeTestSample (dir, "kick_long.wav", 48000, 0.5f, false), formats);
-            kick.lengthBeats = 0.5;
+            kick.shape.lengthBeats = 0.5;
             for (int s = 0; s < 16; s += 4) kick.steps[(size_t) s] = stepOn;
             req.lanes[1].name = "Clap";
             req.lanes[1].steps[20] = stepOn;              // mesure 2 seulement : hors boucle d'1 mesure
@@ -651,7 +724,7 @@ public:
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
             expectEquals (res.numTracks, 1);
-            expect (res.sampleFiles[0].getFileName().contains ("(raccourci)"));
+            expect (res.sampleFiles[0].getFileName().contains ("(forme)"));
             std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (res.sampleFiles[0]));
             expect (reader != nullptr);
             if (reader != nullptr)
@@ -779,7 +852,30 @@ static SamePackTests samePackTests;
 
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
-static int snapshot (const juce::File& png, bool withLibrary)
+/** Un kick synthetique (sinus qui descend et s'eteint) pour que la forme d'onde ressemble a quelque chose. */
+static juce::File writeSyntheticKick (const juce::File& dir, const juce::String& name)
+{
+    const int rate = 44100, length = rate * 6 / 10;
+    juce::AudioBuffer<float> b (1, length);
+    double phase = 0.0;
+    for (int i = 0; i < length; ++i)
+    {
+        const double t = i / (double) rate;
+        phase += juce::MathConstants<double>::twoPi * (45.0 + 110.0 * std::exp (-t * 30.0)) / rate;
+        const double env = std::exp (-t * 5.5) * juce::jmin (1.0, t * 2000.0);
+        b.setSample (0, i, (float) (0.9 * env * std::sin (phase)));
+    }
+    const auto file = dir.getChildFile (name);
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (file), rate, 1, 24, {}, 0));
+    if (w != nullptr)
+        w->writeFromAudioSampleBuffer (b, 0, length);
+    return file;
+}
+
+enum class SnapshotView { main, library, shape };
+
+static int snapshot (const juce::File& png, SnapshotView view)
 {
     const auto dir = juce::File::createTempFile ("dovaky-snap");
     dir.createDirectory();
@@ -787,23 +883,29 @@ static int snapshot (const juce::File& png, bool withLibrary)
     const char* names[] = { "TE_Kick_Hard_01.wav", "HandClap_Tight_04.wav", "KSHMR_HH_Closed_12.wav",
                             "OpenHat_Sizzle_03.wav", "Snare_Crack_07.wav", "Conga_Hi_02.wav" };
     for (int l = 0; l < numLanes; ++l)
-        proc.loadSample (l, writeTestSample (dir, names[l], 1000, 0.5f, false));
+        proc.loadSample (l, l == 0 ? writeSyntheticKick (dir, names[l])
+                                   : writeTestSample (dir, names[l], 1000, 0.5f, false));
     juce::Random r (7);
     auto pattern = defaultPattern();
     pattern[3] = randomLane (catOpenHat, r);
     proc.setPattern (pattern);
     proc.setLocked (2, true);
     proc.setSamePack (0, true);
-    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "length", 1.0f } })
+    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "length", 1.0f },
+                              { "l1_start", 8.0f }, { "l1_curve", (float) curveFast } })
     {
         auto* param = proc.apvts.getParameter (id);
         param->setValueNotifyingHost (param->convertTo0to1 (value));
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
-    if (withLibrary)
-        if (auto* e = dynamic_cast<DovakyBeatEditor*> (editor.get()))
+    if (auto* e = dynamic_cast<DovakyBeatEditor*> (editor.get()))
+    {
+        if (view == SnapshotView::library)
             e->openLibrary();
+        else if (view == SnapshotView::shape)
+            e->openShapeEditor (0);
+    }
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
@@ -823,7 +925,12 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
-        return snapshot (juce::File (juce::String (argv[2])), juce::String (argv[1]) == "--snapshot-library");
+    {
+        const juce::String mode (argv[1]);
+        return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
+                                                             : mode == "--snapshot-shape" ? SnapshotView::shape
+                                                                                          : SnapshotView::main);
+    }
 
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);

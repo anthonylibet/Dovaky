@@ -27,20 +27,30 @@ namespace dovaky
         return data;
     }
 
-    VoiceShape makeVoiceShape (double lengthBeats, float fadePercent, double bpm, double outputSampleRate, double sampleLengthOut)
+    VoiceShape makeVoiceShape (const ShapeSettings& settings, double bpm, double outputSampleRate,
+                               double sourceSampleRate, int sourceLength, double increment)
     {
         VoiceShape shape;
-        const double fadeFraction = juce::jlimit (0.0, 1.0, (double) fadePercent / 100.0);
-        double length = lengthBeats > 0.0 ? lengthBeats * 60.0 / juce::jmax (1.0, bpm) * outputSampleRate : -1.0;
+        shape.curve = settings.curve;
+        increment = juce::jmax (1.0e-6, increment);
+        shape.start = juce::jlimit (0, juce::jmax (0, sourceLength - 1), (int) std::round (settings.startMs * 0.001 * sourceSampleRate));
 
-        if (length < 0.0 || length >= sampleLengthOut)
+        const double remainingOut = (sourceLength - shape.start) / increment;   // ce qui reste a jouer, en sortie
+        const double fadeFraction = juce::jlimit (0.0, 1.0, (double) settings.fadePercent / 100.0);
+
+        double length = -1.0;
+        if (settings.lengthBeats > 0.0)
+            length = settings.lengthBeats * 60.0 / juce::jmax (1.0, bpm) * outputSampleRate;
+        else if (settings.lengthMs > 0.0)
+            length = settings.lengthMs * 0.001 * outputSampleRate;
+
+        if (length < 0.0 || length >= remainingOut)
         {
-            // Sample entier : seul le fondu (s'il y en a un) change quelque chose.
-            if (fadeFraction <= 0.0 || sampleLengthOut <= 0.0)
+            // Jusqu'a la fin du sample : seul le fondu (s'il y en a un) ajoute une enveloppe.
+            if (fadeFraction <= 0.0 || remainingOut <= 0.0)
                 return shape;
-            length = sampleLengthOut;
-            shape.length = juce::jmax (1, (int) std::round (length));
-            shape.fade = juce::jlimit (1, shape.length, (int) std::round (fadeFraction * length));
+            shape.length = juce::jmax (1, (int) std::round (remainingOut));
+            shape.fade = juce::jlimit (1, shape.length, (int) std::round (fadeFraction * remainingOut));
             return shape;
         }
 
@@ -56,7 +66,7 @@ namespace dovaky
         shape = sh;
         elapsed = 0;
         sample = (s != nullptr && s->buffer.getNumSamples() > 0) ? s : nullptr;
-        position = 0.0;
+        position = (double) sh.start;
         increment = juce::jmax (0.01, inc);
         gain = g;
         fadeLeft = -1;
@@ -108,7 +118,7 @@ namespace dovaky
                     return;
                 }
                 if (left < shape.fade)
-                    g *= (float) left / (float) shape.fade;
+                    g *= fadeCurveGain (shape.curve, (float) left / (float) shape.fade);
             }
             ++elapsed;
 

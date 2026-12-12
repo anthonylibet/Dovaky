@@ -12,7 +12,7 @@ namespace dovaky
 
     bool LaneExport::isShaped (double bpm) const
     {
-        return sample != nullptr && laneShape (*this, bpm, sample->sampleRate).isActive();
+        return sample != nullptr && laneShape (*this, bpm, sample->sampleRate).changesSound();
     }
 
     VoiceShape laneShape (const LaneExport& lane, double bpm, double sampleRate)
@@ -20,8 +20,8 @@ namespace dovaky
         if (lane.sample == nullptr)
             return {};
         const double increment = lane.sample->sampleRate / sampleRate * pitchToRatio ((float) lane.pitchSemitones);
-        return makeVoiceShape (lane.lengthBeats, lane.fadePercent, bpm, sampleRate,
-                               lane.sample->buffer.getNumSamples() / increment);
+        return makeVoiceShape (lane.shape, bpm, sampleRate, lane.sample->sampleRate,
+                               lane.sample->buffer.getNumSamples(), increment);
     }
 
     juce::AudioBuffer<float> renderShapedSample (const LaneExport& lane, double bpm)
@@ -30,25 +30,26 @@ namespace dovaky
             return {};
         const auto& src = lane.sample->buffer;
         const double sr = lane.sample->sampleRate;
-        // Forme calculee a la frequence du sample : Simpler rejouera la transposition, donc la duree
-        // en temps reel = duree en echantillons sources / (frequence * rapport de transposition).
+        // Forme calculee a la frequence du sample : Simpler rejouera la transposition, donc
+        // un echantillon "de sortie" correspond ici a "ratio" echantillons sources.
         const double ratio = pitchToRatio ((float) lane.pitchSemitones);
-        const auto shape = makeVoiceShape (lane.lengthBeats, lane.fadePercent, bpm, sr, src.getNumSamples() / ratio);
-        if (! shape.isActive())
+        const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, src.getNumSamples(), ratio);
+        if (! shape.changesSound())
         {
             juce::AudioBuffer<float> copy (src);
             return copy;
         }
 
-        const int length = juce::jlimit (1, src.getNumSamples(), (int) std::round (shape.length * ratio));
-        const int fade = juce::jlimit (1, length, (int) std::round (shape.fade * ratio));
-        juce::AudioBuffer<float> out (src.getNumChannels(), length);
+        const int available = src.getNumSamples() - shape.start;
+        const int length = shape.isActive() ? juce::jlimit (1, available, (int) std::round (shape.length * ratio)) : available;
+        const int fade = shape.isActive() ? juce::jlimit (1, length, (int) std::round (shape.fade * ratio)) : 0;
+        juce::AudioBuffer<float> out (src.getNumChannels(), juce::jmax (1, length));
         for (int ch = 0; ch < src.getNumChannels(); ++ch)
         {
-            out.copyFrom (ch, 0, src, ch, 0, length);
+            out.copyFrom (ch, 0, src, ch, shape.start, length);
             auto* d = out.getWritePointer (ch);
             for (int i = length - fade; i < length; ++i)
-                d[i] *= (float) (length - i) / (float) fade;
+                d[i] *= fadeCurveGain (shape.curve, (float) (length - i) / (float) fade);
         }
         return out;
     }
@@ -224,7 +225,7 @@ namespace dovaky
                 if (lane.isShaped (request.bpm))
                 {
                     // Son raccourci / avec fondu : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
-                    const auto suffix = lane.lengthBeats > 0.0 ? juce::String (" (raccourci).wav") : juce::String (" (fondu).wav");
+                    const auto suffix = juce::String (" (forme).wav");
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
                     if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
                     {

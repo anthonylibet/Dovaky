@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "LaneComponent.h"
 #include "LibraryPanel.h"
+#include "ShapePanel.h"
 #include "Look.h"
 
 namespace dovaky
@@ -35,6 +36,8 @@ namespace dovaky
 
         /** Ouvre le panneau Bibliotheque (dossiers, base Splice, Claude). */
         void openLibrary();
+        /** Ouvre l'editeur de forme du son d'une piste. */
+        void openShapeEditor (int lane);
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -79,6 +82,7 @@ namespace dovaky
         juce::TextButton openFolderButton;
 
         std::unique_ptr<LibraryPanel> libraryPanel;
+        std::unique_ptr<ShapePanel> shapePanel;
         int lastPlayStep = -2;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DovakyBeatEditor)

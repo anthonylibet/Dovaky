@@ -48,9 +48,10 @@ namespace dovaky
         void setPattern (const Pattern& p);
         void copyBarToAll (int sourceBar);
         void clearPattern();
-        /** Duree du son de la piste en temps (0 = entier) et fondu (%). */
-        double getLaneLengthBeats (int lane) const { return lengthChoiceBeats ((int) std::round (lenParams[(size_t) lane]->load())); }
-        float getLaneFade (int lane) const { return fadeParams[(size_t) lane]->load(); }
+        /** Reglages de forme de la piste (debut, duree, fondu, courbe). */
+        ShapeSettings getShapeSettings (int lane) const;
+        /** Sample charge sur la piste (pour l'editeur de forme). */
+        SampleData::Ptr getSample (int lane) const;
         /** Rythme au hasard : pistes 1-3 toujours, pistes libres seulement si elles ont deja des coups. */
         void randomizePattern();
 
@@ -110,7 +111,7 @@ namespace dovaky
 
         struct Lane
         {
-            juce::SpinLock lock;            // protege uniquement "current"
+            mutable juce::SpinLock lock;    // protege uniquement "current"
             SampleData::Ptr current;
             LaneEngine engine;              // thread audio uniquement
             std::atomic<bool> previewRequest { false };
@@ -131,7 +132,8 @@ namespace dovaky
         juce::AudioFormatManager formats;
         juce::Random random;
 
-        std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {}, lenParams {}, fadeParams {};
+        std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {}, lenParams {}, fadeParams {},
+                                                   lenMsParams {}, startParams {}, curveParams {};
         std::atomic<float>* swingParam = nullptr;
         std::atomic<float>* lengthParam = nullptr;
 

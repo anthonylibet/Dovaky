@@ -23,8 +23,7 @@ namespace dovaky
         int pitchSemitones = 0;
         float volumeDb = 0.0f;
         bool muted = false;
-        double lengthBeats = 0.0;               // duree du son (0 = sample entier)
-        float fadePercent = 0.0f;               // fondu de sortie, en % de la duree
+        ShapeSettings shape;                    // debut, duree, fondu (editeur de forme)
 
         bool hasHits (int bars = numBars) const;
         /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */

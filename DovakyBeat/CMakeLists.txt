@@ -48,6 +48,7 @@ set(DOVAKY_SOURCES
     Source/PluginEditor.cpp
     Source/LaneComponent.cpp
     Source/LibraryPanel.cpp
+    Source/ShapePanel.cpp
     Source/Look.cpp)
 
 target_sources(DovakyBeat PRIVATE ${DOVAKY_SOURCES})

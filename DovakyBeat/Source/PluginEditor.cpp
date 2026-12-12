@@ -146,7 +146,11 @@ namespace dovaky
         addAndMakeVisible (clearButton);
 
         for (int l = 0; l < numLanes; ++l)
-            addAndMakeVisible (laneComponents.add (new LaneComponent (processor, l)));
+        {
+            auto* laneComponent = laneComponents.add (new LaneComponent (processor, l));
+            laneComponent->onEditShape = [this] (int lane) { openShapeEditor (lane); };
+            addAndMakeVisible (laneComponent);
+        }
 
         exportButton.setButtonText (fr ("Créer les pistes dans Ableton"));
         exportButton.setColour (juce::TextButton::buttonColourId, colours::accent);
@@ -212,11 +216,24 @@ namespace dovaky
         libraryPanel->setBounds (getLocalBounds());
     }
 
+    void DovakyBeatEditor::openShapeEditor (int lane)
+    {
+        shapePanel = std::make_unique<ShapePanel> (processor, lane);
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        shapePanel->onClose = [safe]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->shapePanel.reset(); });
+        };
+        addAndMakeVisible (*shapePanel);
+        shapePanel->setBounds (getLocalBounds());
+    }
+
     DovakyBeatEditor::~DovakyBeatEditor()
     {
         processor.removeChangeListener (this);
         processor.getDatabase().removeChangeListener (this);
         libraryPanel.reset();
+        shapePanel.reset();
         setLookAndFeel (nullptr);
     }
 
@@ -257,6 +274,8 @@ namespace dovaky
     void DovakyBeatEditor::timerCallback()
     {
         updateLoopLength();
+        for (auto* laneComponent : laneComponents)
+            laneComponent->updateShapeIndicator();
 
         // Script Ableton actif ? (il met a jour un fichier temoin toutes les 2 s)
         if (--bridgeCheckCountdown <= 0)
@@ -395,6 +414,8 @@ namespace dovaky
 
         if (libraryPanel != nullptr)
             libraryPanel->setBounds (getLocalBounds());
+        if (shapePanel != nullptr)
+            shapePanel->setBounds (getLocalBounds());
     }
 }
 

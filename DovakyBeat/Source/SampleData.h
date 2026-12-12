@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "Common.h"
 
 namespace dovaky
 {
@@ -19,18 +20,22 @@ namespace dovaky
         static Ptr load (const juce::File& file, juce::AudioFormatManager& formats);
     };
 
-    /** Forme d'un son : duree et fondu de sortie, en echantillons de sortie.
-        length < 0 : le sample est joue en entier, sans enveloppe. */
+    /** Forme d'un son prete pour la lecture.
+        start : premier echantillon lu dans le sample (echantillons sources).
+        length / fade : en echantillons de sortie ; length < 0 = jusqu'a la fin du sample, sans enveloppe. */
     struct VoiceShape
     {
+        int start = 0;
         int length = -1;
         int fade = 0;
+        int curve = curveLinear;
         bool isActive() const { return length >= 0; }
+        bool changesSound() const { return start > 0 || length >= 0; }
     };
 
-    /** lengthBeats = 0 : sample entier. fadePercent : part de la duree occupee par le fondu (0..100).
-        sampleLengthOut : duree du sample en echantillons de sortie (pitch compris). */
-    VoiceShape makeVoiceShape (double lengthBeats, float fadePercent, double bpm, double outputSampleRate, double sampleLengthOut);
+    /** Calcule la forme d'un son. increment = echantillons sources lus par echantillon de sortie (pitch compris). */
+    VoiceShape makeVoiceShape (const ShapeSettings& settings, double bpm, double outputSampleRate,
+                               double sourceSampleRate, int sourceLength, double increment);
 
     /** Une voix de lecture : lit un sample a une vitesse donnee, avec un fondu de sortie quand on la coupe. */
     struct DrumVoice
