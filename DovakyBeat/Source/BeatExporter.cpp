@@ -2,18 +2,61 @@
 
 namespace dovaky
 {
-    bool LaneExport::hasHits() const
+    bool LaneExport::hasHits (int bars) const
     {
-        for (auto s : steps)
-            if (s != stepOff)
+        for (int i = 0; i < stepsForBars (bars); ++i)
+            if (steps[(size_t) i] != stepOff)
                 return true;
         return false;
     }
 
-    std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing)
+    bool LaneExport::isShaped (double bpm) const
+    {
+        return sample != nullptr && laneShape (*this, bpm, sample->sampleRate).isActive();
+    }
+
+    VoiceShape laneShape (const LaneExport& lane, double bpm, double sampleRate)
+    {
+        if (lane.sample == nullptr)
+            return {};
+        const double increment = lane.sample->sampleRate / sampleRate * pitchToRatio ((float) lane.pitchSemitones);
+        return makeVoiceShape (lane.lengthBeats, lane.fadePercent, bpm, sampleRate,
+                               lane.sample->buffer.getNumSamples() / increment);
+    }
+
+    juce::AudioBuffer<float> renderShapedSample (const LaneExport& lane, double bpm)
+    {
+        if (lane.sample == nullptr)
+            return {};
+        const auto& src = lane.sample->buffer;
+        const double sr = lane.sample->sampleRate;
+        // Forme calculee a la frequence du sample : Simpler rejouera la transposition, donc la duree
+        // en temps reel = duree en echantillons sources / (frequence * rapport de transposition).
+        const double ratio = pitchToRatio ((float) lane.pitchSemitones);
+        const auto shape = makeVoiceShape (lane.lengthBeats, lane.fadePercent, bpm, sr, src.getNumSamples() / ratio);
+        if (! shape.isActive())
+        {
+            juce::AudioBuffer<float> copy (src);
+            return copy;
+        }
+
+        const int length = juce::jlimit (1, src.getNumSamples(), (int) std::round (shape.length * ratio));
+        const int fade = juce::jlimit (1, length, (int) std::round (shape.fade * ratio));
+        juce::AudioBuffer<float> out (src.getNumChannels(), length);
+        for (int ch = 0; ch < src.getNumChannels(); ++ch)
+        {
+            out.copyFrom (ch, 0, src, ch, 0, length);
+            auto* d = out.getWritePointer (ch);
+            for (int i = length - fade; i < length; ++i)
+                d[i] *= (float) (length - i) / (float) fade;
+        }
+        return out;
+    }
+
+    std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing, int bars)
     {
         std::vector<NoteEvent> notes;
-        for (int i = 0; i < numSteps; ++i)
+        for (int i = 0; i < stepsForBars (bars); ++i)
         {
             const auto s = steps[(size_t) i];
             if (s == stepOff)
@@ -29,7 +72,8 @@ namespace dovaky
         return notes;
     }
 
-    bool writeMidiFile (const juce::File& file, const std::vector<NoteEvent>& notes, double bpm, const juce::String& trackName)
+    bool writeMidiFile (const juce::File& file, const std::vector<NoteEvent>& notes, double bpm, const juce::String& trackName,
+                        double lengthBeats)
     {
         constexpr int ticksPerBeat = 960;
         juce::MidiMessageSequence seq;
@@ -55,7 +99,7 @@ namespace dovaky
         }
 
         auto end = juce::MidiMessage::endOfTrack();
-        end.setTimeStamp (patternBeats * ticksPerBeat);
+        end.setTimeStamp (lengthBeats * ticksPerBeat);
         seq.addEvent (end);
         seq.sort();
         seq.updateMatchedPairs();
@@ -71,16 +115,18 @@ namespace dovaky
         return midi.writeTo (out, 1);
     }
 
-    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate)
+    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars)
     {
         const double samplesPerBeat = sampleRate * 60.0 / juce::jmax (1.0, bpm);
-        const int loopLength = (int) std::round (patternBeats * samplesPerBeat);
+        const int loopLength = (int) std::round (beatsForBars (bars) * samplesPerBeat);
 
         juce::AudioBuffer<float> loop (2, juce::jmax (1, loopLength));
         loop.clear();
 
-        if (lane.sample == nullptr || ! lane.hasHits())
+        if (lane.sample == nullptr || ! lane.hasHits (bars))
             return loop;
+
+        const auto shape = laneShape (lane, bpm, sampleRate);
 
         const double increment = lane.sample->sampleRate / sampleRate * pitchToRatio ((float) lane.pitchSemitones);
         const int tail = (int) std::ceil (lane.sample->buffer.getNumSamples() / increment) + 16;
@@ -90,13 +136,13 @@ namespace dovaky
 
         LaneEngine engine;
         int cursor = 0;
-        for (const auto& n : buildNotes (lane.steps, lane.pitchSemitones, swing))
+        for (const auto& n : buildNotes (lane.steps, lane.pitchSemitones, swing, bars))
         {
             const int at = juce::jlimit (0, loopLength - 1, (int) std::round (n.startBeats * samplesPerBeat));
             engine.render (work, cursor, at - cursor);
             cursor = at;
             const float gain = decibelsToGain (lane.volumeDb) * (float) n.velocity / 127.0f;
-            engine.trigger (lane.sample, increment, gain, sampleRate);
+            engine.trigger (lane.sample, increment, gain, sampleRate, shape);
         }
         engine.render (work, cursor, work.getNumSamples() - cursor);
 
@@ -166,25 +212,39 @@ namespace dovaky
 
         for (const auto& lane : request.lanes)
         {
-            if (lane.muted || ! lane.hasHits())
+            if (lane.muted || ! lane.hasHits (request.bars))
                 continue;
 
-            const auto notes = buildNotes (lane.steps, lane.pitchSemitones, request.swing);
+            const auto notes = buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars);
 
             juce::File sampleCopy;
             if (lane.sample != nullptr && lane.sample->file.existsAsFile())
             {
                 const auto& src = lane.sample->file;
-                sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileName()));
-                if (! src.copyFileTo (sampleCopy))
+                if (lane.isShaped (request.bpm))
                 {
-                    result.error = fr ("Copie impossible : ") + src.getFullPathName();
-                    return result;
+                    // Son raccourci / avec fondu : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
+                    const auto suffix = lane.lengthBeats > 0.0 ? juce::String (" (raccourci).wav") : juce::String (" (fondu).wav");
+                    sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
+                    if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
+                    {
+                        result.error = fr ("Écriture impossible : ") + sampleCopy.getFullPathName();
+                        return result;
+                    }
+                }
+                else
+                {
+                    sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileName()));
+                    if (! src.copyFileTo (sampleCopy))
+                    {
+                        result.error = fr ("Copie impossible : ") + src.getFullPathName();
+                        return result;
+                    }
                 }
                 result.sampleFiles.add (sampleCopy);
 
                 const auto loopFile = result.folder.getChildFile (safeFileName (lane.name + " (boucle " + bpmText + " BPM).wav"));
-                if (! writeWav (loopFile, renderLoop (lane, request.swing, request.bpm, request.sampleRate), request.sampleRate))
+                if (! writeWav (loopFile, renderLoop (lane, request.swing, request.bpm, request.sampleRate, request.bars), request.sampleRate))
                 {
                     result.error = fr ("Écriture impossible : ") + loopFile.getFullPathName();
                     return result;
@@ -193,7 +253,7 @@ namespace dovaky
             }
 
             const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + ".mid"));
-            if (! writeMidiFile (midiFile, notes, request.bpm, lane.name))
+            if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, beatsForBars (request.bars)))
             {
                 result.error = fr ("Écriture impossible : ") + midiFile.getFullPathName();
                 return result;
@@ -228,7 +288,7 @@ namespace dovaky
             job->setProperty ("name", folderName);
             job->setProperty ("folderName", result.folder.getFileName());
             job->setProperty ("bpm", request.bpm);
-            job->setProperty ("lengthBeats", patternBeats);
+            job->setProperty ("lengthBeats", beatsForBars (request.bars));
             job->setProperty ("target", request.target);
             job->setProperty ("tracks", tracks);
 
@@ -265,5 +325,14 @@ namespace dovaky
         base = base.getChildFile ("Application Support");   // ~/Library/Application Support
        #endif
         return base.getChildFile ("Dovaky Beat").getChildFile ("Jobs");
+    }
+
+    bool isAbletonBridgeAlive (const juce::File& jobsDir)
+    {
+        const auto alive = jobsDir.getChildFile ("bridge.alive");
+        if (! alive.existsAsFile())
+            return false;
+        const auto age = juce::Time::getCurrentTime() - alive.getLastModificationTime();
+        return std::abs (age.inSeconds()) < 10.0;
     }
 }

@@ -63,12 +63,13 @@ namespace dovaky
                    lock { IconButton::Icon::lock,     fr ("Verrouiller : le kit au hasard ne change pas ce son") };
         juce::TextButton mute { "M" };
         juce::TextEditor filter;
-        juce::Slider volume, pitch;
-        juce::Label volumeLabel, pitchLabel;
+        juce::Slider volume, pitch, length, fade;
+        juce::Label volumeLabel, pitchLabel, lengthLabel, fadeLabel;
         StepGrid grid;
         juce::StringArray styleIds;   // index du menu -> style ("" = tous)
 
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment,
+                                                                              lengthAttachment, fadeAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaneComponent)

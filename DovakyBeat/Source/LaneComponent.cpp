@@ -91,7 +91,7 @@ namespace dovaky
         : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), grid (p, laneIndex)
     {
         for (int c = 0; c < numCategories; ++c)
-            category.addItem (categoryInfo (c).name, c + 1);
+            category.addItem (juce::String::fromUTF8 (categoryInfo (c).label), c + 1);
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
         category.setColour (juce::ComboBox::textColourId, colour);
         category.setColour (juce::ComboBox::backgroundColourId, colours::background);
@@ -144,7 +144,7 @@ namespace dovaky
         filter.onReturnKey = [this] { processor.randomSample (lane); };
         addAndMakeVisible (filter);
 
-        for (auto* s : { &volume, &pitch })
+        for (auto* s : { &volume, &pitch, &length, &fade })
         {
             s->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -154,8 +154,12 @@ namespace dovaky
         }
         volume.setName ("vol");
         pitch.setName ("pitch");
+        length.setName ("len");
+        fade.setName ("fade");
+        length.setTooltip (fr ("Durée : coupe le son après 1/16 de temps… 2 temps, ou le laisse entier (ex. kick court : 1/2 temps)"));
+        fade.setTooltip (fr ("Fondu : le son s'éteint progressivement sur cette part de sa durée"));
 
-        for (auto* l : { &volumeLabel, &pitchLabel })
+        for (auto* l : { &volumeLabel, &pitchLabel, &lengthLabel, &fadeLabel })
         {
             l->setFont (juce::Font (juce::FontOptions (10.0f)));
             l->setColour (juce::Label::textColourId, colours::textDim);
@@ -164,15 +168,23 @@ namespace dovaky
         }
         volumeLabel.setText ("VOL", juce::dontSendNotification);
         pitchLabel.setText ("PITCH", juce::dontSendNotification);
+        lengthLabel.setText (fr ("DURÉE"), juce::dontSendNotification);
+        fadeLabel.setText ("FONDU", juce::dontSendNotification);
 
         volumeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "vol"), volume);
         pitchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "pitch"), pitch);
+        lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            processor.apvts, DovakyBeatProcessor::paramId (lane, "len"), length);
+        fadeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            processor.apvts, DovakyBeatProcessor::paramId (lane, "fade"), fade);
         muteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "mute"), mute);
         volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
         pitch.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
+        length.textFromValueFunction = [] (double v) { return juce::String::fromUTF8 (lengthChoiceName ((int) std::round (v))); };
+        fade.textFromValueFunction = [] (double v) { return juce::String ((int) v) + " %"; };
 
         addAndMakeVisible (grid);
         refresh();
@@ -278,15 +290,19 @@ namespace dovaky
         auto left = r.removeFromLeft (440);
         r.removeFromLeft (12);
 
-        auto knobs = r.removeFromRight (100);
+        auto knobs = r.removeFromRight (204);
         r.removeFromRight (10);
         grid.setBounds (r.reduced (0, 4));
 
-        auto v = knobs.removeFromLeft (knobs.getWidth() / 2);
-        volumeLabel.setBounds (v.removeFromTop (12));
-        volume.setBounds (v);
-        pitchLabel.setBounds (knobs.removeFromTop (12));
-        pitch.setBounds (knobs);
+        const int knobW = knobs.getWidth() / 4;
+        std::pair<juce::Label*, juce::Slider*> pairs[] = { { &lengthLabel, &length }, { &fadeLabel, &fade },
+                                                           { &volumeLabel, &volume }, { &pitchLabel, &pitch } };
+        for (auto& [label, slider] : pairs)
+        {
+            auto k = knobs.removeFromLeft (knobW);
+            label->setBounds (k.removeFromTop (12));
+            slider->setBounds (k);
+        }
 
         const int rowH = juce::jmin (28, (left.getHeight() - 6) / 2);
         auto top = left.removeFromTop (rowH);

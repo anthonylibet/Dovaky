@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+import time
 
 BROWSER_WAIT_TICKS = 150   # ~15 s pour que Live indexe les samples copies
 DEVICE_WAIT_TICKS = 30     # ~3 s pour que le Simpler apparaisse
@@ -81,6 +82,24 @@ def write_result(jobs_dir, job_id, ok, message, warnings):
     if os.path.exists(final):
         os.remove(final)
     os.rename(tmp, final)
+
+
+HEARTBEAT_FILE = "bridge.alive"
+
+
+def write_heartbeat(jobs_dir, live_version=""):
+    """Fichier temoin mis a jour toutes les 2 s : le plugin affiche alors "Ableton connecte"."""
+    try:
+        ensure_directory(jobs_dir)
+        with open(os.path.join(jobs_dir, HEARTBEAT_FILE), "w") as handle:
+            handle.write(json.dumps({"time": time.time(), "live": live_version}))
+        return True
+    except Exception:
+        return False
+
+
+def remove_heartbeat(jobs_dir):
+    _remove(os.path.join(jobs_dir, HEARTBEAT_FILE))
 
 
 def _remove(path):

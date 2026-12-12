@@ -196,5 +196,22 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))
 
 
+class HeartbeatTests(unittest.TestCase):
+    def test_heartbeat_written_and_removed(self):
+        folder = tempfile.mkdtemp()
+        try:
+            jobs_dir = os.path.join(folder, "Jobs")
+            self.assertTrue(jobs.write_heartbeat(jobs_dir, "12.1.0"))
+            path = os.path.join(jobs_dir, jobs.HEARTBEAT_FILE)
+            with open(path) as handle:
+                self.assertEqual(json.loads(handle.read())["live"], "12.1.0")
+            # le temoin n'est pas pris pour une demande
+            self.assertIsNone(jobs.pick_next_job(jobs_dir))
+            jobs.remove_heartbeat(jobs_dir)
+            self.assertFalse(os.path.exists(path))
+        finally:
+            shutil.rmtree(folder)
+
+
 if __name__ == "__main__":
     unittest.main()

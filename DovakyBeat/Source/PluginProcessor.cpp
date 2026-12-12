@@ -15,7 +15,7 @@ namespace dovaky
 
         long long floorDiv (double value, double step) { return (long long) std::floor (value / step); }
 
-        int wrapStep (long long k) { return (int) (((k % numSteps) + numSteps) % numSteps); }
+        int wrapStep (long long k, int patternSteps) { return (int) (((k % patternSteps) + patternSteps) % patternSteps); }
     }
 
     DovakyBeatProcessor::DovakyBeatProcessor()
@@ -29,8 +29,11 @@ namespace dovaky
             volumeParams[(size_t) l] = apvts.getRawParameterValue (paramId (l, "vol"));
             pitchParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "pitch"));
             muteParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "mute"));
+            lenParams[(size_t) l]    = apvts.getRawParameterValue (paramId (l, "len"));
+            fadeParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "fade"));
         }
         swingParam = apvts.getRawParameterValue ("swing");
+        lengthParam = apvts.getRawParameterValue ("length");
 
         for (int l = 0; l < numLanes; ++l)
             lanes[(size_t) l].category = defaultLaneCategory (l);
@@ -59,7 +62,21 @@ namespace dovaky
                 juce::AudioParameterIntAttributes().withLabel ("st")));
             layout.add (std::make_unique<juce::AudioParameterBool> (
                 juce::ParameterID { paramId (l, "mute"), 1 }, name + " Mute", false));
+
+            juce::StringArray lengths;
+            for (int c = 0; c < numLengthChoices; ++c)
+                lengths.add (juce::String::fromUTF8 (lengthChoiceName (c)));
+            layout.add (std::make_unique<juce::AudioParameterChoice> (
+                juce::ParameterID { paramId (l, "len"), 2 }, fr ("Piste ") + juce::String (l + 1) + fr (" Durée"), lengths, fullLengthChoice));
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { paramId (l, "fade"), 2 }, name + " Fondu",
+                juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+                juce::AudioParameterFloatAttributes().withLabel ("%")));
         }
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { "length", 2 }, "Longueur du motif",
+            juce::StringArray { "1 mesure", "2 mesures", "4 mesures" }, 2));
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { "swing", 1 }, "Swing",
@@ -94,6 +111,8 @@ namespace dovaky
         std::array<double, numLanes> increments {};
         std::array<float, numLanes> gains {};
         std::array<bool, numLanes> muted {};
+        std::array<VoiceShape, numLanes> shapes {};
+        const double blockBpm = hostBpm.load();
 
         for (int l = 0; l < numLanes; ++l)
         {
@@ -105,6 +124,9 @@ namespace dovaky
             if (samples[(size_t) l] != nullptr)
                 increments[(size_t) l] = samples[(size_t) l]->sampleRate / currentSampleRate
                                          * pitchToRatio (pitchParams[(size_t) l]->load());
+            if (samples[(size_t) l] != nullptr)
+                shapes[(size_t) l] = makeVoiceShape (getLaneLengthBeats (l), getLaneFade (l), blockBpm, currentSampleRate,
+                                                     samples[(size_t) l]->buffer.getNumSamples() / increments[(size_t) l]);
             gains[(size_t) l] = decibelsToGain (volumeParams[(size_t) l]->load());
             muted[(size_t) l] = muteParams[(size_t) l]->load() > 0.5f;
         }
@@ -156,6 +178,7 @@ namespace dovaky
             const double samplesPerBeat = currentSampleRate * 60.0 / bpm;
             const double ppqEnd = ppq + numSamples / samplesPerBeat;
             const double swing = swingParam->load() / 100.0;
+            const int patternSteps = stepsForBars (getPatternBars());
             constexpr double tolerance = 1.0e-4;
 
             for (long long k = floorDiv (ppq, beatsPerStep) - 1; k <= floorDiv (ppqEnd, beatsPerStep) + 1; ++k)
@@ -166,7 +189,7 @@ namespace dovaky
 
                 lastTriggeredStep = k;
                 const int offset = (int) std::round (juce::jmax (0.0, t - ppq) * samplesPerBeat);
-                const int step = wrapStep (k);
+                const int step = wrapStep (k, patternSteps);
 
                 for (int l = 0; l < numLanes; ++l)
                 {
@@ -176,7 +199,7 @@ namespace dovaky
                 }
             }
 
-            playStep = wrapStep (floorDiv (ppq, beatsPerStep));
+            playStep = wrapStep (floorDiv (ppq, beatsPerStep), patternSteps);
         }
         else
         {
@@ -198,7 +221,7 @@ namespace dovaky
 
             const auto l = (size_t) ev.lane;
             if (! muted[l] && samples[l] != nullptr)
-                lanes[l].engine.trigger (samples[l], increments[l], gains[l] * ev.velocity, currentSampleRate);
+                lanes[l].engine.trigger (samples[l], increments[l], gains[l] * ev.velocity, currentSampleRate, shapes[l]);
         }
         for (auto& lane : lanes)
             lane.engine.render (buffer, cursor, numSamples - cursor);
@@ -371,6 +394,7 @@ namespace dovaky
         request.bpm = hostBpm.load();
         request.sampleRate = currentSampleRate;
         request.swing = swingParam->load() / 100.0f;
+        request.bars = getPatternBars();
         request.target = getExportTarget();
         request.exportRoot = defaultExportRoot();
         request.jobsDir = jobsDirectory();
@@ -399,6 +423,8 @@ namespace dovaky
             out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
             out.volumeDb = volumeParams[(size_t) l]->load();
             out.muted = muteParams[(size_t) l]->load() > 0.5f;
+            out.lengthBeats = getLaneLengthBeats (l);
+            out.fadePercent = getLaneFade (l);
         }
 
         // On abandonne une demande precedente restee sans reponse.

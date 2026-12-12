@@ -476,7 +476,7 @@ namespace dovaky
         const juce::ScopedLock sl (lock);
         for (auto& e : entries)
         {
-            if (e.category != category)
+            if (! categoryMatches (category, e.category))
                 continue;
             if (style.isNotEmpty() && ! e.styles.contains (style))
                 continue;
@@ -500,7 +500,7 @@ namespace dovaky
         {
             const juce::ScopedLock sl (lock);
             for (auto& e : entries)
-                if (e.category == category)
+                if (categoryMatches (category, e.category))
                     for (auto& s : e.styles)
                         counts[s]++;
         }

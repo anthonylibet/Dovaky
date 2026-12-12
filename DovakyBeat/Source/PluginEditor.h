@@ -45,6 +45,8 @@ namespace dovaky
         void setBar (int bar);
         void refreshAll();
         void updateExportChips();
+        void updateBridgeStatus();
+        void updateLoopLength();
 
         DovakyBeatProcessor& processor;
         DovakyLook look;
@@ -57,6 +59,11 @@ namespace dovaky
         juce::Label swingLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swingAttachment;
 
+        juce::Label lengthLabel;
+        juce::ComboBox lengthBox;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lengthAttachment;
+        int shownBars = numBars;
+
         juce::Label barLabel;
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
@@ -66,7 +73,8 @@ namespace dovaky
 
         juce::TextButton exportButton;
         juce::ComboBox target;
-        juce::Label status;
+        juce::Label status, bridgeStatus;
+        int bridgeState = -1, bridgeCheckCountdown = 0;
         DragChip midiChip, audioChip;
         juce::TextButton openFolderButton;
 

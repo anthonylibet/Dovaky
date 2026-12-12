@@ -27,8 +27,34 @@ namespace dovaky
         return data;
     }
 
-    void DrumVoice::start (SampleData::Ptr s, double inc, float g)
+    VoiceShape makeVoiceShape (double lengthBeats, float fadePercent, double bpm, double outputSampleRate, double sampleLengthOut)
     {
+        VoiceShape shape;
+        const double fadeFraction = juce::jlimit (0.0, 1.0, (double) fadePercent / 100.0);
+        double length = lengthBeats > 0.0 ? lengthBeats * 60.0 / juce::jmax (1.0, bpm) * outputSampleRate : -1.0;
+
+        if (length < 0.0 || length >= sampleLengthOut)
+        {
+            // Sample entier : seul le fondu (s'il y en a un) change quelque chose.
+            if (fadeFraction <= 0.0 || sampleLengthOut <= 0.0)
+                return shape;
+            length = sampleLengthOut;
+            shape.length = juce::jmax (1, (int) std::round (length));
+            shape.fade = juce::jlimit (1, shape.length, (int) std::round (fadeFraction * length));
+            return shape;
+        }
+
+        // Son raccourci : 3 ms de fondu minimum pour ne pas faire de clic.
+        shape.length = juce::jmax (1, (int) std::round (length));
+        const double fade = juce::jmax (outputSampleRate * 0.003, fadeFraction * length);
+        shape.fade = juce::jlimit (1, shape.length, (int) std::round (fade));
+        return shape;
+    }
+
+    void DrumVoice::start (SampleData::Ptr s, double inc, float g, VoiceShape sh)
+    {
+        shape = sh;
+        elapsed = 0;
         sample = (s != nullptr && s->buffer.getNumSamples() > 0) ? s : nullptr;
         position = 0.0;
         increment = juce::jmax (0.01, inc);
@@ -73,6 +99,19 @@ namespace dovaky
             const float r = right[i0] + frac * (right[i1] - right[i0]);
 
             float g = gain;
+            if (shape.length >= 0)
+            {
+                const int left = shape.length - elapsed;
+                if (left <= 0)
+                {
+                    stop();
+                    return;
+                }
+                if (left < shape.fade)
+                    g *= (float) left / (float) shape.fade;
+            }
+            ++elapsed;
+
             if (fadeLeft >= 0)
             {
                 g *= (float) fadeLeft / (float) fadeLength;
@@ -97,7 +136,7 @@ namespace dovaky
         }
     }
 
-    void LaneEngine::trigger (SampleData::Ptr s, double increment, float gain, double outputSampleRate)
+    void LaneEngine::trigger (SampleData::Ptr s, double increment, float gain, double outputSampleRate, VoiceShape shape)
     {
         const int fade = (int) (outputSampleRate * 0.003);
         for (auto& v : voices)
@@ -105,7 +144,7 @@ namespace dovaky
 
         current = (current + 1) % numVoices;
         voices[(size_t) current].stop();
-        voices[(size_t) current].start (s, increment, gain);
+        voices[(size_t) current].start (s, increment, gain, shape);
     }
 
     void LaneEngine::render (juce::AudioBuffer<float>& out, int startSample, int numSamples)

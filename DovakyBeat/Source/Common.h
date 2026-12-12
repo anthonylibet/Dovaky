@@ -13,9 +13,29 @@ namespace dovaky
     constexpr int numLanes     = 6;                       // 3 pistes Kick / Clap / Hat + 3 libres
     constexpr int stepsPerBar  = 16;
     constexpr int numBars      = 4;
-    constexpr int numSteps     = stepsPerBar * numBars;   // 64 pas = 4 mesures de 4/4
+    constexpr int numSteps     = stepsPerBar * numBars;   // 64 pas = 4 mesures de 4/4 (longueur maximale)
     constexpr double beatsPerStep = 0.25;                 // double-croches
     constexpr double patternBeats = numSteps * beatsPerStep;
+
+    /** Longueurs de motif proposees (parametre "length") : 1, 2 ou 4 mesures. */
+    inline int barsForLengthChoice (int choice) { return choice <= 0 ? 1 : (choice == 1 ? 2 : 4); }
+    inline int stepsForBars (int bars) { return juce::jlimit (1, numBars, bars) * stepsPerBar; }
+    inline double beatsForBars (int bars) { return stepsForBars (bars) * beatsPerStep; }
+
+    /** Duree d'un son (parametre "len" de chaque piste), du plus court au sample entier. */
+    constexpr int numLengthChoices = 9;
+    constexpr int fullLengthChoice = numLengthChoices - 1;
+    inline double lengthChoiceBeats (int choice)    // 0 = sample entier
+    {
+        static const double beats[numLengthChoices] = { 1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 3, 1.0 / 2, 3.0 / 4, 1.0, 2.0, 0.0 };
+        return beats[juce::jlimit (0, numLengthChoices - 1, choice)];
+    }
+    inline const char* lengthChoiceName (int choice)
+    {
+        static const char* names[numLengthChoices] = { "1/16 temps", "1/8 temps", "1/4 temps", "1/3 temps", "1/2 temps",
+                                                       "3/4 temps", "1 temps", "2 temps", "Entier" };
+        return names[juce::jlimit (0, numLengthChoices - 1, choice)];
+    }
 
     /** Note jouee dans Simpler : C3 = 60 = hauteur d'origine du sample. */
     constexpr int simplerRootNote = 60;
@@ -31,7 +51,9 @@ namespace dovaky
     /** Types de one-shots de batterie reconnus par la bibliotheque. */
     enum Category
     {
-        catKick = 0, catClap, catSnare, catRim, catHat, catOpenHat, catShaker,
+        catKick = 0, catClap, catSnare, catRim, catHat, catOpenHat,
+        catHats,          // regroupement : hats fermes + ouverts (jamais attribue a un son)
+        catShaker,
         catPerc, catTom, catCymbal, cat808, catFx, catVocal,
         numCategories
     };
@@ -39,15 +61,19 @@ namespace dovaky
     struct CategoryInfo
     {
         const char* id;     // identifiant stocke (base, etat du projet)
-        const char* name;   // nom affiche / nom de la piste Ableton
+        const char* name;   // nom de la piste Ableton
+        const char* label;  // nom affiche dans le menu
     };
 
     inline const CategoryInfo& categoryInfo (int category)
     {
         static const CategoryInfo infos[numCategories] = {
-            { "kick", "Kick" }, { "clap", "Clap" }, { "snare", "Snare" }, { "rim", "Rim" },
-            { "hat", "Hat" }, { "openhat", "Open Hat" }, { "shaker", "Shaker" }, { "perc", "Perc" },
-            { "tom", "Tom" }, { "cymbal", "Cymbale" }, { "808", "808" }, { "fx", "FX" }, { "vocal", "Voix" },
+            { "kick", "Kick", "Kick" }, { "clap", "Clap", "Clap" }, { "snare", "Snare", "Snare" }, { "rim", "Rim", "Rim" },
+            { "hat", "Hat", "Hat (fermé)" }, { "openhat", "Open Hat", "Open Hat" },
+            { "hats", "Hats", "Hats (tous)" },
+            { "shaker", "Shaker", "Shaker" }, { "perc", "Perc", "Perc" },
+            { "tom", "Tom", "Tom" }, { "cymbal", "Cymbale", "Cymbale" }, { "808", "808", "808" }, { "fx", "FX", "FX" },
+            { "vocal", "Voix", "Voix" },
         };
         return infos[juce::jlimit (0, numCategories - 1, category)];
     }
@@ -58,6 +84,14 @@ namespace dovaky
             if (id == categoryInfo (c).id)
                 return c;
         return -1;
+    }
+
+    /** Un son de la categorie "sampleCategory" convient-il a une piste reglee sur "laneCategory" ? */
+    inline bool categoryMatches (int laneCategory, int sampleCategory)
+    {
+        if (laneCategory == catHats)
+            return sampleCategory == catHat || sampleCategory == catOpenHat;
+        return laneCategory == sampleCategory;
     }
 
     /** Categorie par defaut de chaque piste. */

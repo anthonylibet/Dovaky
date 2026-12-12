@@ -1,9 +1,9 @@
 # Dovaky Beat
 
 Plugin VST3 / AU pour poser un beat vite : **6 pistes** (kick, clap, hat par défaut, plus 3 pistes
-libres), des sons de ta bibliothèque Splice triés et tagués automatiquement, un séquenceur de 4 mesures
-calé sur le tempo du projet, puis **un bouton qui crée les pistes dans Ableton** (un Simpler avec le
-sample + un clip MIDI de 4 mesures sur chaque piste).
+libres), des sons de ta bibliothèque Splice triés et tagués automatiquement, un séquenceur qui boucle
+sur 1, 2 ou 4 mesures calé sur le tempo du projet, puis **un bouton qui crée les pistes dans Ableton** (un Simpler avec le
+sample + un clip MIDI de la longueur de la boucle sur chaque piste).
 
 ![Interface](docs/interface.png)
 
@@ -11,14 +11,15 @@ sample + un clip MIDI de 4 mesures sur chaque piste).
 
 | | |
 |---|---|
-| **6 pistes** | Chaque piste a une **catégorie** au choix (Kick, Clap, Snare, Rim, Hat, Open Hat, Shaker, Perc, Tom, Cymbale, 808, FX, Voix), son sample, son volume, son pitch (±12 demi-tons) et un mute. Par défaut : Kick, Clap, Hat, Open Hat, Snare, Perc. |
+| **6 pistes** | Chaque piste a une **catégorie** au choix (Kick, Clap, Snare, Rim, Hat (fermé), Open Hat, **Hats (tous)** = fermés + ouverts, Shaker, Perc, Tom, Cymbale, 808, FX, Voix), son sample, son volume, son pitch (±12 demi-tons) et un mute. Par défaut : Kick, Clap, Hat, Open Hat, Snare, Perc. |
 | **Rythme électro par défaut** | Kick sur chaque temps, clap sur 2 et 4, hat à contretemps. Les 3 pistes libres démarrent vides. Le menu **Rythmes** propose aussi Techno, Trap, Boom bap, Afro, Drill, Reggaeton (appliqués aux 3 premières pistes). |
+| **Forme du son** | Bouton **DURÉE** : coupe le son après 1/16, 1/8, 1/4, 1/3, 1/2, 3/4 temps, 1 ou 2 temps, ou le laisse **Entier**. Exemple : kick qui s'arrête à la moitié du temps → *1/2 temps*. La durée suit le tempo du projet. Bouton **FONDU** : le son s'éteint progressivement sur cette part de sa durée (0 % = coupure nette, avec 3 ms anti-clic). À l'export, le sample modifié est écrit (`Kick - … (raccourci).wav`) : il sonne pareil dans Ableton. |
 | **Changer de son** | ◀ ▶ pour le précédent / suivant, 🎲 pour un son au hasard, ▶ pour écouter. **Kit au hasard** change tous les sons d'un coup, sauf les pistes verrouillées (cadenas). |
 | **Styles et tags** | Sous chaque piste, le menu **style** (« techno (124) », « trap (57) »…) limite le hasard et ◀ ▶ aux sons de ce style ; le champ **filtre** accepte des tags ou des mots (`punchy`, `909`, `acoustic`, un nom de pack…). Exemple : piste Kick + style *techno* + filtre `punchy` → 🎲 tire un kick techno punchy. |
 | **Bibliothèque** | Le plugin analyse tes dossiers (Splice par défaut), garde **uniquement les one-shots de batterie**, les range par catégorie et garde le résultat dans une base locale (rescan automatique toutes les 30 s, seuls les nouveaux fichiers sont analysés). Voir plus bas d'où viennent les tags. |
-| **Séquenceur** | 16 pas par mesure, 4 mesures. Clic = on/off, clic droit (ou Maj + clic) = accent, glisser = peindre. Boutons de mesure 1–4, « Copier sur les 4 mesures », « Rythme au hasard » (adapté à la catégorie de chaque piste) et swing. |
-| **Synchro projet** | Le séquenceur suit la lecture d'Ableton à l'échantillon près (tempo, position, boucle). Le motif de 4 mesures démarre sur la mesure 1 du projet. Les notes MIDI C1 à F1 (36 à 41) jouent aussi les pistes 1 à 6. |
-| **Export** | « Créer les pistes dans Ableton » écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` de 4 mesures et une boucle audio de 4 mesures **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. |
+| **Séquenceur** | 16 pas par mesure. **BOUCLE** : 1, 2 ou 4 mesures (les mesures en dehors de la boucle sont grisées). Clic = on/off, clic droit (ou Maj + clic) = accent, glisser = peindre. Boutons de mesure 1–4, « Copier sur les autres mesures », « Rythme au hasard » (adapté à la catégorie de chaque piste) et swing. |
+| **Synchro projet** | Le séquenceur suit la lecture d'Ableton à l'échantillon près (tempo, position, boucle). Le motif démarre sur la mesure 1 du projet et se répète toutes les 1, 2 ou 4 mesures. Les notes MIDI C1 à F1 (36 à 41) jouent aussi les pistes 1 à 6. |
+| **Export** | « Créer les pistes dans Ableton » écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` et une boucle audio de la longueur de la boucle **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. À côté du bouton, **« ● Ableton connecté »** indique que le script tourne dans Live (sinon « Script Ableton non détecté »). |
 
 ## D'où viennent les catégories, tags et styles
 
@@ -115,7 +116,7 @@ de samples, pas seulement Splice.
 3. Choisis *Session (clips)* ou *Arrangement*, puis **Créer les pistes dans Ableton**.
 4. Une piste par son utilisé (`Kick`, `Clap`, `Hat`, … ; deux pistes de même catégorie deviennent
    `Perc 1`, `Perc 2`) apparaît juste après la piste sélectionnée, chacune avec
-   un Simpler (mode One-Shot) chargé du sample et un clip MIDI de 4 mesures (dans la scène
+   un Simpler (mode One-Shot) chargé du sample et un clip MIDI de la longueur de la boucle (dans la scène
    sélectionnée, ou à la position de lecture en mode Arrangement). Le pitch est reporté dans la
    hauteur des notes, le volume sur le fader. Désactive ou supprime ensuite la piste Dovaky Beat.
 

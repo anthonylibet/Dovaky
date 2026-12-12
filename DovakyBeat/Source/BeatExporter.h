@@ -23,8 +23,12 @@ namespace dovaky
         int pitchSemitones = 0;
         float volumeDb = 0.0f;
         bool muted = false;
+        double lengthBeats = 0.0;               // duree du son (0 = sample entier)
+        float fadePercent = 0.0f;               // fondu de sortie, en % de la duree
 
-        bool hasHits() const;
+        bool hasHits (int bars = numBars) const;
+        /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */
+        bool isShaped (double bpm) const;
     };
 
     struct ExportRequest
@@ -33,6 +37,7 @@ namespace dovaky
         double bpm = 120.0;
         double sampleRate = 44100.0;
         float swing = 0.0f;                     // 0..1
+        int bars = numBars;                     // longueur du motif : 1, 2 ou 4 mesures
         juce::String target = "session";        // "session" ou "arrangement"
         juce::File exportRoot;                  // dossier parent des exports
         juce::File jobsDir;                     // dossier surveille par le script Ableton (vide = pas de job)
@@ -49,13 +54,20 @@ namespace dovaky
         int numTracks = 0;
     };
 
-    /** Notes MIDI d'une piste (4 mesures), swing compris. Hauteur : C3 (60) + transposition. */
-    std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing);
+    /** Notes MIDI d'une piste ("bars" mesures), swing compris. Hauteur : C3 (60) + transposition. */
+    std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing, int bars = numBars);
 
-    bool writeMidiFile (const juce::File& file, const std::vector<NoteEvent>& notes, double bpm, const juce::String& trackName);
+    bool writeMidiFile (const juce::File& file, const std::vector<NoteEvent>& notes, double bpm, const juce::String& trackName,
+                        double lengthBeats = patternBeats);
 
-    /** Rendu audio de 4 mesures exactement ; la queue des sons qui depasse est rebouclee au debut. */
-    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate);
+    /** Forme du son d'une piste, en echantillons a "sampleRate". */
+    VoiceShape laneShape (const LaneExport& lane, double bpm, double sampleRate);
+
+    /** Le sample de la piste avec sa duree et son fondu appliques (a sa frequence d'origine). */
+    juce::AudioBuffer<float> renderShapedSample (const LaneExport& lane, double bpm);
+
+    /** Rendu audio de "bars" mesures exactement ; la queue des sons qui depasse est rebouclee au debut. */
+    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars = numBars);
 
     bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer, double sampleRate);
 
@@ -64,4 +76,7 @@ namespace dovaky
 
     juce::File defaultExportRoot();
     juce::File jobsDirectory();
+
+    /** Le script Ableton tourne-t-il ? (il met a jour "bridge.alive" dans le dossier des demandes) */
+    bool isAbletonBridgeAlive (const juce::File& jobsDir = jobsDirectory());
 }

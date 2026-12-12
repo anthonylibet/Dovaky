@@ -71,7 +71,7 @@ namespace dovaky
                 if (chance (0.15f)) bar[7] = stepOn;
                 break;
 
-            case catHat:
+            case catHat: case catHats:
             {
                 const int grid = chance (0.5f) ? 2 : 1;
                 const int offset = (grid == 2 && chance (0.5f)) ? 2 : 0;          // croches ou contretemps

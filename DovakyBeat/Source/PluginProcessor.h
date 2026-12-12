@@ -48,6 +48,9 @@ namespace dovaky
         void setPattern (const Pattern& p);
         void copyBarToAll (int sourceBar);
         void clearPattern();
+        /** Duree du son de la piste en temps (0 = entier) et fondu (%). */
+        double getLaneLengthBeats (int lane) const { return lengthChoiceBeats ((int) std::round (lenParams[(size_t) lane]->load())); }
+        float getLaneFade (int lane) const { return fadeParams[(size_t) lane]->load(); }
         /** Rythme au hasard : pistes 1-3 toujours, pistes libres seulement si elles ont deja des coups. */
         void randomizePattern();
 
@@ -76,6 +79,8 @@ namespace dovaky
 
         //== Transport ============================================================
         double getHostBpm() const { return hostBpm.load(); }
+        /** Longueur du motif joue et exporte : 1, 2 ou 4 mesures. */
+        int getPatternBars() const { return barsForLengthChoice ((int) std::round (lengthParam->load())); }
         bool isHostPlaying() const { return hostPlaying.load(); }
         int getPlayStep() const { return playStep.load(); }
 
@@ -118,8 +123,9 @@ namespace dovaky
         juce::AudioFormatManager formats;
         juce::Random random;
 
-        std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {};
+        std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {}, lenParams {}, fadeParams {};
         std::atomic<float>* swingParam = nullptr;
+        std::atomic<float>* lengthParam = nullptr;
 
         double currentSampleRate = 44100.0;
         std::atomic<double> hostBpm { 120.0 };

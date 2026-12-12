@@ -534,6 +534,172 @@ static ClaudeTests claudeTests;
 static ExportTests exportTests;
 static SequencerTests sequencerTests;
 
+class LoopAndShapeTests : public juce::UnitTest
+{
+public:
+    LoopAndShapeTests() : juce::UnitTest ("Boucle 1/2/4 mesures, hats, duree et fondu") {}
+
+    static void setParam (DovakyBeatProcessor& proc, const juce::String& id, float value)
+    {
+        auto* param = proc.apvts.getParameter (id);
+        param->setValueNotifyingHost (param->convertTo0to1 (value));
+    }
+
+    void runTest() override
+    {
+        const auto dir = juce::File::createTempFile ("dovaky-shape");
+        dir.createDirectory();
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+
+        beginTest ("forme d'un son");
+        auto sh = makeVoiceShape (0.5, 0.0f, 120.0, 48000.0, 48000.0);
+        expectEquals (sh.length, 12000);                 // 1/2 temps a 120 BPM
+        expectEquals (sh.fade, 144);                     // 3 ms anti-clic
+        expect (! makeVoiceShape (0.0, 0.0f, 120.0, 48000.0, 1000.0).isActive());
+        expect (! makeVoiceShape (2.0, 0.0f, 120.0, 48000.0, 1000.0).isActive(), "plus long que le sample : entier");
+        sh = makeVoiceShape (0.0, 50.0f, 120.0, 48000.0, 1000.0);
+        expectEquals (sh.length, 1000);
+        expectEquals (sh.fade, 500);
+        expectEquals (juce::String (lengthChoiceName (fullLengthChoice)), juce::String ("Entier"));
+        expectEquals (lengthChoiceBeats (4), 0.5);
+
+        beginTest ("duree et fondu dans le plugin (kick qui s'arrete a la moitie du temps)");
+        {
+            DovakyBeatProcessor proc;
+            FakeHead head;
+            head.playing = false;
+            proc.setPlayHead (&head);
+            proc.prepareToPlay (48000.0, 512);
+            expect (proc.loadSample (0, writeTestSample (dir, "long.wav", 48000, 0.5f, false)));
+            setParam (proc, "l1_len", 4.0f);              // 1/2 temps
+
+            auto hit = [&]
+            {
+                juce::AudioBuffer<float> out (2, 24000);
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, firstLaneMidiNote, (juce::uint8) 127), 0);
+                proc.processBlock (out, midi);
+                return out;
+            };
+            auto out = hit();
+            expectWithinAbsoluteError (out.getSample (0, 6000), 0.5f, 1e-3f);
+            expectWithinAbsoluteError (out.getSample (0, 11800), 0.5f, 1e-3f);
+            expectWithinAbsoluteError (out.getSample (0, 12100), 0.0f, 1e-6f);   // coupe apres 12000
+
+            setParam (proc, "l1_fade", 50.0f);
+            out = hit();
+            expectWithinAbsoluteError (out.getSample (0, 3000), 0.5f, 1e-3f);
+            expectWithinAbsoluteError (out.getSample (0, 9000), 0.25f, 1e-3f);   // milieu du fondu
+            expectWithinAbsoluteError (out.getSample (0, 12100), 0.0f, 1e-6f);
+        }
+
+        beginTest ("boucle sur 1 mesure / 4 mesures");
+        {
+            DovakyBeatProcessor proc;
+            FakeHead head;
+            proc.setPlayHead (&head);
+            proc.prepareToPlay (48000.0, 512);
+            expect (proc.loadSample (0, writeTestSample (dir, "impulse.wav", 64, 1.0f, true)));
+            Pattern p {};
+            p[0][0] = stepOn;                             // un seul coup, au debut de la mesure 1
+            proc.setPattern (p);
+
+            auto render = [&]
+            {
+                juce::AudioBuffer<float> out (2, 192000), block (2, 512);   // 2 mesures a 120 BPM
+                out.clear();
+                juce::MidiBuffer midi;
+                for (int pos = 0; pos < 192000; pos += 512)
+                {
+                    head.ppq = pos / 24000.0;
+                    proc.processBlock (block, midi);
+                    out.copyFrom (0, pos, block, 0, 0, 512);
+                }
+                return onsets (out);
+            };
+
+            expectEquals (proc.getPatternBars(), 4);
+            expectEquals ((int) render().size(), 1);
+            setParam (proc, "length", 0.0f);              // 1 mesure
+            expectEquals (proc.getPatternBars(), 1);
+            proc.prepareToPlay (48000.0, 512);
+            const auto hits = render();
+            expectEquals ((int) hits.size(), 2);
+            if (hits.size() == 2)
+                expectEquals (hits[1].first, 96000);
+            setParam (proc, "length", 1.0f);
+            expectEquals (proc.getPatternBars(), 2);
+        }
+
+        beginTest ("export sur 1 mesure avec un son raccourci");
+        {
+            ExportRequest req;
+            req.bpm = 120.0;
+            req.sampleRate = 48000.0;
+            req.bars = 1;
+            req.exportRoot = dir.getChildFile ("Exports");
+            req.jobsDir = dir.getChildFile ("Jobs");
+            auto& kick = req.lanes[0];
+            kick.name = "Kick";
+            kick.sample = SampleData::load (writeTestSample (dir, "kick_long.wav", 48000, 0.5f, false), formats);
+            kick.lengthBeats = 0.5;
+            for (int s = 0; s < 16; s += 4) kick.steps[(size_t) s] = stepOn;
+            req.lanes[1].name = "Clap";
+            req.lanes[1].steps[20] = stepOn;              // mesure 2 seulement : hors boucle d'1 mesure
+
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            expectEquals (res.numTracks, 1);
+            expect (res.sampleFiles[0].getFileName().contains ("(raccourci)"));
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (res.sampleFiles[0]));
+            expect (reader != nullptr);
+            if (reader != nullptr)
+                expectEquals ((int) reader->lengthInSamples, 12000);
+            std::unique_ptr<juce::AudioFormatReader> loop (formats.createReaderFor (res.loopFiles[0]));
+            if (loop != nullptr)
+                expectEquals ((int) loop->lengthInSamples, 96000);
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals ((double) job["lengthBeats"], 4.0);
+        }
+
+        beginTest ("Hats (tous) = hats fermes + ouverts");
+        {
+            const auto folder = dir.getChildFile ("Lib/My Pack");
+            folder.createDirectory();
+            writeTestSample (folder, "Hat_Closed_01.wav", 4800, 0.5f, false);
+            writeTestSample (folder, "OpenHat_02.wav", 4800, 0.5f, false);
+            writeTestSample (folder, "Kick_03.wav", 4800, 0.5f, false);
+            SampleDatabase db (dir.getChildFile ("data"), false);
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.addFolder (dir.getChildFile ("Lib"));
+            db.scanNow();
+            expectEquals (db.getFiles (catHat).size(), 1);
+            expectEquals (db.getFiles (catOpenHat).size(), 1);
+            expectEquals (db.getFiles (catHats).size(), 2);
+            expectEquals (categoryFromId ("hats"), (int) catHats);
+            expect (! categoryMatches (catHats, catKick));
+        }
+
+        beginTest ("temoin du script Ableton");
+        {
+            const auto jobs = dir.getChildFile ("JobsAlive");
+            jobs.createDirectory();
+            expect (! isAbletonBridgeAlive (jobs));
+            const auto alive = jobs.getChildFile ("bridge.alive");
+            alive.replaceWithText ("{}");
+            expect (isAbletonBridgeAlive (jobs));
+            alive.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::seconds (60));
+            expect (! isAbletonBridgeAlive (jobs));
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static LoopAndShapeTests loopAndShapeTests;
+
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
 static int snapshot (const juce::File& png, bool withLibrary)
 {
@@ -549,6 +715,11 @@ static int snapshot (const juce::File& png, bool withLibrary)
     pattern[3] = randomLane (catOpenHat, r);
     proc.setPattern (pattern);
     proc.setLocked (2, true);
+    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "length", 1.0f } })
+    {
+        auto* param = proc.apvts.getParameter (id);
+        param->setValueNotifyingHost (param->convertTo0to1 (value));
+    }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (withLibrary)

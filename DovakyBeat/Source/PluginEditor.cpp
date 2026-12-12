@@ -50,7 +50,7 @@ namespace dovaky
     DovakyBeatEditor::DovakyBeatEditor (DovakyBeatProcessor& p)
         : juce::AudioProcessorEditor (p), processor (p),
           midiChip (fr ("Glisser MIDI"), fr ("Glisse vers Ableton : 1 clip MIDI par piste (maintiens Cmd/Ctrl en lâchant pour avoir une piste par fichier)")),
-          audioChip (fr ("Glisser Audio"), fr ("Glisse vers Ableton : 1 boucle audio de 4 mesures par piste (maintiens Cmd/Ctrl en lâchant pour avoir une piste par fichier)"))
+          audioChip (fr ("Glisser Audio"), fr ("Glisse vers Ableton : 1 boucle audio par piste (maintiens Cmd/Ctrl en lâchant pour avoir une piste par fichier)"))
     {
         setLookAndFeel (&look);
 
@@ -80,7 +80,7 @@ namespace dovaky
         addAndMakeVisible (presets);
 
         randomPatternButton.setButtonText (fr ("Rythme au hasard"));
-        randomPatternButton.setTooltip (fr ("Nouveau motif de 4 mesures pour Kick / Clap / Hat, et pour les pistes 4 à 6 si elles ont déjà des coups"));
+        randomPatternButton.setTooltip (fr ("Nouveau motif pour Kick / Clap / Hat, et pour les pistes 4 à 6 si elles ont déjà des coups"));
         randomPatternButton.onClick = [this]
         {
             processor.randomizePattern();
@@ -110,6 +110,16 @@ namespace dovaky
         swingLabel.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (swingLabel);
 
+        lengthLabel.setText ("BOUCLE", juce::dontSendNotification);
+        lengthLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        lengthLabel.setColour (juce::Label::textColourId, colours::textDim);
+        addAndMakeVisible (lengthLabel);
+
+        lengthBox.addItemList ({ "1 mesure", "2 mesures", "4 mesures" }, 1);
+        lengthBox.setTooltip (fr ("Longueur du motif : le séquenceur boucle sur 1, 2 ou 4 mesures, et l'export fait la même longueur"));
+        lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "length", lengthBox);
+        addAndMakeVisible (lengthBox);
+
         barLabel.setText ("MESURE", juce::dontSendNotification);
         barLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
         barLabel.setColour (juce::Label::textColourId, colours::textDim);
@@ -126,8 +136,8 @@ namespace dovaky
         }
         barButtons[0].setToggleState (true, juce::dontSendNotification);
 
-        copyBarButton.setButtonText (fr ("Copier sur les 4 mesures"));
-        copyBarButton.setTooltip (fr ("Recopie la mesure affichée sur les trois autres"));
+        copyBarButton.setButtonText (fr ("Copier sur les autres mesures"));
+        copyBarButton.setTooltip (fr ("Recopie la mesure affichée sur toutes les autres"));
         copyBarButton.onClick = [this] { processor.copyBarToAll (currentBar); refreshAll(); };
         addAndMakeVisible (copyBarButton);
 
@@ -141,7 +151,7 @@ namespace dovaky
         exportButton.setButtonText (fr ("Créer les pistes dans Ableton"));
         exportButton.setColour (juce::TextButton::buttonColourId, colours::accent);
         exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
-        exportButton.setTooltip (fr ("Exporte samples + MIDI (4 mesures) et crée dans Ableton une piste Simpler par piste utilisée"));
+        exportButton.setTooltip (fr ("Exporte samples + MIDI (longueur de la boucle) et crée dans Ableton une piste Simpler par piste utilisée"));
         exportButton.onClick = [this] { processor.exportToAbleton(); updateExportChips(); };
         addAndMakeVisible (exportButton);
 
@@ -157,6 +167,11 @@ namespace dovaky
         status.setJustificationType (juce::Justification::centredLeft);
         status.setMinimumHorizontalScale (0.8f);
         addAndMakeVisible (status);
+
+        bridgeStatus.setFont (juce::Font (juce::FontOptions (12.5f)));
+        bridgeStatus.setJustificationType (juce::Justification::centredLeft);
+        bridgeStatus.setMinimumHorizontalScale (0.8f);
+        addAndMakeVisible (bridgeStatus);
 
         addAndMakeVisible (midiChip);
         addAndMakeVisible (audioChip);
@@ -176,7 +191,10 @@ namespace dovaky
         processor.addChangeListener (this);
         processor.getDatabase().addChangeListener (this);
 
-        setSize (1200, 760);
+        setSize (1320, 760);
+        updateBridgeStatus();
+        shownBars = -1;
+        updateLoopLength();
         refreshAll();
         updateExportChips();
         startTimerHz (30);
@@ -238,6 +256,12 @@ namespace dovaky
 
     void DovakyBeatEditor::timerCallback()
     {
+        updateLoopLength();
+
+        // Script Ableton actif ? (il met a jour un fichier temoin toutes les 2 s)
+        if (--bridgeCheckCountdown <= 0)
+            updateBridgeStatus();
+
         const auto bpm = processor.getHostBpm();
         transport.setText (juce::String (bpm, 1) + " BPM   " + (processor.isHostPlaying() ? fr ("▶ lecture") : fr ("■ arrêt")),
                            juce::dontSendNotification);
@@ -251,6 +275,40 @@ namespace dovaky
             for (auto* lane : laneComponents)
                 lane->repaintGrid();
         }
+    }
+
+    void DovakyBeatEditor::updateLoopLength()
+    {
+        // Longueur de la boucle : les mesures au-dela ne sont pas jouees
+        const int bars = processor.getPatternBars();
+        if (bars == shownBars)
+            return;
+        shownBars = bars;
+        for (int b = 0; b < numBars; ++b)
+            barButtons[(size_t) b].setEnabled (b < bars);
+        copyBarButton.setEnabled (bars > 1);
+        if (currentBar >= bars)
+        {
+            barButtons[0].setToggleState (true, juce::dontSendNotification);
+            setBar (0);
+        }
+        repaint();
+    }
+
+    void DovakyBeatEditor::updateBridgeStatus()
+    {
+        bridgeCheckCountdown = 30;
+        const int state = isAbletonBridgeAlive() ? 1 : 0;
+        if (state == bridgeState)
+            return;
+        bridgeState = state;
+        bridgeStatus.setText (state == 1 ? fr ("●  Ableton connecté") : fr ("●  Script Ableton non détecté"),
+                              juce::dontSendNotification);
+        bridgeStatus.setColour (juce::Label::textColourId, state == 1 ? juce::Colour (0xff7be38a) : colours::textDim);
+        bridgeStatus.setTooltip (state == 1
+            ? fr ("Le script DovakyBeat tourne dans Ableton : « Créer les pistes » crée les pistes directement.")
+            : fr ("Pour créer les pistes automatiquement : installe le script (installeur fourni), puis dans Live "
+                  "Préférences > Link, Tempo & MIDI > Control Surface : DovakyBeat. Sans lui, glisse les fichiers MIDI / Audio."));
     }
 
     void DovakyBeatEditor::paint (juce::Graphics& g)
@@ -295,6 +353,9 @@ namespace dovaky
 
         r.removeFromTop (10);
         auto bars = r.removeFromTop (30);
+        lengthLabel.setBounds (bars.removeFromLeft (62));
+        lengthBox.setBounds (bars.removeFromLeft (120));
+        bars.removeFromLeft (24);
         barLabel.setBounds (bars.removeFromLeft (64));
         for (auto& b : barButtons)
         {
@@ -323,6 +384,7 @@ namespace dovaky
         row.removeFromLeft (10);
         target.setBounds (row.removeFromLeft (160).reduced (0, 6));
         row.removeFromLeft (16);
+        bridgeStatus.setBounds (row.removeFromLeft (240));
         openFolderButton.setBounds (row.removeFromRight (90).reduced (0, 6));
         row.removeFromRight (8);
         audioChip.setBounds (row.removeFromRight (150));
