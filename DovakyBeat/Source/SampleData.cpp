@@ -25,7 +25,111 @@ namespace dovaky
         if (! reader->read (&data->buffer, 0, length, 0, true, channels > 1))
             return nullptr;
 
+        data->analyseLevel();
         return data;
+    }
+
+    void SampleData::analyseLevel()
+    {
+        loudnessLufs = measureLoudness (buffer, sampleRate);
+        peakDb = measurePeakDb (buffer);
+    }
+
+    float SampleData::normalizeGainDb() const { return normalizeGainFor (loudnessLufs, peakDb); }
+
+    namespace
+    {
+        /** Biquad (formules RBJ) en forme directe I. */
+        struct Biquad
+        {
+            double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+            double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+
+            float process (float in)
+            {
+                const double y = b0 * in + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+                x2 = x1; x1 = in; y2 = y1; y1 = y;
+                return (float) y;
+            }
+
+            static Biquad highShelf (double sampleRate, double frequency, double gainDb, double q)
+            {
+                const double a = std::pow (10.0, gainDb / 40.0);
+                const double w = juce::MathConstants<double>::twoPi * frequency / sampleRate;
+                const double alpha = std::sin (w) / (2.0 * q), c = std::cos (w), sa = 2.0 * std::sqrt (a) * alpha;
+                const double a0 = (a + 1) - (a - 1) * c + sa;
+                Biquad f;
+                f.b0 = a * ((a + 1) + (a - 1) * c + sa) / a0;
+                f.b1 = -2 * a * ((a - 1) + (a + 1) * c) / a0;
+                f.b2 = a * ((a + 1) + (a - 1) * c - sa) / a0;
+                f.a1 = 2 * ((a - 1) - (a + 1) * c) / a0;
+                f.a2 = ((a + 1) - (a - 1) * c - sa) / a0;
+                return f;
+            }
+
+            static Biquad highPass (double sampleRate, double frequency, double q)
+            {
+                const double w = juce::MathConstants<double>::twoPi * frequency / sampleRate;
+                const double alpha = std::sin (w) / (2.0 * q), c = std::cos (w), a0 = 1 + alpha;
+                Biquad f;
+                f.b0 = (1 + c) / 2 / a0;
+                f.b1 = -(1 + c) / a0;
+                f.b2 = (1 + c) / 2 / a0;
+                f.a1 = -2 * c / a0;
+                f.a2 = (1 - alpha) / a0;
+                return f;
+            }
+        };
+    }
+
+    float measureLoudness (const juce::AudioBuffer<float>& buffer, double sampleRate)
+    {
+        const int n = buffer.getNumSamples();
+        if (n <= 0 || sampleRate <= 0.0)
+            return -100.0f;
+
+        // Energie ponderee K, sommee sur les canaux (BS.1770)
+        std::vector<double> power ((size_t) n, 0.0);
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        {
+            auto shelf = Biquad::highShelf (sampleRate, 1681.97, 4.0, 0.7071);
+            auto highPass = Biquad::highPass (sampleRate, 38.135, 0.5003);
+            const auto* d = buffer.getReadPointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const double y = highPass.process (shelf.process (d[i]));
+                power[(size_t) i] += y * y;
+            }
+        }
+
+        // Fenetre glissante de 100 ms : on garde la plus forte.
+        const int window = juce::jmax (1, (int) std::round (sampleRate * 0.1));
+        double sum = 0.0, best = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            sum += power[(size_t) i];
+            if (i >= window)
+                sum -= power[(size_t) (i - window)];
+            best = juce::jmax (best, sum);
+        }
+        const double meanSquare = best / window;
+        return meanSquare > 1.0e-12 ? (float) (-0.691 + 10.0 * std::log10 (meanSquare)) : -100.0f;
+    }
+
+    float measurePeakDb (const juce::AudioBuffer<float>& buffer)
+    {
+        float peak = 0.0f;
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
+        return peak > 1.0e-6f ? 20.0f * std::log10 (peak) : -100.0f;
+    }
+
+    float normalizeGainFor (float loudnessLufs, float peakDb)
+    {
+        if (loudnessLufs <= -90.0f || peakDb <= -90.0f)
+            return 0.0f;   // silence : on n'y touche pas
+        float gain = juce::jlimit (-normalizeMaxCutDb, normalizeMaxBoostDb, normalizeTargetLufs - loudnessLufs);
+        return juce::jmin (gain, normalizePeakCeilingDb - peakDb);
     }
 
     float SampleData::detectedPitch (bool bass)

@@ -132,6 +132,16 @@ namespace dovaky
         keyBox.onChange = [this] { processor.refreshTuning(); updateKeyStatus(); };
         addAndMakeVisible (keyBox);
 
+        normalizeButton.setButtonText ("Normaliser");
+        normalizeButton.setClickingTogglesState (true);
+        normalizeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
+        normalizeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        normalizeButton.setTooltip (fr ("Met tous les samples au même volume perçu (mesure EBU R128 sur l'attaque), "
+                                        "sans saturer. Les potards VOL règlent ensuite l'équilibre. "
+                                        "Appliqué aussi aux sons exportés vers Ableton."));
+        normalizeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.apvts, "normalize", normalizeButton);
+        addAndMakeVisible (normalizeButton);
+
         keyStatus.setFont (juce::Font (juce::FontOptions (12.0f)));
         keyStatus.setMinimumHorizontalScale (0.75f);
         addAndMakeVisible (keyStatus);
@@ -439,9 +449,11 @@ namespace dovaky
             bars.removeFromLeft (6);
         }
         bars.removeFromLeft (10);
-        copyBarButton.setBounds (bars.removeFromLeft (200));
+        copyBarButton.setBounds (bars.removeFromLeft (182));
         bars.removeFromLeft (8);
-        clearButton.setBounds (bars.removeFromLeft (90));
+        clearButton.setBounds (bars.removeFromLeft (76));
+        bars.removeFromLeft (12);
+        normalizeButton.setBounds (bars.removeFromLeft (100));
 
         keyStatus.setBounds (bars.removeFromRight (190));
         bars.removeFromRight (6);

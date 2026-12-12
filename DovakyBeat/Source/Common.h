@@ -42,7 +42,7 @@ namespace dovaky
 
     /** Note jouee dans Simpler : C3 = 60 = hauteur d'origine du sample. */
     constexpr int simplerRootNote = 60;
-    constexpr int normalVelocity  = 100;
+    constexpr int normalVelocity  = 127;   // vélocité max par défaut (MIDI exporté et lecture)
     constexpr int accentVelocity  = 127;
     /** Note MIDI d'entree de la premiere piste (C1) ; les suivantes montent d'un demi-ton. */
     constexpr int firstLaneMidiNote = 36;
@@ -153,6 +153,13 @@ namespace dovaky
         const bool offbeat = ((stepIndex % 2) + 2) % 2 == 1;
         return (double) stepIndex * beatsPerStep + (offbeat ? swing * beatsPerStep / 3.0 : 0.0);
     }
+
+    // Normalisation : chaque sample est ramene au meme volume percu (sonie "momentanee" sur 100 ms,
+    // ponderation K de la norme EBU R128), sans depasser -1 dBFS en crete.
+    constexpr float normalizeTargetLufs = -14.0f;
+    constexpr float normalizeMaxBoostDb = 24.0f;
+    constexpr float normalizeMaxCutDb = 24.0f;
+    constexpr float normalizePeakCeilingDb = -1.0f;
 
     inline float decibelsToGain (float db) { return db <= -60.0f ? 0.0f : std::pow (10.0f, db / 20.0f); }
 

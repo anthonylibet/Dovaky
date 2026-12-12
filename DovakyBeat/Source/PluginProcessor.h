@@ -97,6 +97,10 @@ namespace dovaky
         void setTuned (int lane, bool on);
         TuningInfo getTuningInfo (int lane) const { return tuningInfos[(size_t) lane]; }
         float getTuneShift (int lane) const { return tuneShifts[(size_t) lane].load(); }
+
+        /** Normalisation du volume percu : gain (dB) applique au sample de la piste, 0 si desactivee. */
+        bool isNormalizing() const { return normalizeParam->load() > 0.5f; }
+        float getNormalizeGainDb (int lane) const;
         /** Tonalite utilisee : reglee dans le plugin, ou lue dans Ableton (Auto). */
         MusicalKey getProjectKey (bool& fromAbleton) const;
         MusicalKey getAbletonKey() const;
@@ -160,6 +164,7 @@ namespace dovaky
         std::atomic<float>* swingParam = nullptr;
         std::atomic<float>* lengthParam = nullptr;
         std::atomic<float>* keyParam = nullptr;
+        std::atomic<float>* normalizeParam = nullptr;
         std::array<std::atomic<float>*, numLanes> tuneParams {};
         std::array<std::atomic<float>, numLanes> tuneShifts {};    // lu par le thread audio
         std::array<TuningInfo, numLanes> tuningInfos;              // thread message

@@ -34,9 +34,11 @@ namespace dovaky
         // un echantillon "de sortie" correspond ici a "ratio" echantillons sources.
         const double ratio = pitchToRatio ((float) lane.pitchSemitones);
         const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, src.getNumSamples(), ratio);
+        const float gain = std::pow (10.0f, lane.gainDb / 20.0f);
         if (! shape.changesSound())
         {
             juce::AudioBuffer<float> copy (src);
+            copy.applyGain (gain);
             return copy;
         }
 
@@ -51,6 +53,7 @@ namespace dovaky
             for (int i = length - fade; i < length; ++i)
                 d[i] *= fadeCurveGain (shape.curve, (float) (length - i) / (float) fade);
         }
+        out.applyGain (gain);
         return out;
     }
 
@@ -231,7 +234,7 @@ namespace dovaky
             const int at = juce::jlimit (0, loopLength - 1, (int) std::round (n.startBeats * samplesPerBeat));
             engine.render (work, cursor, at - cursor);
             cursor = at;
-            const float gain = decibelsToGain (lane.volumeDb) * (float) n.velocity / 127.0f;
+            const float gain = decibelsToGain (lane.volumeDb) * std::pow (10.0f, lane.gainDb / 20.0f) * (float) n.velocity / 127.0f;
             engine.trigger (lane.sample, increment, gain, sampleRate, shape);
         }
         engine.render (work, cursor, work.getNumSamples() - cursor);
@@ -322,11 +325,15 @@ namespace dovaky
             {
                 const auto& src = lane.sample->file;
                 const bool shaped = lane.isShaped (request.bpm);
-                if (shaped || tuned)
+                const bool normalized = std::abs (lane.gainDb) >= 0.05f;
+                if (shaped || tuned || normalized)
                 {
-                    // Son faconne et/ou accorde : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
-                    const auto suffix = shaped && tuned ? fr (" (forme, accordé).wav")
-                                                        : (tuned ? fr (" (accordé).wav") : juce::String (" (forme).wav"));
+                    // Son faconne, accorde et/ou normalise : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
+                    juce::StringArray changes;
+                    if (shaped)     changes.add ("forme");
+                    if (tuned)      changes.add (fr ("accordé"));
+                    if (normalized) changes.add (fr ("normalisé"));
+                    const auto suffix = " (" + changes.joinIntoString (", ") + ").wav";
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
                     if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
                     {

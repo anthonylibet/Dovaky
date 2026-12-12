@@ -169,7 +169,7 @@ public:
         expectEquals (notes[0].pitch, 58);
         expectEquals (notes[0].velocity, 127);
         expectWithinAbsoluteError (notes[1].startBeats, 0.25 + 0.25 / 3.0, 1e-9);
-        expectEquals (notes[1].velocity, 100);
+        expectEquals (notes[1].velocity, 127);                  // velocite max par defaut
 
         beginTest ("motif aleatoire par categorie");
         juce::Random r (42);
@@ -506,6 +506,7 @@ public:
         const auto impulse = writeTestSample (dir, "impulse.wav", 64, 1.0f, true);
 
         DovakyBeatProcessor proc;
+        proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
         FakeHead head;
         proc.setPlayHead (&head);
         proc.prepareToPlay (48000.0, 512);
@@ -544,7 +545,7 @@ public:
             for (int i = 0; i < 4; ++i)
                 expectEquals (hits[(size_t) i].first, expected[i]);
             expectWithinAbsoluteError (hits[0].second, 1.0f, 1e-4f);            // accent
-            expectWithinAbsoluteError (hits[1].second, 100.0f / 127.0f, 1e-4f); // normal
+            expectWithinAbsoluteError (hits[1].second, 1.0f, 1e-4f);              // normal : velocite max
         }
 
         beginTest ("tailles de bloc irregulieres : aucun coup double ni manque");
@@ -705,6 +706,7 @@ public:
         beginTest ("duree et fondu dans le plugin (kick qui s'arrete a la moitie du temps)");
         {
             DovakyBeatProcessor proc;
+            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
             FakeHead head;
             head.playing = false;
             proc.setPlayHead (&head);
@@ -755,6 +757,7 @@ public:
         beginTest ("boucle sur 1 mesure / 4 mesures");
         {
             DovakyBeatProcessor proc;
+            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
             FakeHead head;
             proc.setPlayHead (&head);
             proc.prepareToPlay (48000.0, 512);
@@ -890,6 +893,7 @@ public:
         beginTest ("fleches et hasard restent dans le pack");
         {
             DovakyBeatProcessor proc;
+            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
             auto& db = proc.getDatabase();
             db.addFolder (dir.getChildFile ("Splice"));
             db.scanNow();
@@ -1050,6 +1054,7 @@ public:
         beginTest ("le kick joue vraiment a la bonne hauteur");
         {
             DovakyBeatProcessor proc;
+            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
             FakeHead head;
             head.playing = false;
             proc.setPlayHead (&head);
@@ -1132,6 +1137,124 @@ public:
 };
 
 static TuningTests tuningTests;
+
+class NormalizeTests : public juce::UnitTest
+{
+public:
+    NormalizeTests() : juce::UnitTest ("Normalisation du volume percu") {}
+
+    static juce::AudioBuffer<float> tone (double hz, float amplitude, int length, float decay = 0.0f, double sr = 48000.0)
+    {
+        juce::AudioBuffer<float> b (1, length);
+        for (int i = 0; i < length; ++i)
+            b.setSample (0, i, amplitude * std::exp (-decay * (float) i / (float) sr)
+                                   * (float) std::sin (juce::MathConstants<double>::twoPi * hz * i / sr));
+        return b;
+    }
+
+    static juce::AudioBuffer<float> noiseBurst (float amplitude, int length, float decay)
+    {
+        juce::Random r (7);
+        juce::AudioBuffer<float> b (1, length);
+        for (int i = 0; i < length; ++i)
+            b.setSample (0, i, amplitude * std::exp (-decay * (float) i / 48000.0f) * (r.nextFloat() * 2.0f - 1.0f));
+        return b;
+    }
+
+    float loudnessAfterGain (const juce::AudioBuffer<float>& b)
+    {
+        const float gainDb = normalizeGainFor (measureLoudness (b, 48000.0), measurePeakDb (b));
+        juce::AudioBuffer<float> copy (b);
+        copy.applyGain (std::pow (10.0f, gainDb / 20.0f));
+        expect (measurePeakDb (copy) <= normalizePeakCeilingDb + 0.01f);
+        return measureLoudness (copy, 48000.0);
+    }
+
+    void runTest() override
+    {
+        beginTest ("mesure : sinus de 1 kHz, 20 dB d'ecart, silence");
+        const auto loud = tone (1000.0, 0.5f, 48000), soft = tone (1000.0, 0.05f, 48000);
+        // sinus d'amplitude 0,5 : -9 dB RMS, la ponderation K est quasi neutre a 1 kHz
+        expectWithinAbsoluteError (measureLoudness (loud, 48000.0), -9.0f, 1.0f);
+        expectWithinAbsoluteError (measureLoudness (loud, 48000.0) - measureLoudness (soft, 48000.0), 20.0f, 0.05f);
+        expectWithinAbsoluteError (measurePeakDb (loud), -6.02f, 0.05f);
+        juce::AudioBuffer<float> silence (1, 4800);
+        silence.clear();
+        expectEquals (normalizeGainFor (measureLoudness (silence, 48000.0), measurePeakDb (silence)), 0.0f);
+
+        beginTest ("meme volume percu pour des sons tres differents");
+        expectWithinAbsoluteError (loudnessAfterGain (loud), normalizeTargetLufs, 0.1f);
+        expectWithinAbsoluteError (loudnessAfterGain (soft), normalizeTargetLufs, 0.1f);
+        const auto hat = noiseBurst (0.2f, 6000, 40.0f);           // hat court et doux
+        const auto clap = noiseBurst (0.9f, 12000, 25.0f);         // clap fort
+        expectWithinAbsoluteError (loudnessAfterGain (hat), normalizeTargetLufs, 0.1f);
+        expectWithinAbsoluteError (loudnessAfterGain (clap), normalizeTargetLufs, 0.1f);
+
+        beginTest ("jamais de saturation : la crete limite le gain");
+        const auto kick = tone (3000.0, 0.9f, 96);                  // clic de 2 ms : beaucoup de crete, peu de sonie
+        const float kickGain = normalizeGainFor (measureLoudness (kick, 48000.0), measurePeakDb (kick));
+        expectWithinAbsoluteError (kickGain, normalizePeakCeilingDb - measurePeakDb (kick), 0.01f);
+        expect (loudnessAfterGain (kick) < normalizeTargetLufs);
+
+        beginTest ("plugin : gain par piste, bouton Normaliser, export");
+        const auto dir = juce::File::createTempFile ("dovaky-normalize");
+        dir.createDirectory();
+        const auto loudFile = dir.getChildFile ("loud.wav"), softFile = dir.getChildFile ("soft.wav");
+        writeWav (loudFile, tone (1000.0, 0.5f, 4800), 48000.0);
+        writeWav (softFile, tone (1000.0, 0.05f, 4800), 48000.0);
+        {
+            DovakyBeatProcessor proc;
+            expect (proc.isNormalizing());                       // actif par defaut
+            expect (proc.loadSample (0, loudFile));
+            expect (proc.loadSample (1, softFile));
+            const float g0 = proc.getNormalizeGainDb (0), g1 = proc.getNormalizeGainDb (1);
+            expectWithinAbsoluteError (g1 - g0, 20.0f, 0.05f);
+            expectEquals (proc.getNormalizeGainDb (2), 0.0f);    // pas de sample
+
+            // les deux pistes sonnent au meme niveau dans le plugin
+            proc.prepareToPlay (48000.0, 512);
+            auto peakOf = [&] (int lane)
+            {
+                juce::AudioBuffer<float> block (2, 512);
+                block.clear();
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, firstLaneMidiNote + lane, (juce::uint8) 127), 0);
+                proc.processBlock (block, midi);
+                return block.getMagnitude (0, 0, 512);
+            };
+            proc.setPattern (Pattern {});
+            const float p0 = peakOf (0), p1 = peakOf (1);
+            expectWithinAbsoluteError (p0, p1, 0.01f);
+            expect (p0 > 0.1f);
+
+            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);
+            expect (! proc.isNormalizing());
+            expectEquals (proc.getNormalizeGainDb (1), 0.0f);
+        }
+
+        ExportRequest req;
+        req.bpm = 120.0;
+        req.exportRoot = dir.getChildFile ("Exports");
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        auto& lane = req.lanes[0];
+        lane.name = "Clap";
+        lane.sample = SampleData::load (softFile, formats);
+        lane.steps[0] = stepOn;
+        lane.gainDb = 6.0206f;                                    // x2
+        const auto res = exportBeat (req);
+        expect (res.ok, res.error);
+        expect (res.sampleFiles[0].getFileName().contains (fr ("(normalisé)")), res.sampleFiles[0].getFileName());
+        const auto exported = SampleData::load (res.sampleFiles[0], formats);
+        expect (exported != nullptr);
+        if (exported != nullptr)
+            expectWithinAbsoluteError (exported->buffer.getMagnitude (0, 0, exported->buffer.getNumSamples()),
+                                       2.0f * lane.sample->buffer.getMagnitude (0, 0, lane.sample->buffer.getNumSamples()), 0.002f);
+        dir.deleteRecursively();
+    }
+};
+
+static NormalizeTests normalizeTests;
 
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */

@@ -38,6 +38,7 @@ namespace dovaky
             tuneShifts[(size_t) l] = 0.0f;
         }
         keyParam = apvts.getRawParameterValue ("key");
+        normalizeParam = apvts.getRawParameterValue ("normalize");
         swingParam = apvts.getRawParameterValue ("swing");
         lengthParam = apvts.getRawParameterValue ("length");
 
@@ -98,6 +99,9 @@ namespace dovaky
         layout.add (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { "key", 4 }, fr ("Tonalité"), keyChoiceNames(), 0));
 
+        layout.add (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { "normalize", 5 }, fr ("Normaliser le volume"), true));
+
         layout.add (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { "length", 2 }, "Longueur du motif",
             juce::StringArray { "1 mesure", "2 mesures", "4 mesures" }, 2));
@@ -138,6 +142,7 @@ namespace dovaky
         std::array<VoiceShape, numLanes> shapes {};
         const double blockBpm = hostBpm.load();
 
+        const bool normalize = normalizeParam->load() > 0.5f;
         for (int l = 0; l < numLanes; ++l)
         {
             auto& lane = lanes[(size_t) l];
@@ -153,6 +158,8 @@ namespace dovaky
                                                      samples[(size_t) l]->sampleRate,
                                                      samples[(size_t) l]->buffer.getNumSamples(), increments[(size_t) l]);
             gains[(size_t) l] = decibelsToGain (volumeParams[(size_t) l]->load());
+            if (normalize && samples[(size_t) l] != nullptr)
+                gains[(size_t) l] *= std::pow (10.0f, samples[(size_t) l]->normalizeGainDb() / 20.0f);
             muted[(size_t) l] = muteParams[(size_t) l]->load() > 0.5f;
         }
 
@@ -496,6 +503,7 @@ namespace dovaky
                 out.steps[(size_t) s] = getStep (l, s);
             out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
             out.volumeDb = volumeParams[(size_t) l]->load();
+            out.gainDb = getNormalizeGainDb (l);
             out.muted = muteParams[(size_t) l]->load() > 0.5f;
             out.shape = getShapeSettings (l);
             out.tuneSemitones = tuneShifts[(size_t) l].load();
@@ -571,6 +579,15 @@ namespace dovaky
             }
         }
         abletonKeyCode = code;
+    }
+
+    float DovakyBeatProcessor::getNormalizeGainDb (int lane) const
+    {
+        if (! isNormalizing())
+            return 0.0f;
+        auto& l = lanes[(size_t) lane];
+        const juce::SpinLock::ScopedLockType sl (l.lock);
+        return l.current != nullptr ? l.current->normalizeGainDb() : 0.0f;
     }
 
     void DovakyBeatProcessor::refreshTuning()

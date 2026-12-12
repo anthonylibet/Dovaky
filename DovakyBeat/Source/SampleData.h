@@ -20,9 +20,23 @@ namespace dovaky
         float detectedPitch (bool bass);
         std::atomic<float> bassPitch { -2.0f }, voicePitch { -2.0f };   // -2 = pas encore calcule
 
+        /** Volume percu (LUFS sur la fenetre de 100 ms la plus forte) et crete (dBFS), calcules au chargement. */
+        float loudnessLufs = -100.0f;
+        float peakDb = -100.0f;
+        void analyseLevel();
+
+        /** Gain (dB) qui amene ce sample a normalizeTargetLufs, limite pour ne pas saturer. */
+        float normalizeGainDb() const;
+
         /** Charge un fichier audio (20 s max). Renvoie nullptr en cas d'echec. */
         static Ptr load (const juce::File& file, juce::AudioFormatManager& formats);
     };
+
+    /** Sonie d'un son court : ponderation K (EBU R128 / ITU BS.1770) puis energie maximale sur une
+        fenetre glissante de 100 ms. Un son plus court que la fenetre compte comme moins fort, comme a l'oreille. */
+    float measureLoudness (const juce::AudioBuffer<float>& buffer, double sampleRate);
+    float measurePeakDb (const juce::AudioBuffer<float>& buffer);
+    float normalizeGainFor (float loudnessLufs, float peakDb);
 
     /** Forme d'un son prete pour la lecture.
         start : premier echantillon lu dans le sample (echantillons sources).

@@ -22,6 +22,7 @@ namespace dovaky
         std::array<uint8_t, numSteps> steps {};
         int pitchSemitones = 0;
         float volumeDb = 0.0f;
+        float gainDb = 0.0f;                    // normalisation du volume percu, appliquee au sample exporte
         bool muted = false;
         ShapeSettings shape;                    // debut, duree, fondu (editeur de forme)
         float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, applique au sample exporte)

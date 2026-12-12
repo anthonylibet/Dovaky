@@ -73,6 +73,8 @@ namespace dovaky
         juce::TextButton copyBarButton, clearButton;
 
         juce::Label keyLabel, keyStatus;
+        juce::TextButton normalizeButton;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeAttachment;
         juce::ComboBox keyBox;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment;
         int currentBar = 0;

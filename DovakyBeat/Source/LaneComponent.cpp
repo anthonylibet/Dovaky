@@ -362,6 +362,14 @@ namespace dovaky
         if (tune.getToggleState() != info.enabled)
             tune.setToggleState (info.enabled, juce::dontSendNotification);
         tune.setTooltip (info.description);
+
+        const float normDb = processor.getNormalizeGainDb (lane);
+        const auto volumeTip = processor.isNormalizing() && processor.getSampleFile (lane) != juce::File()
+                                   ? fr ("Volume de la piste. Normalisation du sample : ")
+                                         + (normDb >= 0.0f ? "+" : "") + juce::String (normDb, 1) + " dB"
+                                   : juce::String ("Volume de la piste");
+        if (volume.getTooltip() != volumeTip)
+            volume.setTooltip (volumeTip);
     }
 
     void LaneComponent::updateShapeIndicator()
