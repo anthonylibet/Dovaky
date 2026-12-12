@@ -58,8 +58,8 @@ namespace dovaky
         transport.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (transport);
 
-        presets.setTextWhenNothingSelected ("Styles");
-        presets.setTooltip (fr ("Charger un motif de départ"));
+        presets.setTextWhenNothingSelected ("Rythmes");
+        presets.setTooltip (fr ("Motif de départ pour Kick / Clap / Hat (les pistes 4 à 6 ne bougent pas)"));
         int id = 1;
         for (auto& preset : patternPresets())
             presets.addItem (preset.name, id++);
@@ -69,7 +69,9 @@ namespace dovaky
             if (index < 0)
                 return;
             const auto& preset = patternPresets()[(size_t) index];
-            processor.setPattern (patternFromPreset (preset));
+            auto pattern = processor.getPattern();
+            applyPreset (pattern, preset);
+            processor.setPattern (pattern);
             if (auto* param = processor.apvts.getParameter ("swing"))
                 param->setValueNotifyingHost (param->convertTo0to1 (preset.swing * 100.0f));
             presets.setSelectedItemIndex (-1, juce::dontSendNotification);
@@ -78,32 +80,21 @@ namespace dovaky
         addAndMakeVisible (presets);
 
         randomPatternButton.setButtonText (fr ("Rythme au hasard"));
-        randomPatternButton.setTooltip (fr ("Génère un nouveau motif de 4 mesures"));
+        randomPatternButton.setTooltip (fr ("Nouveau motif de 4 mesures pour Kick / Clap / Hat, et pour les pistes 4 à 6 si elles ont déjà des coups"));
         randomPatternButton.onClick = [this]
         {
-            juce::Random r;
-            processor.setPattern (randomPattern (r));
+            processor.randomizePattern();
             refreshAll();
         };
         addAndMakeVisible (randomPatternButton);
 
         randomKitButton.setButtonText (fr ("Kit au hasard"));
-        randomKitButton.setTooltip (fr ("Nouveaux sons pour les pistes non verrouillées"));
+        randomKitButton.setTooltip (fr ("Nouveaux sons (dans le style choisi) pour les pistes non verrouillées"));
         randomKitButton.onClick = [this] { processor.randomKit(); };
         addAndMakeVisible (randomKitButton);
 
         libraryButton.setButtonText (fr ("Bibliothèque"));
-        libraryButton.onClick = [this]
-        {
-            libraryPanel = std::make_unique<LibraryPanel> (processor.getLibrary());
-            juce::Component::SafePointer<DovakyBeatEditor> safe (this);
-            libraryPanel->onClose = [safe]
-            {
-                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->libraryPanel.reset(); });
-            };
-            addAndMakeVisible (*libraryPanel);
-            libraryPanel->setBounds (getLocalBounds());
-        };
+        libraryButton.onClick = [this] { openLibrary(); };
         addAndMakeVisible (libraryButton);
 
         swing.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -147,10 +138,10 @@ namespace dovaky
         for (int l = 0; l < numLanes; ++l)
             addAndMakeVisible (laneComponents.add (new LaneComponent (processor, l)));
 
-        exportButton.setButtonText (fr ("Créer les 3 pistes dans Ableton"));
+        exportButton.setButtonText (fr ("Créer les pistes dans Ableton"));
         exportButton.setColour (juce::TextButton::buttonColourId, colours::accent);
         exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
-        exportButton.setTooltip (fr ("Exporte samples + MIDI (4 mesures) et crée une piste Simpler par son dans Ableton"));
+        exportButton.setTooltip (fr ("Exporte samples + MIDI (4 mesures) et crée dans Ableton une piste Simpler par piste utilisée"));
         exportButton.onClick = [this] { processor.exportToAbleton(); updateExportChips(); };
         addAndMakeVisible (exportButton);
 
@@ -183,18 +174,30 @@ namespace dovaky
         addAndMakeVisible (openFolderButton);
 
         processor.addChangeListener (this);
-        processor.getLibrary().addChangeListener (this);
+        processor.getDatabase().addChangeListener (this);
 
-        setSize (1120, 640);
+        setSize (1200, 760);
         refreshAll();
         updateExportChips();
         startTimerHz (30);
     }
 
+    void DovakyBeatEditor::openLibrary()
+    {
+        libraryPanel = std::make_unique<LibraryPanel> (processor.getDatabase());
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        libraryPanel->onClose = [safe]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->libraryPanel.reset(); });
+        };
+        addAndMakeVisible (*libraryPanel);
+        libraryPanel->setBounds (getLocalBounds());
+    }
+
     DovakyBeatEditor::~DovakyBeatEditor()
     {
         processor.removeChangeListener (this);
-        processor.getLibrary().removeChangeListener (this);
+        processor.getDatabase().removeChangeListener (this);
         libraryPanel.reset();
         setLookAndFeel (nullptr);
     }
@@ -216,7 +219,7 @@ namespace dovaky
 
         auto text = processor.getExportStatus();
         if (text.isEmpty())
-            text = fr ("Compose ton beat, puis clique « Créer les 3 pistes dans Ableton ».");
+            text = fr ("Compose ton beat, puis clique « Créer les pistes dans Ableton ».");
         status.setText (text, juce::dontSendNotification);
     }
 
@@ -304,13 +307,14 @@ namespace dovaky
         clearButton.setBounds (bars.removeFromLeft (90));
 
         r.removeFromTop (12);
-        auto footer = r.removeFromBottom (92);
+        auto footer = r.removeFromBottom (86);
 
-        const int laneH = (r.getHeight() - 2 * 10) / numLanes;
+        const int gap = 8;
+        const int laneH = (r.getHeight() - (numLanes - 1) * gap) / numLanes;
         for (auto* lane : laneComponents)
         {
             lane->setBounds (r.removeFromTop (laneH));
-            r.removeFromTop (10);
+            r.removeFromTop (gap);
         }
 
         footer.removeFromTop (12);

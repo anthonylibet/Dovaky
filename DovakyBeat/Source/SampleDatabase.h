@@ -1,0 +1,123 @@
+#pragma once
+
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_events/juce_events.h>
+#include <juce_data_structures/juce_data_structures.h>
+#include "Common.h"
+#include "SpliceDatabase.h"
+#include <map>
+
+namespace dovaky
+{
+    /** Un one-shot de batterie analyse. */
+    struct SampleEntry
+    {
+        juce::File file;
+        int category = -1;
+        juce::String pack;
+        juce::StringArray styles;    // "techno", "tech house"...
+        juce::StringArray tags;      // tags Splice + mots descriptifs du nom
+        juce::String source;         // "splice" si les tags viennent de l'app Splice, sinon "nom"
+        float seconds = 0.0f;
+    };
+
+    /** Statistiques affichees dans le panneau Bibliotheque. */
+    struct DatabaseStats
+    {
+        std::array<int, numCategories> perCategory {};
+        int total = 0, fromSplice = 0, withStyle = 0, packs = 0, packsWithoutStyle = 0;
+        juce::File spliceDatabase;
+        int spliceEntries = 0;
+        juce::String spliceError;
+    };
+
+    /** Base des one-shots de batterie des dossiers surveilles (Splice par defaut).
+        - classe chaque son (13 categories) d'apres les tags Splice (sounds.db) ou son nom ;
+        - en deduit le(s) style(s) : genre Splice, sinon nom de la banque, sinon styles donnes par Claude ;
+        - garde tout dans un cache (library.json) et rescane regulierement en arriere-plan.
+        Partagee entre toutes les instances du plugin (juce::SharedResourcePointer). */
+    class SampleDatabase : public juce::ChangeBroadcaster,
+                           private juce::Thread
+    {
+    public:
+        SampleDatabase();                                          // dossier de donnees standard, scan auto
+        SampleDatabase (const juce::File& dataDirectory, bool startScanning);
+        ~SampleDatabase() override;
+
+        //== Dossiers =============================================================
+        juce::Array<juce::File> getFolders() const;
+        void addFolder (const juce::File& folder);
+        void removeFolder (const juce::File& folder);
+        void rescan();
+
+        /** Base Splice (sounds.db) : chemin choisi, ou recherche automatique si vide. */
+        juce::File getSpliceDatabaseSetting() const;
+        void setSpliceDatabase (const juce::File& file);
+
+        //== Requetes =============================================================
+        /** Fichiers d'une categorie, filtres par style ("" = tous) et par texte (mots du chemin ou des tags). */
+        juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {}) const;
+
+        /** Styles presents pour une categorie, du plus frequent au moins frequent, avec leur nombre. */
+        std::vector<std::pair<juce::String, int>> getStyles (int category) const;
+
+        bool getEntry (const juce::File& file, SampleEntry& out) const;
+        DatabaseStats getStats() const;
+
+        /** Banques sans style deduit (a proposer a Claude). */
+        juce::StringArray getPacksWithoutStyle() const;
+        /** Styles d'une banque donnes par Claude (ou corriges a la main). */
+        void setPackStyles (const std::map<juce::String, juce::StringArray>& styles);
+
+        /** Envoie a Claude les noms des banques sans style (en arriere-plan). */
+        void startClaudeStyles (const juce::String& apiKey, const juce::String& model);
+        bool isClaudeRunning() const;
+        juce::String getClaudeStatus() const;
+
+        bool isScanning() const { return scanning.load(); }
+        float getProgress() const { return progress.load(); }
+
+        /** Analyse complete, synchrone (le thread l'appelle ; les tests aussi). */
+        void scanNow();
+
+        juce::PropertiesFile& getSettings() { return *settings; }
+        static juce::Array<juce::File> defaultSpliceFolders();
+        static juce::File defaultDataDirectory();
+
+    private:
+        void run() override;
+        void saveFolders();
+        void loadCache();
+        void saveCache() const;
+        void rebuildIndex();
+        SampleEntry analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice);
+        void applyPackStyles (SampleEntry& e) const;
+        void setClaudeStatus (const juce::String& s);
+
+        struct CacheEntry { juce::int64 modified; SampleEntry entry; };
+
+        juce::File dataDirectory;
+        std::unique_ptr<juce::PropertiesFile> settings;
+
+        mutable juce::CriticalSection lock;
+        juce::Array<juce::File> folders;
+        std::vector<SampleEntry> entries;                       // categorie >= 0 uniquement
+        std::map<juce::String, size_t> indexByPath;
+        std::map<juce::String, juce::StringArray> packStyles;   // styles donnes par Claude
+        DatabaseStats stats;
+
+        std::map<juce::String, CacheEntry> cache;               // tous les fichiers vus (y compris non retenus)
+        juce::String cacheSpliceStamp;
+        SpliceIndex spliceIndex;               // thread d'analyse uniquement
+        juce::String loadedSpliceStamp, spliceLoadError;
+        std::atomic<bool> scanning { false };
+        std::atomic<float> progress { 0.0f };
+        juce::AudioFormatManager formats;
+
+        class ClaudeJob;
+        std::unique_ptr<ClaudeJob> claudeJob;
+        juce::String claudeStatus;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SampleDatabase)
+    };
+}

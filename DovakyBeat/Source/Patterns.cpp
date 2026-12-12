@@ -5,7 +5,8 @@ namespace dovaky
     const std::vector<PatternPreset>& patternPresets()
     {
         static const std::vector<PatternPreset> presets = {
-            { "House",     "X...x...x...x...", "....X.......X...", "..x...x...x...x.", 0.0f },
+            { "Electro / House", "X...x...x...x...", "....X.......X...", "..x...x...x...x.", 0.0f },
+            { "Techno",    "X...x...x...x...", "....x.......x...", "x.X.x.X.x.X.x.X.", 0.0f },
             { "Trap",      "X.........x..x..", "........X.......", "x.x.x.x.xxx.x.xX", 0.0f },
             { "Boom bap",  "X......x..x.....", "....X.......X...", "x.x.x.x.x.x.x.x.", 0.55f },
             { "Afro",      "X..x..x...x..x..", "....X.......X...", "x.xxx.xxx.xxx.xx", 0.25f },
@@ -28,71 +29,102 @@ namespace dovaky
         }
     }
 
-    Pattern patternFromPreset (const PatternPreset& preset)
+    void applyPreset (Pattern& p, const PatternPreset& preset)
     {
-        Pattern p {};
         fillLane (p[0], preset.kick);
         fillLane (p[1], preset.clap);
         fillLane (p[2], preset.hat);
+    }
+
+    Pattern defaultPattern()
+    {
+        Pattern p {};
+        applyPreset (p, patternPresets().front());
         return p;
     }
 
-    Pattern randomPattern (juce::Random& random)
+    std::array<uint8_t, numSteps> randomLane (int category, juce::Random& random)
     {
-        Pattern p {};
         auto chance = [&] (float probability) { return random.nextFloat() < probability; };
+        std::array<uint8_t, stepsPerBar> bar {};
 
-        // Une mesure de base, recopiee, puis petites variations sur les mesures 2 et 4.
-        std::array<uint8_t, stepsPerBar> kick {}, clap {}, hat {};
-
-        kick[0] = stepAccent;
-        for (int s = 1; s < stepsPerBar; ++s)
+        switch (category)
         {
-            const bool onBeat = s % 4 == 0;
-            const bool eighth = s % 2 == 0;
-            const float pr = onBeat ? 0.45f : (eighth ? 0.3f : 0.12f);
-            if (s != 4 && s != 12 && chance (pr))
-                kick[(size_t) s] = stepOn;
+            case catKick:
+                bar[0] = stepAccent;
+                if (chance (0.5f))
+                {
+                    for (int s = 4; s < stepsPerBar; s += 4) bar[(size_t) s] = stepOn;    // quatre temps
+                }
+                else
+                {
+                    for (int s = 1; s < stepsPerBar; ++s)
+                        if (s != 4 && s != 12 && chance (s % 4 == 0 ? 0.45f : (s % 2 == 0 ? 0.3f : 0.12f)))
+                            bar[(size_t) s] = stepOn;
+                }
+                break;
+
+            case catClap: case catSnare:
+                bar[4] = stepAccent;
+                bar[12] = stepAccent;
+                if (chance (0.25f)) bar[15] = stepOn;
+                if (chance (0.15f)) bar[7] = stepOn;
+                break;
+
+            case catHat:
+            {
+                const int grid = chance (0.5f) ? 2 : 1;
+                const int offset = (grid == 2 && chance (0.5f)) ? 2 : 0;          // croches ou contretemps
+                for (int s = offset; s < stepsPerBar; s += (offset == 2 ? 4 : grid))
+                    if (chance (0.9f))
+                        bar[(size_t) s] = (s % 4 == 0 || chance (0.15f)) ? stepAccent : stepOn;
+                break;
+            }
+
+            case catOpenHat:
+                for (int s = 2; s < stepsPerBar; s += 4)
+                    if (chance (0.6f)) bar[(size_t) s] = stepOn;
+                break;
+
+            case catShaker:
+                for (int s = 0; s < stepsPerBar; ++s)
+                    if (chance (s % 2 == 0 ? 0.7f : 0.45f)) bar[(size_t) s] = s % 4 == 2 ? stepAccent : stepOn;
+                break;
+
+            case catCymbal: case catFx:
+                bar[0] = stepOn;
+                break;
+
+            default: // rim, perc, tom, 808, voix : quelques coups bien places
+                for (int s = 0; s < stepsPerBar; ++s)
+                    if (chance (s % 2 == 1 ? 0.18f : 0.1f)) bar[(size_t) s] = stepOn;
+                break;
         }
 
-        clap[4] = stepAccent;
-        clap[12] = stepAccent;
-        if (chance (0.25f)) clap[15] = stepOn;
-        if (chance (0.15f)) clap[7]  = stepOn;
-
-        const int hatGrid = chance (0.5f) ? 2 : 1; // croches ou double-croches
-        for (int s = 0; s < stepsPerBar; s += hatGrid)
-            if (chance (hatGrid == 1 ? 0.85f : 0.95f))
-                hat[(size_t) s] = (s % 4 == 0 || chance (0.15f)) ? stepAccent : stepOn;
-
-        for (int bar = 0; bar < numBars; ++bar)
-        {
+        std::array<uint8_t, numSteps> lane {};
+        for (int b = 0; b < numBars; ++b)
             for (int s = 0; s < stepsPerBar; ++s)
-            {
-                const auto i = (size_t) (bar * stepsPerBar + s);
-                p[0][i] = kick[(size_t) s];
-                p[1][i] = clap[(size_t) s];
-                p[2][i] = hat[(size_t) s];
-            }
+                lane[(size_t) (b * stepsPerBar + s)] = bar[(size_t) s];
 
-            if (bar % 2 == 1)
+        // Variations : mesures 2 et 4 pour le kick, roulement de hat en fin de phrase
+        if (category == catKick)
+            for (int b = 1; b < numBars; b += 2)
             {
-                // variation : un kick en plus ou en moins dans la deuxieme moitie
                 const int s = 8 + random.nextInt (8);
-                const auto i = (size_t) (bar * stepsPerBar + s);
                 if (s != 12)
-                    p[0][i] = p[0][i] == stepOff ? stepOn : stepOff;
+                {
+                    auto& v = lane[(size_t) (b * stepsPerBar + s)];
+                    v = v == stepOff ? stepOn : stepOff;
+                }
             }
+        if (category == catHat && chance (0.6f))
+            for (int s = 12; s < stepsPerBar; ++s)
+                lane[(size_t) ((numBars - 1) * stepsPerBar + s)] = s == 15 ? stepAccent : stepOn;
+        if (category == catCymbal || category == catFx)
+            for (int b = 1; b < numBars; ++b)
+                lane[(size_t) (b * stepsPerBar)] = stepOff;      // une seule fois, au debut des 4 mesures
 
-            if (bar == numBars - 1 && chance (0.6f))
-            {
-                // roulement de hats sur la fin
-                for (int s = 12; s < stepsPerBar; ++s)
-                    p[2][(size_t) (bar * stepsPerBar + s)] = s == 15 ? stepAccent : stepOn;
-            }
-        }
-
-        return p;
+        return lane;
     }
 
     juce::String laneToString (const std::array<uint8_t, numSteps>& steps)

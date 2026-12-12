@@ -167,5 +167,6 @@ la voie prévue pour une CI.
 ## Dovaky Beat (plugin audio)
 
 Le dossier [`DovakyBeat/`](DovakyBeat/README.md) contient un plugin VST3 / AU indépendant du jeu :
-un séquenceur kick / clap / hat alimenté par les sons Splice, qui crée les pistes dans Ableton.
+un séquenceur de batterie à 6 pistes alimenté par ta bibliothèque Splice (triée et taguée
+automatiquement), qui crée les pistes dans Ableton.
 Unity ne l'importe pas (il est hors de `Assets/`).

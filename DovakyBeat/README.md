@@ -1,8 +1,9 @@
 # Dovaky Beat
 
-Plugin VST3 / AU pour poser un beat vite : **un kick, un clap, un hat**, des sons Splice qu'on fait
-défiler en un clic, un séquenceur de 4 mesures calé sur le tempo du projet, puis **un bouton qui crée
-les 3 pistes dans Ableton** (un Simpler avec le sample + un clip MIDI de 4 mesures sur chaque piste).
+Plugin VST3 / AU pour poser un beat vite : **6 pistes** (kick, clap, hat par défaut, plus 3 pistes
+libres), des sons de ta bibliothèque Splice triés et tagués automatiquement, un séquenceur de 4 mesures
+calé sur le tempo du projet, puis **un bouton qui crée les pistes dans Ableton** (un Simpler avec le
+sample + un clip MIDI de 4 mesures sur chaque piste).
 
 ![Interface](docs/interface.png)
 
@@ -10,13 +11,39 @@ les 3 pistes dans Ableton** (un Simpler avec le sample + un clip MIDI de 4 mesur
 
 | | |
 |---|---|
-| **3 pistes** | Kick, Clap, Hat. Chacune a son sample, son volume, son pitch (±12 demi-tons) et un mute. |
-| **Changer de son** | ◀ ▶ pour le précédent / suivant, 🎲 pour un son au hasard, ▶ pour écouter. **Kit au hasard** change les 3 sons d'un coup, sauf les pistes verrouillées (cadenas). |
-| **Splice** | Le plugin lit les sons que Splice a téléchargés sur ton disque. Kicks, claps et hats sont reconnus d'après le nom du fichier et des dossiers ; les boucles sont ignorées. Les nouveaux téléchargements apparaissent seuls (rescan toutes les 15 s). Tu peux aussi **glisser un son depuis l'app Splice** directement sur une piste. |
-| **Filtre** | Sous chaque piste : tape `808`, `trap`, le nom d'un pack… pour ne faire défiler que ces sons. |
-| **Séquenceur** | 16 pas par mesure, 4 mesures. Clic = on/off, clic droit (ou Maj + clic) = accent, glisser = peindre. Boutons de mesure 1–4, « Copier sur les 4 mesures », styles de départ (House, Trap, Boom bap, Afro, Drill, Reggaeton), « Rythme au hasard » et swing. |
-| **Synchro projet** | Le séquenceur suit la lecture d'Ableton à l'échantillon près (tempo, position, boucle). Le motif de 4 mesures démarre sur la mesure 1 du projet. Les notes MIDI 36 / 39 / 42 (C1, D#1, F#1) jouent aussi kick / clap / hat. |
-| **Export** | « Créer les 3 pistes dans Ableton » écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` de 4 mesures par piste et une boucle audio de 4 mesures par piste. Puis le script Ableton crée les pistes. |
+| **6 pistes** | Chaque piste a une **catégorie** au choix (Kick, Clap, Snare, Rim, Hat, Open Hat, Shaker, Perc, Tom, Cymbale, 808, FX, Voix), son sample, son volume, son pitch (±12 demi-tons) et un mute. Par défaut : Kick, Clap, Hat, Open Hat, Snare, Perc. |
+| **Rythme électro par défaut** | Kick sur chaque temps, clap sur 2 et 4, hat à contretemps. Les 3 pistes libres démarrent vides. Le menu **Rythmes** propose aussi Techno, Trap, Boom bap, Afro, Drill, Reggaeton (appliqués aux 3 premières pistes). |
+| **Changer de son** | ◀ ▶ pour le précédent / suivant, 🎲 pour un son au hasard, ▶ pour écouter. **Kit au hasard** change tous les sons d'un coup, sauf les pistes verrouillées (cadenas). |
+| **Styles et tags** | Sous chaque piste, le menu **style** (« techno (124) », « trap (57) »…) limite le hasard et ◀ ▶ aux sons de ce style ; le champ **filtre** accepte des tags ou des mots (`punchy`, `909`, `acoustic`, un nom de pack…). Exemple : piste Kick + style *techno* + filtre `punchy` → 🎲 tire un kick techno punchy. |
+| **Bibliothèque** | Le plugin analyse tes dossiers (Splice par défaut), garde **uniquement les one-shots de batterie**, les range par catégorie et garde le résultat dans une base locale (rescan automatique toutes les 30 s, seuls les nouveaux fichiers sont analysés). Voir plus bas d'où viennent les tags. |
+| **Séquenceur** | 16 pas par mesure, 4 mesures. Clic = on/off, clic droit (ou Maj + clic) = accent, glisser = peindre. Boutons de mesure 1–4, « Copier sur les 4 mesures », « Rythme au hasard » (adapté à la catégorie de chaque piste) et swing. |
+| **Synchro projet** | Le séquenceur suit la lecture d'Ableton à l'échantillon près (tempo, position, boucle). Le motif de 4 mesures démarre sur la mesure 1 du projet. Les notes MIDI C1 à F1 (36 à 41) jouent aussi les pistes 1 à 6. |
+| **Export** | « Créer les pistes dans Ableton » écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` de 4 mesures et une boucle audio de 4 mesures **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. |
+
+## D'où viennent les catégories, tags et styles
+
+Pour chaque son, dans cet ordre :
+
+1. **Base de l'app Splice** (`sounds.db`). L'app Splice garde sur ton disque une petite base SQLite
+   avec, pour chaque son téléchargé, ses **tags** (`kicks`, `punchy`, `analog`…), son **genre**, son
+   type (one-shot ou boucle) et son pack. Le plugin la lit (en lecture seule, sur une copie) : les sons
+   Splice reçoivent donc exactement les tags de Splice, et les boucles sont écartées même si leur nom ne
+   le dit pas. Elle est cherchée dans `~/Library/Application Support/com.splice.Splice/users/…` (Mac)
+   ou `%APPDATA%\Splice\users\…` (Windows) ; sinon **Bibliothèque → Choisir sounds.db…**.
+   ⚠️ Ce format n'est pas documenté par Splice : s'il change, le plugin bascule sur les étapes 2 et 3.
+2. **Nom du fichier et des dossiers** : `TE_Kick_Hard_01.wav` → Kick, `HH_Closed` → Hat,
+   `OpenHat` → Open Hat… Les boucles (`loop`, `bpm`, `groove`, `fill`), les sons non reconnus et les
+   sons trop longs sont ignorés. Des tags simples sont aussi tirés du nom (`punchy`, `909`, `dist`…).
+3. **Style d'après le nom de la banque** : `Toolroom Techno Vol. 2` → techno,
+   `KSHMR Tech House Essentials` → tech house, `Afro_House_Rhythms` → afro house…
+4. **Claude (optionnel)** pour les banques dont le nom ne dit rien (`Night Drive`, `Mystery Pack`) :
+   **Bibliothèque → Deviner avec Claude**. Il faut une clé API Anthropic
+   (console.anthropic.com → *API Keys*), enregistrée seulement sur ton ordinateur.
+   **Seuls les noms des banques** sont envoyés (par lots de 100), jamais les sons ni les chemins. Le
+   résultat est gardé : il n'y a pas besoin de relancer, sauf pour de nouvelles banques. Coût : moins d'un
+   euro pour plusieurs centaines de banques.
+
+![Bibliothèque](docs/bibliotheque.png)
 
 ## Installation
 
@@ -52,7 +79,9 @@ Un plugin VST ne peut pas créer de pistes dans Ableton tout seul : c'est le rô
 
 ### 3. Les sons Splice
 
-Au premier lancement le plugin cherche `~/Splice`, `Documents/Splice` et `Musique/Splice`.
+Au premier lancement le plugin cherche `~/Splice`, `Documents/Splice` et `Musique/Splice`, et
+la base `sounds.db` de l'app Splice. La première analyse peut prendre une minute pour une grosse
+bibliothèque ; ensuite elle est gardée (`library.json` dans le dossier de données du plugin).
 Si ton dossier Splice est ailleurs (voir *Splice → Préférences → Emplacement des sons*), ouvre
 **Bibliothèque** dans le plugin → **+ Ajouter un dossier**. Tu peux ajouter n'importe quel dossier
 de samples, pas seulement Splice.
@@ -60,9 +89,11 @@ de samples, pas seulement Splice.
 ## Utilisation
 
 1. Mets Dovaky Beat sur une piste MIDI et lance la lecture dans Ableton.
-2. Choisis un style ou clique les pas, change les sons avec ◀ ▶ 🎲 jusqu'à ce que ça sonne.
-3. Choisis *Session (clips)* ou *Arrangement*, puis **Créer les 3 pistes dans Ableton**.
-4. Trois pistes `Kick`, `Clap`, `Hat` apparaissent juste après la piste sélectionnée, chacune avec
+2. Le rythme électro est déjà posé : choisis la catégorie et le style de chaque piste, change les sons
+   avec ◀ ▶ 🎲 jusqu'à ce que ça sonne, ajoute des pas sur les pistes libres.
+3. Choisis *Session (clips)* ou *Arrangement*, puis **Créer les pistes dans Ableton**.
+4. Une piste par son utilisé (`Kick`, `Clap`, `Hat`, … ; deux pistes de même catégorie deviennent
+   `Perc 1`, `Perc 2`) apparaît juste après la piste sélectionnée, chacune avec
    un Simpler (mode One-Shot) chargé du sample et un clip MIDI de 4 mesures (dans la scène
    sélectionnée, ou à la position de lecture en mode Arrangement). Le pitch est reporté dans la
    hauteur des notes, le volume sur le fader. Désactive ou supprime ensuite la piste Dovaky Beat.
@@ -88,7 +119,8 @@ l'Explorateur.
 ## Compiler soi-même
 
 Il faut CMake ≥ 3.22 et un compilateur C++17 (Xcode sur Mac, Visual Studio 2022 sur Windows).
-JUCE 8 est téléchargé automatiquement.
+JUCE 8 est téléchargé automatiquement. SQLite est celui du système (fourni par macOS et Windows ;
+`libsqlite3-dev` sur Linux).
 
 ```bash
 cmake -S DovakyBeat -B build -DCMAKE_BUILD_TYPE=Release
@@ -99,7 +131,7 @@ Tests :
 
 ```bash
 cmake --build build --target DovakyBeatTests
-./build/DovakyBeatTests_artefacts/Release/DovakyBeatTests   # séquenceur, export, classement des samples
+./build/DovakyBeatTests_artefacts/Release/DovakyBeatTests   # séquenceur, export, classement, base Splice, Claude (sans réseau)
 python3 DovakyBeat/Tests/test_bridge.py                      # script Ableton, avec un faux Live
 ```
 
@@ -109,9 +141,11 @@ python3 DovakyBeat/Tests/test_bridge.py                      # script Ableton, a
 Source/
   PluginProcessor     moteur audio, séquenceur calé sur la tête de lecture de l'hôte, état du projet
   SampleData          chargement des samples, voix de lecture (pitch, fondu anti-clic)
-  SampleLibrary       dossiers surveillés (Splice), scan en arrière-plan, réglages globaux
-  SampleClassifier    kick / clap / hat d'après le nom, exclusion des boucles
-  Patterns            styles de départ, rythme aléatoire
+  SampleDatabase      base de sons : dossiers surveillés, analyse en arrière-plan, cache, recherche par style / tag
+  SpliceDatabase      lecture de la base sounds.db de l'app Splice (tags, genre, type, pack)
+  SampleClassifier    catégorie d'après le nom, exclusion des boucles, styles d'après le nom de la banque
+  ClaudeStyles        appel à l'API Claude pour deviner le style des banques sans nom parlant
+  Patterns            rythmes de départ, rythme aléatoire par catégorie
   BeatExporter        fichiers MIDI, boucles WAV, demande JSON pour Ableton
   PluginEditor, LaneComponent, LibraryPanel, Look   interface
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler et clips)

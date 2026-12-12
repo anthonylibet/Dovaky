@@ -3,7 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Common.h"
 #include "SampleData.h"
-#include "SampleLibrary.h"
+#include "SampleDatabase.h"
 #include "BeatExporter.h"
 
 namespace dovaky
@@ -48,6 +48,8 @@ namespace dovaky
         void setPattern (const Pattern& p);
         void copyBarToAll (int sourceBar);
         void clearPattern();
+        /** Rythme au hasard : pistes 1-3 toujours, pistes libres seulement si elles ont deja des coups. */
+        void randomizePattern();
 
         //== Samples (thread message) =============================================
         bool loadSample (int lane, const juce::File& file);
@@ -57,13 +59,20 @@ namespace dovaky
         void randomKit();                            // nouveaux sons pour les pistes non verrouillees
         void preview (int lane) { lanes[(size_t) lane].previewRequest = true; }
 
+        int getCategory (int lane) const { return lanes[(size_t) lane].category; }
+        /** Change le type de son d'une piste et pioche un son de ce type. */
+        void setCategory (int lane, int category);
+        juce::String getStyle (int lane) const { return lanes[(size_t) lane].style; }
+        void setStyle (int lane, const juce::String& style) { lanes[(size_t) lane].style = style; }
+        juce::String getLaneName (int lane) const { return categoryInfo (lanes[(size_t) lane].category).name; }
+
         juce::String getFilter (int lane) const { return lanes[(size_t) lane].filter; }
         void setFilter (int lane, const juce::String& f) { lanes[(size_t) lane].filter = f; }
         bool isLocked (int lane) const { return lanes[(size_t) lane].locked; }
         void setLocked (int lane, bool l) { lanes[(size_t) lane].locked = l; }
         int getLibraryPosition (int lane, int& total) const;
 
-        SampleLibrary& getLibrary() { return *library; }
+        SampleDatabase& getDatabase() { return *database; }
 
         //== Transport ============================================================
         double getHostBpm() const { return hostBpm.load(); }
@@ -80,7 +89,7 @@ namespace dovaky
 
         juce::AudioProcessorValueTreeState apvts;
 
-        static juce::String paramId (int lane, const char* suffix) { return juce::String (laneInfo (lane).id) + "_" + suffix; }
+        static juce::String paramId (int lane, const char* suffix) { return "l" + juce::String (lane + 1) + "_" + suffix; }
 
     private:
         static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -96,7 +105,8 @@ namespace dovaky
 
             // thread message uniquement
             juce::File file;
-            juce::String filter;
+            juce::String filter, style;
+            int category = catKick;
             bool locked = false;
         };
 
@@ -104,7 +114,7 @@ namespace dovaky
         std::array<Lane, numLanes> lanes;
         juce::ReferenceCountedArray<SampleData> pool;   // garde les samples en vie, nettoye par le timer
 
-        juce::SharedResourcePointer<SampleLibrary> library;
+        juce::SharedResourcePointer<SampleDatabase> database;
         juce::AudioFormatManager formats;
         juce::Random random;
 

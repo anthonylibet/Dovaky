@@ -1,0 +1,623 @@
+#include "SampleDatabase.h"
+#include "SampleClassifier.h"
+#include "ClaudeStyles.h"
+
+namespace dovaky
+{
+    namespace
+    {
+        constexpr int rescanIntervalMs = 30000;
+        constexpr int cacheVersion = 2;
+
+        double maxSecondsFor (int category, bool spliceOneShot)
+        {
+            if (spliceOneShot)
+                return 10.0;
+            switch (category)
+            {
+                case cat808: case catFx: case catVocal: case catCymbal: return 8.0;
+                default:                                                return 4.0;
+            }
+        }
+
+        juce::var toVar (const juce::StringArray& a)
+        {
+            juce::Array<juce::var> arr;
+            for (auto& s : a)
+                arr.add (s);
+            return arr;
+        }
+
+        juce::StringArray fromVar (const juce::var& v)
+        {
+            juce::StringArray a;
+            if (auto* arr = v.getArray())
+                for (auto& s : *arr)
+                    a.add (s.toString());
+            return a;
+        }
+
+        juce::String spliceStampFor (const juce::File& db)
+        {
+            if (! db.existsAsFile())
+                return "none";
+            const auto wal = db.getSiblingFile (db.getFileName() + "-wal");
+            return db.getFullPathName() + "|" + juce::String (db.getLastModificationTime().toMilliseconds())
+                   + "|" + juce::String (db.getSize()) + "|" + juce::String (wal.getLastModificationTime().toMilliseconds());
+        }
+    }
+
+    juce::File SampleDatabase::defaultDataDirectory()
+    {
+        auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        base = base.getChildFile ("Application Support");
+       #endif
+        return base.getChildFile ("Dovaky Beat");
+    }
+
+    juce::Array<juce::File> SampleDatabase::defaultSpliceFolders()
+    {
+        const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+        const auto docs = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        const auto music = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+
+        juce::Array<juce::File> found;
+        for (auto candidate : { home.getChildFile ("Splice"), docs.getChildFile ("Splice"), music.getChildFile ("Splice") })
+            if (candidate.isDirectory())
+                found.addIfNotAlreadyThere (candidate);
+        return found;
+    }
+
+    SampleDatabase::SampleDatabase() : SampleDatabase (defaultDataDirectory(), true) {}
+
+    SampleDatabase::SampleDatabase (const juce::File& dir, bool startScanning)
+        : juce::Thread ("Dovaky Beat sample analysis"), dataDirectory (dir)
+    {
+        dataDirectory.createDirectory();
+        juce::PropertiesFile::Options options;
+        options.storageFormat = juce::PropertiesFile::storeAsXML;
+        options.millisecondsBeforeSaving = 500;
+        settings = std::make_unique<juce::PropertiesFile> (dataDirectory.getChildFile ("settings.xml"), options);
+        formats.registerBasicFormats();
+
+        if (settings->containsKey ("folders"))
+        {
+            juce::StringArray paths;
+            paths.addLines (settings->getValue ("folders"));
+            for (auto& p : paths)
+                if (p.isNotEmpty())
+                    folders.add (juce::File (p));
+        }
+        else
+        {
+            folders = defaultSpliceFolders();
+            saveFolders();
+        }
+
+        const auto savedPackStyles = juce::JSON::parse (settings->getValue ("packStyles"));
+        if (auto* obj = savedPackStyles.getDynamicObject())
+            for (auto& prop : obj->getProperties())
+                packStyles[prop.name.toString()] = fromVar (prop.value);
+
+        loadCache();
+        rebuildIndex();
+
+        if (startScanning)
+            startThread (juce::Thread::Priority::low);
+    }
+
+    class SampleDatabase::ClaudeJob : public juce::Thread
+    {
+    public:
+        ClaudeJob (SampleDatabase& d, juce::String k, juce::String m)
+            : juce::Thread ("Dovaky Beat Claude"), db (d), key (std::move (k)), model (std::move (m)) {}
+
+        void run() override
+        {
+            const auto packs = db.getPacksWithoutStyle();
+            if (packs.isEmpty())
+            {
+                db.setClaudeStatus (fr ("Toutes les banques ont déjà un style."));
+                return;
+            }
+
+            db.setClaudeStatus (fr ("Claude analyse ") + juce::String (packs.size()) + fr (" banques…"));
+            const auto result = askClaudeForPackStyles (key, model, packs,
+                [this] (int done, int total)
+                {
+                    db.setClaudeStatus (fr ("Claude analyse les banques… lot ") + juce::String (juce::jmin (done + 1, total))
+                                        + " / " + juce::String (total));
+                },
+                [this] { return threadShouldExit(); });
+
+            // Banques traitees, y compris celles sans style : on ne les redemandera pas.
+            std::map<juce::String, juce::StringArray> styles = result.styles;
+            db.setPackStyles (styles);
+
+            int styled = 0;
+            for (auto& [pack, st] : styles)
+                if (! st.isEmpty())
+                    ++styled;
+
+            db.setClaudeStatus (result.ok ? fr ("Claude a trouvé un style pour ") + juce::String (styled) + " / "
+                                                + juce::String (packs.size()) + fr (" banques.")
+                                          : result.error);
+        }
+
+    private:
+        SampleDatabase& db;
+        juce::String key, model;
+    };
+
+    void SampleDatabase::setClaudeStatus (const juce::String& s)
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            claudeStatus = s;
+        }
+        sendChangeMessage();
+    }
+
+    void SampleDatabase::startClaudeStyles (const juce::String& apiKey, const juce::String& model)
+    {
+        if (isClaudeRunning())
+            return;
+        settings->setValue ("claudeKey", apiKey.trim());
+        settings->setValue ("claudeModel", model);
+        settings->saveIfNeeded();
+        claudeJob = std::make_unique<ClaudeJob> (*this, apiKey, model);
+        claudeJob->startThread();
+    }
+
+    bool SampleDatabase::isClaudeRunning() const
+    {
+        return claudeJob != nullptr && claudeJob->isThreadRunning();
+    }
+
+    juce::String SampleDatabase::getClaudeStatus() const
+    {
+        const juce::ScopedLock sl (lock);
+        return claudeStatus;
+    }
+
+    SampleDatabase::~SampleDatabase()
+    {
+        if (claudeJob != nullptr)
+            claudeJob->stopThread (10000);
+        stopThread (8000);
+        settings->saveIfNeeded();
+    }
+
+    //==============================================================================
+    juce::Array<juce::File> SampleDatabase::getFolders() const
+    {
+        const juce::ScopedLock sl (lock);
+        return folders;
+    }
+
+    void SampleDatabase::addFolder (const juce::File& folder)
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            folders.addIfNotAlreadyThere (folder);
+        }
+        saveFolders();
+        rescan();
+    }
+
+    void SampleDatabase::removeFolder (const juce::File& folder)
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            folders.removeAllInstancesOf (folder);
+        }
+        saveFolders();
+        rebuildIndex();
+        sendChangeMessage();
+    }
+
+    void SampleDatabase::saveFolders()
+    {
+        juce::StringArray paths;
+        for (auto& f : getFolders())
+            paths.add (f.getFullPathName());
+        settings->setValue ("folders", paths.joinIntoString ("\n"));
+        settings->saveIfNeeded();
+    }
+
+    void SampleDatabase::rescan() { notify(); }
+
+    juce::File SampleDatabase::getSpliceDatabaseSetting() const
+    {
+        return juce::File (settings->getValue ("spliceDb"));
+    }
+
+    void SampleDatabase::setSpliceDatabase (const juce::File& file)
+    {
+        settings->setValue ("spliceDb", file.getFullPathName());
+        settings->saveIfNeeded();
+        rescan();
+    }
+
+    //==============================================================================
+    void SampleDatabase::run()
+    {
+        while (! threadShouldExit())
+        {
+            scanNow();
+            wait (rescanIntervalMs);
+        }
+    }
+
+    void SampleDatabase::scanNow()
+    {
+        scanning = true;
+        progress = 0.0f;
+        sendChangeMessage();
+
+        // --- Base Splice
+        auto spliceFile = getSpliceDatabaseSetting();
+        if (! spliceFile.existsAsFile())
+            spliceFile = SpliceIndex::findDatabases().getFirst();
+
+        const auto stamp = spliceStampFor (spliceFile);
+        juce::String previousStamp;
+        {
+            const juce::ScopedLock sl (lock);
+            previousStamp = cacheSpliceStamp;
+        }
+        const bool spliceChanged = stamp != previousStamp;
+        if (stamp != loadedSpliceStamp)
+        {
+            // On ne relit sounds.db que s'il a change.
+            spliceIndex = SpliceIndex();
+            spliceLoadError.clear();
+            if (spliceFile.existsAsFile())
+                spliceIndex.load (spliceFile, spliceLoadError);
+            loadedSpliceStamp = stamp;
+        }
+        const auto& splice = spliceIndex;
+        const auto& spliceError = spliceLoadError;
+
+        // --- Liste des fichiers
+        struct Item { juce::File file, root; juce::int64 modified; };
+        std::vector<Item> items;
+        for (auto& folder : getFolders())
+        {
+            if (! folder.isDirectory())
+                continue;
+            for (const auto& e : juce::RangedDirectoryIterator (folder, true, audioFileWildcard(), juce::File::findFiles))
+            {
+                if (threadShouldExit())
+                {
+                    scanning = false;
+                    return;
+                }
+                items.push_back ({ e.getFile(), folder, e.getModificationTime().toMilliseconds() });
+            }
+        }
+
+        // --- Analyse (le cache evite de relire les fichiers deja vus)
+        std::map<juce::String, CacheEntry> oldCache;
+        {
+            const juce::ScopedLock sl (lock);
+            oldCache = cache;
+        }
+
+        std::map<juce::String, CacheEntry> newCache;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            if (threadShouldExit())
+            {
+                scanning = false;
+                return;
+            }
+
+            const auto& item = items[i];
+            const auto path = item.file.getFullPathName();
+            auto old = oldCache.find (path);
+            if (old != oldCache.end() && old->second.modified == item.modified && ! spliceChanged)
+                newCache[path] = old->second;
+            else
+                newCache[path] = { item.modified, analyse (item.file, item.root, splice) };
+
+            progress = (float) (i + 1) / (float) items.size();
+        }
+
+        {
+            const juce::ScopedLock sl (lock);
+            cache = std::move (newCache);
+            cacheSpliceStamp = stamp;
+            stats.spliceDatabase = spliceFile.existsAsFile() ? spliceFile : juce::File();
+            stats.spliceEntries = splice.size();
+            stats.spliceError = spliceError;
+        }
+
+        rebuildIndex();
+        saveCache();
+        progress = 1.0f;
+        scanning = false;
+        sendChangeMessage();
+    }
+
+    SampleEntry SampleDatabase::analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice)
+    {
+        SampleEntry e;
+        e.file = file;
+        e.pack = packNameForFile (file, root);
+        e.source = "nom";
+
+        const auto path = file.getFullPathName();
+        const auto* info = splice.find (file);
+
+        if (info != nullptr)
+        {
+            if (info->sampleType.contains ("loop"))
+                return e;   // categorie -1 : boucle
+
+            e.source = "splice";
+            if (info->pack.isNotEmpty())
+                e.pack = info->pack;
+
+            const int fromTags = categoryFromTags (info->tags);
+            const int fromName = classifySamplePath (path);
+            e.category = fromTags;
+            if (e.category < 0 || (e.category == catPerc && fromName >= 0))
+                e.category = fromName;
+            if (e.category == catHat && fromName == catOpenHat)
+                e.category = catOpenHat;
+        }
+        else
+        {
+            e.category = classifySamplePath (path);
+        }
+
+        if (e.category < 0)
+            return e;
+
+        // Duree (lecture de l'en-tete seulement)
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+        if (reader == nullptr || reader->sampleRate <= 0)
+        {
+            e.category = -1;
+            return e;
+        }
+        e.seconds = (float) ((double) reader->lengthInSamples / reader->sampleRate);
+        if (e.seconds > maxSecondsFor (e.category, info != nullptr && info->sampleType == "oneshot"))
+        {
+            e.category = -1;
+            return e;
+        }
+
+        // Styles : genre et tags Splice, sinon nom de la banque / du label, sinon dossiers
+        if (info != nullptr)
+        {
+            if (auto g = canonicalStyle (info->genre); g.isNotEmpty())
+                e.styles.add (g);
+            for (auto& t : info->tags)
+                if (auto s = canonicalStyle (t); s.isNotEmpty())
+                    e.styles.addIfNotAlreadyThere (s);
+        }
+        if (e.styles.isEmpty())
+            e.styles = detectStyles (e.pack + " " + (info != nullptr ? info->provider : juce::String()));
+        if (e.styles.isEmpty())
+            e.styles = detectStyles (file.getParentDirectory().getRelativePathFrom (root));
+
+        // Tags : ceux de Splice + mots descriptifs du nom
+        if (info != nullptr)
+            for (auto& t : info->tags)
+                e.tags.addIfNotAlreadyThere (t.toLowerCase());
+        for (auto& t : descriptorTags (file.getFileName()))
+            e.tags.addIfNotAlreadyThere (t);
+
+        return e;
+    }
+
+    void SampleDatabase::rebuildIndex()
+    {
+        const juce::ScopedLock sl (lock);
+
+        entries.clear();
+        indexByPath.clear();
+        DatabaseStats s;
+        s.spliceDatabase = stats.spliceDatabase;
+        s.spliceEntries = stats.spliceEntries;
+        s.spliceError = stats.spliceError;
+
+        std::map<juce::String, bool> packHasStyle;
+
+        for (auto& [path, cached] : cache)
+        {
+            if (cached.entry.category < 0)
+                continue;
+
+            bool inFolder = false;
+            for (auto& f : folders)
+                inFolder = inFolder || cached.entry.file.isAChildOf (f);
+            if (! inFolder)
+                continue;
+
+            auto e = cached.entry;
+            applyPackStyles (e);
+            packHasStyle[e.pack] = packHasStyle[e.pack] || ! e.styles.isEmpty();
+
+            s.perCategory[(size_t) e.category]++;
+            s.total++;
+            if (e.source == "splice") s.fromSplice++;
+            if (! e.styles.isEmpty()) s.withStyle++;
+
+            indexByPath[path] = entries.size();
+            entries.push_back (std::move (e));
+        }
+
+        s.packs = (int) packHasStyle.size();
+        for (auto& [pack, hasStyle] : packHasStyle)
+            if (! hasStyle && packStyles.find (pack) == packStyles.end())
+                s.packsWithoutStyle++;
+        stats = s;
+    }
+
+    void SampleDatabase::applyPackStyles (SampleEntry& e) const
+    {
+        if (e.styles.isEmpty())
+            if (auto it = packStyles.find (e.pack); it != packStyles.end())
+                e.styles = it->second;
+    }
+
+    //==============================================================================
+    juce::Array<juce::File> SampleDatabase::getFiles (int category, const juce::String& style, const juce::String& filter) const
+    {
+        juce::StringArray words;
+        words.addTokens (filter.toLowerCase(), " ", "");
+        words.removeEmptyStrings();
+
+        juce::Array<juce::File> result;
+        const juce::ScopedLock sl (lock);
+        for (auto& e : entries)
+        {
+            if (e.category != category)
+                continue;
+            if (style.isNotEmpty() && ! e.styles.contains (style))
+                continue;
+            if (! words.isEmpty())
+            {
+                const auto hay = e.file.getFullPathName().toLowerCase() + " " + e.tags.joinIntoString (" ") + " " + e.styles.joinIntoString (" ");
+                bool ok = true;
+                for (auto& w : words)
+                    ok = ok && hay.contains (w);
+                if (! ok)
+                    continue;
+            }
+            result.add (e.file);
+        }
+        return result;
+    }
+
+    std::vector<std::pair<juce::String, int>> SampleDatabase::getStyles (int category) const
+    {
+        std::map<juce::String, int> counts;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& e : entries)
+                if (e.category == category)
+                    for (auto& s : e.styles)
+                        counts[s]++;
+        }
+        std::vector<std::pair<juce::String, int>> result (counts.begin(), counts.end());
+        std::sort (result.begin(), result.end(), [] (auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+        return result;
+    }
+
+    bool SampleDatabase::getEntry (const juce::File& file, SampleEntry& out) const
+    {
+        const juce::ScopedLock sl (lock);
+        if (auto it = indexByPath.find (file.getFullPathName()); it != indexByPath.end())
+        {
+            out = entries[it->second];
+            return true;
+        }
+        return false;
+    }
+
+    DatabaseStats SampleDatabase::getStats() const
+    {
+        const juce::ScopedLock sl (lock);
+        return stats;
+    }
+
+    juce::StringArray SampleDatabase::getPacksWithoutStyle() const
+    {
+        std::map<juce::String, bool> hasStyle;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& e : entries)
+                hasStyle[e.pack] = hasStyle[e.pack] || ! e.styles.isEmpty();
+        }
+        juce::StringArray packs;
+        const juce::ScopedLock sl (lock);
+        for (auto& [pack, styled] : hasStyle)
+            if (! styled && pack.isNotEmpty() && packStyles.find (pack) == packStyles.end())
+                packs.add (pack);   // jamais demandee a Claude
+        return packs;
+    }
+
+    void SampleDatabase::setPackStyles (const std::map<juce::String, juce::StringArray>& styles)
+    {
+        auto* obj = new juce::DynamicObject();
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& [pack, s] : styles)
+                packStyles[pack] = s;
+            for (auto& [pack, s] : packStyles)
+                obj->setProperty (pack, toVar (s));
+        }
+        settings->setValue ("packStyles", juce::JSON::toString (juce::var (obj), true));
+        settings->saveIfNeeded();
+        rebuildIndex();
+        sendChangeMessage();
+    }
+
+    //==============================================================================
+    void SampleDatabase::saveCache() const
+    {
+        juce::Array<juce::var> files;
+        juce::String stamp;
+        {
+            const juce::ScopedLock sl (lock);
+            stamp = cacheSpliceStamp;
+            for (auto& [path, c] : cache)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("p", path);
+                o->setProperty ("m", c.modified);
+                o->setProperty ("c", c.entry.category >= 0 ? juce::String (categoryInfo (c.entry.category).id) : juce::String());
+                if (c.entry.category >= 0)
+                {
+                    o->setProperty ("pk", c.entry.pack);
+                    o->setProperty ("st", toVar (c.entry.styles));
+                    o->setProperty ("tg", toVar (c.entry.tags));
+                    o->setProperty ("src", c.entry.source);
+                    o->setProperty ("d", c.entry.seconds);
+                }
+                files.add (juce::var (o));
+            }
+        }
+
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("version", cacheVersion);
+        root->setProperty ("spliceStamp", stamp);
+        root->setProperty ("files", files);
+
+        const auto file = dataDirectory.getChildFile ("library.json");
+        const auto tmp = file.getSiblingFile ("library.json.tmp");
+        if (tmp.replaceWithText (juce::JSON::toString (juce::var (root), true)))
+            tmp.moveFileTo (file);
+    }
+
+    void SampleDatabase::loadCache()
+    {
+        const auto json = juce::JSON::parse (dataDirectory.getChildFile ("library.json"));
+        if ((int) json.getProperty ("version", 0) != cacheVersion)
+            return;
+
+        const juce::ScopedLock sl (lock);
+        cacheSpliceStamp = json.getProperty ("spliceStamp", "").toString();
+        if (auto* files = json.getProperty ("files", {}).getArray())
+        {
+            for (auto& f : *files)
+            {
+                CacheEntry c;
+                c.modified = (juce::int64) f.getProperty ("m", 0);
+                c.entry.file = juce::File (f.getProperty ("p", "").toString());
+                c.entry.category = categoryFromId (f.getProperty ("c", "").toString());
+                c.entry.pack = f.getProperty ("pk", "").toString();
+                c.entry.styles = fromVar (f.getProperty ("st", {}));
+                c.entry.tags = fromVar (f.getProperty ("tg", {}));
+                c.entry.source = f.getProperty ("src", "nom").toString();
+                c.entry.seconds = (float) (double) f.getProperty ("d", 0.0);
+                cache[c.entry.file.getFullPathName()] = c;
+            }
+        }
+    }
+}

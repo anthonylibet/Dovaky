@@ -33,6 +33,9 @@ namespace dovaky
         explicit DovakyBeatEditor (DovakyBeatProcessor&);
         ~DovakyBeatEditor() override;
 
+        /** Ouvre le panneau Bibliotheque (dossiers, base Splice, Claude). */
+        void openLibrary();
+
         void paint (juce::Graphics&) override;
         void resized() override;
 

@@ -34,7 +34,7 @@ namespace dovaky
     public:
         LaneComponent (DovakyBeatProcessor& p, int laneIndex);
 
-        void refresh();          // nom du sample, position dans la bibliotheque
+        void refresh();          // sample, styles disponibles, position dans la bibliotheque
         void setBar (int bar) { grid.setBar (bar); }
         void repaintGrid() { grid.repaint(); }
 
@@ -47,22 +47,26 @@ namespace dovaky
         void filesDropped (const juce::StringArray& files, int, int) override;
 
     private:
+        void rebuildStyles();
+
         DovakyBeatProcessor& processor;
         const int lane;
         const juce::Colour colour;
         bool dragHover = false;
 
+        juce::ComboBox category, style;
         juce::Label sampleName, position;
         IconButton prev { IconButton::Icon::previous, fr ("Sample précédent") },
                    next { IconButton::Icon::next,     fr ("Sample suivant") },
-                   dice { IconButton::Icon::dice,     fr ("Sample au hasard") },
+                   dice { IconButton::Icon::dice,     fr ("Sample au hasard (dans ce style)") },
                    play { IconButton::Icon::play,     fr ("Écouter") },
-                   lock { IconButton::Icon::lock,     fr ("Verrouiller : le kit aléatoire ne change pas ce son") };
+                   lock { IconButton::Icon::lock,     fr ("Verrouiller : le kit au hasard ne change pas ce son") };
         juce::TextButton mute { "M" };
         juce::TextEditor filter;
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel;
         StepGrid grid;
+        juce::StringArray styleIds;   // index du menu -> style ("" = tous)
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include <juce_graphics/juce_graphics.h>
 #include <array>
 #include <cstdint>
 
@@ -9,7 +10,7 @@ namespace dovaky
     /** Texte UTF-8 (accents) -> juce::String. */
     inline juce::String fr (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 
-    constexpr int numLanes     = 3;
+    constexpr int numLanes     = 6;                       // 3 pistes Kick / Clap / Hat + 3 libres
     constexpr int stepsPerBar  = 16;
     constexpr int numBars      = 4;
     constexpr int numSteps     = stepsPerBar * numBars;   // 64 pas = 4 mesures de 4/4
@@ -20,27 +21,56 @@ namespace dovaky
     constexpr int simplerRootNote = 60;
     constexpr int normalVelocity  = 100;
     constexpr int accentVelocity  = 127;
+    /** Note MIDI d'entree de la premiere piste (C1) ; les suivantes montent d'un demi-ton. */
+    constexpr int firstLaneMidiNote = 36;
 
     enum StepState : uint8_t { stepOff = 0, stepOn = 1, stepAccent = 2 };
 
     using Pattern = std::array<std::array<uint8_t, numSteps>, numLanes>;
 
-    struct LaneInfo
+    /** Types de one-shots de batterie reconnus par la bibliotheque. */
+    enum Category
     {
-        const char* id;        // identifiant des parametres
-        const char* name;      // nom affiche / nom de la piste Ableton
-        juce::uint32 colour;   // couleur ARGB
-        int midiNote;          // note MIDI d'entree qui declenche la piste (General MIDI)
+        catKick = 0, catClap, catSnare, catRim, catHat, catOpenHat, catShaker,
+        catPerc, catTom, catCymbal, cat808, catFx, catVocal,
+        numCategories
     };
 
-    inline const LaneInfo& laneInfo (int lane)
+    struct CategoryInfo
     {
-        static const LaneInfo infos[numLanes] = {
-            { "kick", "Kick", 0xffff5a36, 36 },
-            { "clap", "Clap", 0xffffc23d, 39 },
-            { "hat",  "Hat",  0xff3dd6ff, 42 },
+        const char* id;     // identifiant stocke (base, etat du projet)
+        const char* name;   // nom affiche / nom de la piste Ableton
+    };
+
+    inline const CategoryInfo& categoryInfo (int category)
+    {
+        static const CategoryInfo infos[numCategories] = {
+            { "kick", "Kick" }, { "clap", "Clap" }, { "snare", "Snare" }, { "rim", "Rim" },
+            { "hat", "Hat" }, { "openhat", "Open Hat" }, { "shaker", "Shaker" }, { "perc", "Perc" },
+            { "tom", "Tom" }, { "cymbal", "Cymbale" }, { "808", "808" }, { "fx", "FX" }, { "vocal", "Voix" },
         };
-        return infos[juce::jlimit (0, numLanes - 1, lane)];
+        return infos[juce::jlimit (0, numCategories - 1, category)];
+    }
+
+    inline int categoryFromId (const juce::String& id)
+    {
+        for (int c = 0; c < numCategories; ++c)
+            if (id == categoryInfo (c).id)
+                return c;
+        return -1;
+    }
+
+    /** Categorie par defaut de chaque piste. */
+    inline int defaultLaneCategory (int lane)
+    {
+        static const int defaults[numLanes] = { catKick, catClap, catHat, catOpenHat, catSnare, catPerc };
+        return defaults[juce::jlimit (0, numLanes - 1, lane)];
+    }
+
+    inline juce::Colour laneColour (int lane)
+    {
+        static const juce::uint32 colours[numLanes] = { 0xffff5a36, 0xffffc23d, 0xff3dd6ff, 0xff7be38a, 0xffc77dff, 0xffff7eb6 };
+        return juce::Colour (colours[juce::jlimit (0, numLanes - 1, lane)]);
     }
 
     inline int velocityForStep (uint8_t state)

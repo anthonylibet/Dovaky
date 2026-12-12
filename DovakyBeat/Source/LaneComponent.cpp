@@ -26,7 +26,7 @@ namespace dovaky
 
     void StepGrid::paint (juce::Graphics& g)
     {
-        const auto colour = juce::Colour (laneInfo (lane).colour);
+        const auto colour = laneColour (lane);
         const int playing = processor.getPlayStep();
 
         for (int c = 0; c < stepsPerBar; ++c)
@@ -88,14 +88,35 @@ namespace dovaky
 
     //==============================================================================
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
-        : processor (p), lane (laneIndex), colour (laneInfo (laneIndex).colour), grid (p, laneIndex)
+        : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), grid (p, laneIndex)
     {
-        sampleName.setFont (juce::Font (juce::FontOptions (14.0f)));
+        for (int c = 0; c < numCategories; ++c)
+            category.addItem (categoryInfo (c).name, c + 1);
+        category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
+        category.setColour (juce::ComboBox::textColourId, colour);
+        category.setColour (juce::ComboBox::backgroundColourId, colours::background);
+        category.setTooltip (fr ("Type de son de cette piste"));
+        category.onChange = [this] { processor.setCategory (lane, category.getSelectedId() - 1); refresh(); };
+        addAndMakeVisible (category);
+
+        style.setTooltip (fr ("Style : tags Splice, ou deviné d'après le nom de la banque"));
+        style.onChange = [this]
+        {
+            const int index = style.getSelectedItemIndex();
+            if (index < 0 || index >= styleIds.size())
+                return;
+            processor.setStyle (lane, styleIds[index]);
+            processor.randomSample (lane);
+            refresh();
+        };
+        addAndMakeVisible (style);
+
+        sampleName.setFont (juce::Font (juce::FontOptions (13.5f)));
         sampleName.setColour (juce::Label::textColourId, colours::text);
-        sampleName.setMinimumHorizontalScale (0.7f);
+        sampleName.setMinimumHorizontalScale (0.6f);
         addAndMakeVisible (sampleName);
 
-        position.setFont (juce::Font (juce::FontOptions (11.5f)));
+        position.setFont (juce::Font (juce::FontOptions (11.0f)));
         position.setColour (juce::Label::textColourId, colours::textDim);
         position.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (position);
@@ -105,33 +126,30 @@ namespace dovaky
         dice.onClick = [this] { processor.randomSample (lane); };
         play.onClick = [this] { processor.preview (lane); };
         lock.setClickingTogglesState (true);
-        lock.setToggleState (processor.isLocked (lane), juce::dontSendNotification);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
         play.setIconColour (colour);
-
-        for (auto* b : { (juce::Component*) &prev, (juce::Component*) &next, (juce::Component*) &dice,
-                         (juce::Component*) &play, (juce::Component*) &lock })
-            addAndMakeVisible (b);
+        for (auto* b : { &prev, &next, &dice, &play, &lock })
+            addAndMakeVisible (*b);
 
         mute.setClickingTogglesState (true);
         mute.setTooltip ("Mute");
         mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff4d6d));
         addAndMakeVisible (mute);
 
-        filter.setTextToShowWhenEmpty (fr ("filtre (ex : 808, trap, pack…)"), colours::textDim);
-        filter.setFont (juce::Font (juce::FontOptions (13.0f)));
+        filter.setTextToShowWhenEmpty (fr ("filtre : punchy, 909…"), colours::textDim);
+        filter.setFont (juce::Font (juce::FontOptions (12.5f)));
         filter.setText (processor.getFilter (lane), juce::dontSendNotification);
-        filter.setTooltip (fr ("Ne garder que les samples dont le chemin contient ces mots (nom du pack, style…)"));
+        filter.setTooltip (fr ("Ne garder que les sons dont les tags ou le chemin contiennent tous ces mots"));
         filter.onTextChange = [this] { processor.setFilter (lane, filter.getText()); refresh(); };
-        filter.onReturnKey = [this] { processor.stepSample (lane, +1); };
+        filter.onReturnKey = [this] { processor.randomSample (lane); };
         addAndMakeVisible (filter);
 
         for (auto* s : { &volume, &pitch })
         {
             s->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-            s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 54, 14);
+            s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            s->setPopupDisplayEnabled (true, true, nullptr);
             s->setColour (juce::Slider::rotarySliderFillColourId, colour);
-            s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
             addAndMakeVisible (*s);
         }
         volume.setName ("vol");
@@ -139,7 +157,7 @@ namespace dovaky
 
         for (auto* l : { &volumeLabel, &pitchLabel })
         {
-            l->setFont (juce::Font (juce::FontOptions (11.0f)));
+            l->setFont (juce::Font (juce::FontOptions (10.0f)));
             l->setColour (juce::Label::textColourId, colours::textDim);
             l->setJustificationType (juce::Justification::centred);
             addAndMakeVisible (*l);
@@ -155,20 +173,72 @@ namespace dovaky
             processor.apvts, DovakyBeatProcessor::paramId (lane, "mute"), mute);
         volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
         pitch.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
-        volume.updateText();
-        pitch.updateText();
 
         addAndMakeVisible (grid);
         refresh();
     }
 
+    void LaneComponent::rebuildStyles()
+    {
+        const auto current = processor.getStyle (lane);
+        const auto styles = processor.getDatabase().getStyles (processor.getCategory (lane));
+
+        juce::StringArray ids { juce::String() };
+        juce::StringArray labels { fr ("Tous styles") };
+        for (auto& [name, count] : styles)
+        {
+            ids.add (name);
+            labels.add (name + "  (" + juce::String (count) + ")");
+        }
+        if (current.isNotEmpty() && ! ids.contains (current))
+        {
+            ids.add (current);
+            labels.add (current + "  (0)");
+        }
+
+        if (ids != styleIds || style.getNumItems() != labels.size())
+        {
+            styleIds = ids;
+            style.clear (juce::dontSendNotification);
+            for (int i = 0; i < labels.size(); ++i)
+                style.addItem (labels[i], i + 1);
+        }
+        else
+        {
+            for (int i = 0; i < labels.size(); ++i)
+                style.changeItemText (i + 1, labels[i]);
+        }
+        style.setSelectedItemIndex (juce::jmax (0, styleIds.indexOf (current)), juce::dontSendNotification);
+    }
+
     void LaneComponent::refresh()
     {
+        category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
+        rebuildStyles();
+
         const auto file = processor.getSampleFile (lane);
-        sampleName.setText (file == juce::File() ? fr ("— glisse un sample ici ou utilise les flèches —")
-                                                 : file.getFileNameWithoutExtension(),
-                            juce::dontSendNotification);
-        sampleName.setTooltip (file.getFullPathName());
+        SampleEntry entry;
+        const bool known = file != juce::File() && processor.getDatabase().getEntry (file, entry);
+
+        if (file == juce::File())
+        {
+            sampleName.setText (fr ("— glisse un son ici ou utilise les flèches —"), juce::dontSendNotification);
+            sampleName.setTooltip ({});
+        }
+        else
+        {
+            sampleName.setText (file.getFileNameWithoutExtension() + (known && entry.pack.isNotEmpty() ? fr ("  ·  ") + entry.pack : juce::String()),
+                                juce::dontSendNotification);
+            juce::String tip = file.getFullPathName();
+            if (known)
+            {
+                tip << "\n" << fr ("Banque : ") << entry.pack;
+                tip << "\n" << fr ("Styles : ") << (entry.styles.isEmpty() ? fr ("inconnu") : entry.styles.joinIntoString (", "));
+                tip << "\n" << fr ("Tags : ") << (entry.tags.isEmpty() ? juce::String ("-") : entry.tags.joinIntoString (", "));
+                tip << "\n" << (entry.source == "splice" ? fr ("Infos : app Splice") : fr ("Infos : déduites du nom"));
+            }
+            sampleName.setTooltip (tip);
+        }
 
         int total = 0;
         const int index = processor.getLibraryPosition (lane, total);
@@ -191,9 +261,6 @@ namespace dovaky
         g.setColour (colour);
         g.fillRoundedRectangle (r.withWidth (5.0f), 2.5f);
 
-        g.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
-        g.drawText (juce::String (laneInfo (lane).name).toUpperCase(), 18, 10, 120, 22, juce::Justification::centredLeft);
-
         if (dragHover)
         {
             g.setColour (colour.withAlpha (0.18f));
@@ -205,41 +272,42 @@ namespace dovaky
 
     void LaneComponent::resized()
     {
-        auto r = getLocalBounds().reduced (12, 10);
+        auto r = getLocalBounds().reduced (10, 8);
         r.removeFromLeft (6);
 
-        auto left = r.removeFromLeft (300);
+        auto left = r.removeFromLeft (440);
         r.removeFromLeft (12);
 
-        auto knobs = r.removeFromRight (128);
-        r.removeFromRight (12);
-        grid.setBounds (r.reduced (0, 12));
+        auto knobs = r.removeFromRight (100);
+        r.removeFromRight (10);
+        grid.setBounds (r.reduced (0, 4));
 
-        auto knobW = knobs.getWidth() / 2;
-        auto v = knobs.removeFromLeft (knobW);
-        volumeLabel.setBounds (v.removeFromTop (14));
+        auto v = knobs.removeFromLeft (knobs.getWidth() / 2);
+        volumeLabel.setBounds (v.removeFromTop (12));
         volume.setBounds (v);
-        pitchLabel.setBounds (knobs.removeFromTop (14));
+        pitchLabel.setBounds (knobs.removeFromTop (12));
         pitch.setBounds (knobs);
 
-        auto top = left.removeFromTop (22);
-        top.removeFromLeft (70);
+        const int rowH = juce::jmin (28, (left.getHeight() - 6) / 2);
+        auto top = left.removeFromTop (rowH);
+        category.setBounds (top.removeFromLeft (112));
+        top.removeFromLeft (8);
         mute.setBounds (top.removeFromRight (28));
         top.removeFromRight (6);
-        position.setBounds (top);
+        position.setBounds (top.removeFromRight (62));
+        sampleName.setBounds (top);
 
-        left.removeFromTop (4);
-        sampleName.setBounds (left.removeFromTop (22));
         left.removeFromTop (6);
-
-        auto buttons = left.removeFromTop (28);
+        auto bottom = left.removeFromTop (rowH);
         for (auto* b : { &prev, &next, &dice, &play, &lock })
         {
-            b->setBounds (buttons.removeFromLeft (34));
-            buttons.removeFromLeft (5);
+            b->setBounds (bottom.removeFromLeft (30));
+            bottom.removeFromLeft (4);
         }
-        left.removeFromTop (8);
-        filter.setBounds (left.removeFromTop (26));
+        bottom.removeFromLeft (4);
+        style.setBounds (bottom.removeFromLeft (128));
+        bottom.removeFromLeft (6);
+        filter.setBounds (bottom);
     }
 
     bool LaneComponent::isInterestedInFileDrag (const juce::StringArray& files)

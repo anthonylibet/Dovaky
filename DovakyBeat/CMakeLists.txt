@@ -41,7 +41,9 @@ set(DOVAKY_SOURCES
     Source/SampleClassifier.cpp
     Source/BeatExporter.cpp
     Source/Patterns.cpp
-    Source/SampleLibrary.cpp
+    Source/SampleDatabase.cpp
+    Source/SpliceDatabase.cpp
+    Source/ClaudeStyles.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/LaneComponent.cpp
@@ -49,6 +51,15 @@ set(DOVAKY_SOURCES
     Source/Look.cpp)
 
 target_sources(DovakyBeat PRIVATE ${DOVAKY_SOURCES})
+
+# SQLite pour lire la base de l'app Splice : systeme sur Mac/Linux, winsqlite3 (fourni par Windows 10+) sur Windows.
+if(WIN32)
+    set(DOVAKY_SQLITE winsqlite3)
+else()
+    find_package(SQLite3 REQUIRED)
+    set(DOVAKY_SQLITE SQLite::SQLite3)
+endif()
+target_link_libraries(DovakyBeat PRIVATE ${DOVAKY_SQLITE})
 
 target_compile_options(DovakyBeat PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
@@ -76,6 +87,7 @@ if(DOVAKY_BUILD_TESTS)
     target_compile_definitions(DovakyBeatTests PRIVATE
         JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries(DovakyBeatTests PRIVATE
+        ${DOVAKY_SQLITE}
         juce::juce_audio_utils
         juce::juce_audio_formats
         juce::juce_recommended_config_flags

@@ -6,15 +6,11 @@ namespace dovaky
 {
     namespace
     {
+        /** C1 (36) = piste 1, C#1 = piste 2... F1 (41) = piste 6. */
         int laneForMidiNote (int note)
         {
-            switch (note)
-            {
-                case 35: case 36:                   return 0;   // kicks GM
-                case 37: case 38: case 39: case 40: return 1;   // clap / snares GM
-                case 42: case 44: case 46:          return 2;   // hats GM
-                default:                            return -1;
-            }
+            const int lane = note - firstLaneMidiNote;
+            return lane >= 0 && lane < numLanes ? lane : -1;
         }
 
         long long floorDiv (double value, double step) { return (long long) std::floor (value / step); }
@@ -36,7 +32,9 @@ namespace dovaky
         }
         swingParam = apvts.getRawParameterValue ("swing");
 
-        setPattern (patternFromPreset (patternPresets().front()));
+        for (int l = 0; l < numLanes; ++l)
+            lanes[(size_t) l].category = defaultLaneCategory (l);
+        setPattern (defaultPattern());
         startTimer (250);
     }
 
@@ -51,7 +49,7 @@ namespace dovaky
 
         for (int l = 0; l < numLanes; ++l)
         {
-            const juce::String name (laneInfo (l).name);
+            const auto name = "Piste " + juce::String (l + 1);
             layout.add (std::make_unique<juce::AudioParameterFloat> (
                 juce::ParameterID { paramId (l, "vol"), 1 }, name + " Volume",
                 juce::NormalisableRange<float> (-48.0f, 6.0f, 0.1f, 2.0f), 0.0f,
@@ -244,6 +242,33 @@ namespace dovaky
         setPattern (Pattern {});
     }
 
+    void DovakyBeatProcessor::randomizePattern()
+    {
+        auto p = getPattern();
+        for (int l = 0; l < numLanes; ++l)
+        {
+            bool used = l < 3;
+            for (auto v : p[(size_t) l])
+                used = used || v != stepOff;
+            if (used)
+                p[(size_t) l] = randomLane (lanes[(size_t) l].category, random);
+        }
+        setPattern (p);
+    }
+
+    void DovakyBeatProcessor::setCategory (int lane, int category)
+    {
+        if (lane < 0 || lane >= numLanes || category < 0 || category >= numCategories)
+            return;
+        auto& l = lanes[(size_t) lane];
+        if (l.category == category)
+            return;
+        l.category = category;
+        l.style.clear();
+        randomSample (lane);
+        sendChangeMessage();
+    }
+
     //==============================================================================
     bool DovakyBeatProcessor::loadSample (int lane, const juce::File& file)
     {
@@ -268,17 +293,19 @@ namespace dovaky
 
     int DovakyBeatProcessor::getLibraryPosition (int lane, int& total) const
     {
-        const auto list = library->getFiles (lane, lanes[(size_t) lane].filter);
+        const auto& l = lanes[(size_t) lane];
+        const auto list = database->getFiles (l.category, l.style, l.filter);
         total = list.size();
         return list.indexOf (lanes[(size_t) lane].file);
     }
 
     void DovakyBeatProcessor::stepSample (int lane, int delta)
     {
-        const auto list = library->getFiles (lane, lanes[(size_t) lane].filter);
+        const auto& lc = lanes[(size_t) lane];
+        const auto list = database->getFiles (lc.category, lc.style, lc.filter);
         if (list.isEmpty())
         {
-            setStatus (fr ("Aucun ") + juce::String (laneInfo (lane).name).toLowerCase() + fr (" trouvé. Ajoute ton dossier Splice dans « Bibliothèque » (ou vide le filtre)."));
+            setStatus (fr ("Aucun son « ") + getLaneName (lane) + fr (" » trouvé avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
             return;
         }
 
@@ -294,10 +321,11 @@ namespace dovaky
 
     void DovakyBeatProcessor::randomSample (int lane)
     {
-        const auto list = library->getFiles (lane, lanes[(size_t) lane].filter);
+        const auto& lc = lanes[(size_t) lane];
+        const auto list = database->getFiles (lc.category, lc.style, lc.filter);
         if (list.isEmpty())
         {
-            setStatus (fr ("Aucun ") + juce::String (laneInfo (lane).name).toLowerCase() + fr (" trouvé. Ajoute ton dossier Splice dans « Bibliothèque » (ou vide le filtre)."));
+            setStatus (fr ("Aucun son « ") + getLaneName (lane) + fr (" » trouvé avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
             return;
         }
 
@@ -315,20 +343,26 @@ namespace dovaky
     void DovakyBeatProcessor::randomKit()
     {
         for (int l = 0; l < numLanes; ++l)
-            if (! lanes[(size_t) l].locked)
+        {
+            bool used = l < 3;
+            for (int st = 0; st < numSteps; ++st)
+                used = used || getStep (l, st) != stepOff;
+            // Pistes libres vides : on ne change leur son que si elles n'en ont pas encore.
+            if (! lanes[(size_t) l].locked && (used || lanes[(size_t) l].file == juce::File()))
                 randomSample (l);
+        }
     }
 
     //==============================================================================
     juce::String DovakyBeatProcessor::getExportTarget()
     {
-        return library->getSettings().getValue ("target", "session");
+        return database->getSettings().getValue ("target", "session");
     }
 
     void DovakyBeatProcessor::setExportTarget (const juce::String& target)
     {
-        library->getSettings().setValue ("target", target);
-        library->getSettings().saveIfNeeded();
+        database->getSettings().setValue ("target", target);
+        database->getSettings().saveIfNeeded();
     }
 
     ExportResult DovakyBeatProcessor::exportToAbleton()
@@ -345,8 +379,17 @@ namespace dovaky
         {
             auto& out = request.lanes[(size_t) l];
             auto& lane = lanes[(size_t) l];
-            out.name = laneInfo (l).name;
-            out.colour = laneInfo (l).colour;
+            out.name = getLaneName (l);
+            int sameBefore = 0, sameTotal = 0;
+            for (int o = 0; o < numLanes; ++o)
+                if (lanes[(size_t) o].category == lanes[(size_t) l].category)
+                {
+                    ++sameTotal;
+                    if (o < l) ++sameBefore;
+                }
+            if (sameTotal > 1)
+                out.name << " " << (sameBefore + 1);     // deux pistes "Perc" -> "Perc 1", "Perc 2"
+            out.colour = laneColour (l).getARGB();
             {
                 const juce::SpinLock::ScopedLockType sl (lane.lock);
                 out.sample = lane.current;
@@ -391,8 +434,7 @@ namespace dovaky
                 pool.remove (i);
 
         // Premier lancement : on pioche un kit des que la bibliotheque est prete.
-        if (! autoKitDone && ! library->isScanning()
-            && library->getCount (0) + library->getCount (1) + library->getCount (2) > 0)
+        if (! autoKitDone && database->getStats().total > 0)
         {
             autoKitDone = true;
             randomKit();
@@ -447,6 +489,8 @@ namespace dovaky
             e->setAttribute ("index", l);
             e->setAttribute ("file", lanes[(size_t) l].file.getFullPathName());
             e->setAttribute ("filter", lanes[(size_t) l].filter);
+            e->setAttribute ("category", categoryInfo (lanes[(size_t) l].category).id);
+            e->setAttribute ("style", lanes[(size_t) l].style);
             e->setAttribute ("locked", lanes[(size_t) l].locked);
             std::array<uint8_t, numSteps> laneSteps {};
             for (int s = 0; s < numSteps; ++s)
@@ -483,6 +527,9 @@ namespace dovaky
 
             files.set (l, juce::File (e->getStringAttribute ("file")));
             lanes[(size_t) l].filter = e->getStringAttribute ("filter");
+            lanes[(size_t) l].style = e->getStringAttribute ("style");
+            if (const int c = categoryFromId (e->getStringAttribute ("category")); c >= 0)
+                lanes[(size_t) l].category = c;
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
         }
 

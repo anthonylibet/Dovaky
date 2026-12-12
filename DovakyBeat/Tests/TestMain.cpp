@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
 #include "Patterns.h"
@@ -52,6 +53,15 @@ namespace
     }
 }
 
+#if JUCE_WINDOWS
+ #include <winsqlite/winsqlite3.h>
+#else
+ #include <sqlite3.h>
+#endif
+#include "SampleDatabase.h"
+#include "SpliceDatabase.h"
+#include "ClaudeStyles.h"
+
 //==============================================================================
 class ClassifierTests : public juce::UnitTest
 {
@@ -60,23 +70,55 @@ public:
 
     void runTest() override
     {
-        beginTest ("noms Splice typiques");
-        expectEquals (classifySamplePath ("/Users/a/Splice/sounds/packs/Trap Essentials/Drums/TE_Kick_Hard_01.wav"), 0);
-        expectEquals (classifySamplePath ("/Users/a/Splice/sounds/packs/X/one_shots/kicks/punchy 03.wav"), 0);
-        expectEquals (classifySamplePath ("C:\\Users\\a\\Documents\\Splice\\sounds\\packs\\Y\\HandClap_Tight.wav"), 1);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/drums/ClosedHat_04.aif"), 2);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/drums/KSHMR_HH_Closed_12.wav"), 2);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/hi_hat_open.wav"), 2);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/BD_909.wav"), 0);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Hats/shaker_tick.wav"), 2);
+        beginTest ("categories d'apres le nom");
+        expectEquals (classifySamplePath ("/Users/a/Splice/sounds/packs/Trap Essentials/Drums/TE_Kick_Hard_01.wav"), (int) catKick);
+        expectEquals (classifySamplePath ("/x/Splice/packs/X/one_shots/kicks/punchy 03.wav"), (int) catKick);
+        expectEquals (classifySamplePath ("C:\\Users\\a\\Documents\\Splice\\sounds\\packs\\Y\\HandClap_Tight.wav"), (int) catClap);
+        expectEquals (classifySamplePath ("/x/p/Z/ClosedHat_04.aif"), (int) catHat);
+        expectEquals (classifySamplePath ("/x/p/Z/KSHMR_HH_Closed_12.wav"), (int) catHat);
+        expectEquals (classifySamplePath ("/x/p/Z/hi_hat_open.wav"), (int) catOpenHat);
+        expectEquals (classifySamplePath ("/x/p/Z/OpenHat_Long.wav"), (int) catOpenHat);
+        expectEquals (classifySamplePath ("/x/p/Z/BD_909.wav"), (int) catKick);
+        expectEquals (classifySamplePath ("/x/p/Z/snare_tight.wav"), (int) catSnare);
+        expectEquals (classifySamplePath ("/x/p/Z/Rimshot_02.wav"), (int) catRim);
+        expectEquals (classifySamplePath ("/x/p/Z/shaker_tick.wav"), (int) catShaker);
+        expectEquals (classifySamplePath ("/x/p/Z/Conga_Hi.wav"), (int) catPerc);
+        expectEquals (classifySamplePath ("/x/p/Z/Tom_Low.wav"), (int) catTom);
+        expectEquals (classifySamplePath ("/x/p/Z/Crash_Big.wav"), (int) catCymbal);
+        expectEquals (classifySamplePath ("/x/p/Z/808_Long_C.wav"), (int) cat808);
+        expectEquals (classifySamplePath ("/x/p/Z/808_Kick.wav"), (int) catKick);
+        expectEquals (classifySamplePath ("/x/p/Z/Riser_Noise.wav"), (int) catFx);
+        expectEquals (classifySamplePath ("/x/p/Z/Vox_Hey.wav"), (int) catVocal);
 
-        beginTest ("boucles et autres sons exclus");
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/Kick_Loop_120bpm.wav"), -1);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/Drum Loops/hat groove.wav"), -1);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/hat_120_bpm.wav"), -1);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/snare_tight.wav"), -1);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Z/what_the_bass.wav"), -1);
-        expectEquals (classifySamplePath ("/x/Splice/packs/Beats Vol 2/Kick_01.wav"), 0);
+        beginTest ("boucles et sons inconnus exclus");
+        expectEquals (classifySamplePath ("/x/p/Z/Kick_Loop_120bpm.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Z/Drum Loops/hat groove.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Z/hat_120_bpm.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Z/what_the_bass.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Beats Vol 2/Kick_01.wav"), (int) catKick);
+
+        beginTest ("categorie d'apres les tags Splice");
+        expectEquals (categoryFromTags ({ "drums", "kicks", "techno" }), (int) catKick);
+        expectEquals (categoryFromTags ({ "drums", "percussion", "hats" }), (int) catHat);
+        expectEquals (categoryFromTags ({ "drums", "percussion", "congas" }), (int) catPerc);
+        expectEquals (categoryFromTags ({ "synth", "lead" }), -1);
+
+        beginTest ("styles d'apres le nom de la banque");
+        expect (detectStyles ("KSHMR Tech House Essentials") == juce::StringArray { "tech house" });
+        expect (detectStyles ("Toolroom Techno Vol. 2") == juce::StringArray { "techno" });
+        expect (detectStyles ("Trap Essentials") == juce::StringArray { "trap" });
+        expect (detectStyles ("Afro_House_Rhythms") == juce::StringArray { "afro house" });
+        expect (detectStyles ("Splice Drums Vol 1").isEmpty());
+        expect (detectStyles ("Lo-Fi Hip Hop Kit").contains ("lo-fi hip hop"));
+        expectEquals (canonicalStyle ("DnB"), juce::String ("drum and bass"));
+        expectEquals (canonicalStyle ("Tech House"), juce::String ("tech house"));
+        expect (canonicalStyle ("vocal").isEmpty());
+
+        beginTest ("tags descriptifs et nom de banque");
+        expect (descriptorTags ("Kick_Punchy_909_Dist.wav") == juce::StringArray { "punchy", "909", "distorted" });
+        const juce::File root ("/x/Splice");
+        expectEquals (packNameForFile (root.getChildFile ("sounds/packs/Trap Essentials/Drums/k.wav"), root), juce::String ("Trap Essentials"));
+        expectEquals (packNameForFile (juce::File ("/y/Samples/My Kit/Kicks/k.wav"), juce::File ("/y/Samples")), juce::String ("My Kit"));
     }
 };
 
@@ -87,9 +129,20 @@ public:
 
     void runTest() override
     {
-        beginTest ("preset recopie sur 4 mesures, aller-retour texte");
-        const auto p = patternFromPreset (patternPresets()[0]);
-        expect (p[0][0] == stepAccent && p[0][16] == stepAccent && p[0][4] == stepOn);
+        beginTest ("motif par defaut : electro classique, pistes libres vides");
+        const auto p = defaultPattern();
+        for (int bar = 0; bar < numBars; ++bar)
+            for (int s = 0; s < stepsPerBar; ++s)
+            {
+                const auto i = (size_t) (bar * stepsPerBar + s);
+                expect ((p[0][i] != stepOff) == (s % 4 == 0), "kick sur chaque temps");
+                expect ((p[1][i] != stepOff) == (s == 4 || s == 12), "clap sur 2 et 4");
+                expect ((p[2][i] != stepOff) == (s % 4 == 2), "hat a contretemps");
+            }
+        for (int l = 3; l < numLanes; ++l)
+            for (auto v : p[(size_t) l])
+                expect (v == stepOff);
+
         std::array<uint8_t, numSteps> back {};
         laneFromString (laneToString (p[2]), back);
         expect (back == p[2]);
@@ -105,14 +158,172 @@ public:
         expectWithinAbsoluteError (notes[1].startBeats, 0.25 + 0.25 / 3.0, 1e-9);
         expectEquals (notes[1].velocity, 100);
 
-        beginTest ("motif aleatoire : kick sur le 1, clap sur 2 et 4");
+        beginTest ("motif aleatoire par categorie");
         juce::Random r (42);
         for (int i = 0; i < 20; ++i)
         {
-            const auto rp = randomPattern (r);
-            expect (rp[0][0] != stepOff);
-            expect (rp[1][4] != stepOff && rp[1][12] != stepOff);
+            expect (randomLane (catKick, r)[0] != stepOff);
+            const auto clap = randomLane (catClap, r);
+            expect (clap[4] != stepOff && clap[12] != stepOff);
         }
+    }
+};
+
+class SpliceAndDatabaseTests : public juce::UnitTest
+{
+public:
+    SpliceAndDatabaseTests() : juce::UnitTest ("Base Splice et bibliotheque") {}
+
+    static void exec (sqlite3* db, const juce::String& sql)
+    {
+        char* err = nullptr;
+        sqlite3_exec (db, sql.toRawUTF8(), nullptr, nullptr, &err);
+        jassert (err == nullptr);
+        sqlite3_free (err);
+    }
+
+    void runTest() override
+    {
+        const auto dir = juce::File::createTempFile ("dovaky-db");
+        dir.createDirectory();
+        const auto splice = dir.getChildFile ("Splice");
+        const auto packs = splice.getChildFile ("sounds/packs");
+
+        // Un faux dossier Splice
+        const auto kickSplice = writeTestSample (packs.getChildFile ("Night Drive/Drums").createDirectory() ? packs.getChildFile ("Night Drive/Drums") : packs,
+                                                 "ND_Hit_01.wav", 4800, 0.5f, false);
+        const auto loopSplice = writeTestSample (packs.getChildFile ("Night Drive/Drums"), "ND_Kick_Loop_01.wav", 4800, 0.5f, false);
+        packs.getChildFile ("Trap Essentials").createDirectory();
+        const auto clapNamed = writeTestSample (packs.getChildFile ("Trap Essentials"), "TE_Clap_Dry.wav", 4800, 0.5f, false);
+        packs.getChildFile ("Mystery Pack").createDirectory();
+        const auto hatMystery = writeTestSample (packs.getChildFile ("Mystery Pack"), "MP_Hat_Closed_909.wav", 4800, 0.5f, false);
+        const auto longKick = writeTestSample (packs.getChildFile ("Mystery Pack"), "Kick_Long.wav", 48000 * 6, 0.5f, false);
+
+        // Une fausse base Splice (colonnes de l'app)
+        const auto dbFile = dir.getChildFile ("sounds.db");
+        {
+            sqlite3* db = nullptr;
+            sqlite3_open (dbFile.getFullPathName().toRawUTF8(), &db);
+            exec (db, "CREATE TABLE samples (id INTEGER PRIMARY KEY, local_path TEXT, attr_hash TEXT, dir TEXT, audio_key TEXT, "
+                      "bpm INTEGER, chord_type TEXT, duration INTEGER, file_hash TEXT, sas_id TEXT, filename TEXT, genre TEXT, "
+                      "pack_uuid TEXT, sample_type TEXT, tags TEXT, popularity INTEGER, purchased_at INTEGER, "
+                      "last_modified_at INTEGER, waveform_url TEXT, provider_name TEXT)");
+            exec (db, "CREATE TABLE packs (uuid TEXT, name TEXT)");
+            exec (db, "INSERT INTO packs VALUES ('p1', 'Night Drive')");
+            exec (db, "INSERT INTO samples (local_path, filename, genre, pack_uuid, sample_type, tags, provider_name) VALUES ('"
+                      + kickSplice.getFullPathName() + "', 'ND_Hit_01.wav', 'techno', 'p1', 'oneshot', 'drums,kicks,techno,punchy', 'Label X')");
+            exec (db, "INSERT INTO samples (local_path, filename, genre, pack_uuid, sample_type, tags, provider_name) VALUES ('"
+                      + loopSplice.getFullPathName() + "', 'ND_Kick_Loop_01.wav', 'techno', 'p1', 'loop', 'drums,kicks,techno', 'Label X')");
+            sqlite3_close (db);
+        }
+
+        beginTest ("lecture de sounds.db");
+        SpliceIndex index;
+        juce::String error;
+        expect (index.load (dbFile, error), error);
+        expectEquals (index.size(), 2);
+        const auto* info = index.find (kickSplice);
+        expect (info != nullptr);
+        if (info != nullptr)
+        {
+            expect (info->tags.contains ("kicks"));
+            expectEquals (info->genre, juce::String ("techno"));
+            expectEquals (info->pack, juce::String ("Night Drive"));
+            expectEquals (info->sampleType, juce::String ("oneshot"));
+        }
+        expect (index.find (juce::File ("/ailleurs/ND_Hit_01.wav")) != nullptr, "retrouve par nom de fichier");
+
+        beginTest ("analyse : tags Splice, styles, boucles et sons trop longs exclus");
+        const auto dataDir = dir.getChildFile ("data");
+        {
+            SampleDatabase db (dataDir, false);
+            db.removeFolder (juce::File());
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.getSettings().setValue ("folders", splice.getFullPathName());
+            db.addFolder (splice);
+            db.setSpliceDatabase (dbFile);
+            db.scanNow();
+
+            const auto st = db.getStats();
+            expectEquals (st.total, 3);
+            expectEquals (st.fromSplice, 1);
+            expectEquals (st.perCategory[catKick], 1);
+            expectEquals (st.perCategory[catClap], 1);
+            expectEquals (st.perCategory[catHat], 1);
+
+            SampleEntry e;
+            expect (db.getEntry (kickSplice, e));
+            expectEquals (e.category, (int) catKick);       // "ND_Hit_01" : seule Splice sait que c'est un kick
+            expect (e.styles == juce::StringArray { "techno" });
+            expect (e.tags.contains ("punchy"));
+            expectEquals (e.source, juce::String ("splice"));
+            expectEquals (e.pack, juce::String ("Night Drive"));
+
+            expect (db.getEntry (clapNamed, e));
+            expect (e.styles == juce::StringArray { "trap" });   // deduit du nom de la banque
+            expectEquals (e.pack, juce::String ("Trap Essentials"));
+
+            expect (! db.getEntry (loopSplice, e), "boucle Splice exclue");
+            expect (! db.getEntry (longKick, e), "son trop long exclu");
+
+            expectEquals (db.getFiles (catKick, "techno").size(), 1);
+            expectEquals (db.getFiles (catKick, "trap").size(), 0);
+            expectEquals (db.getFiles (catHat, {}, "909").size(), 1);
+            expectEquals (db.getFiles (catHat, {}, "909 open").size(), 0);
+            expect (db.getStyles (catKick).front().first == "techno");
+
+            beginTest ("styles donnes par Claude pour les banques sans style");
+            expect (db.getPacksWithoutStyle() == juce::StringArray { "Mystery Pack" });
+            db.setPackStyles ({ { "Mystery Pack", { "house" } } });
+            expectEquals (db.getFiles (catHat, "house").size(), 1);
+            expect (db.getPacksWithoutStyle().isEmpty());
+            db.getSettings().saveIfNeeded();
+        }
+
+        beginTest ("cache : la base est disponible au demarrage sans rescanner");
+        {
+            SampleDatabase db (dataDir, false);
+            expectEquals (db.getStats().total, 3);
+            expectEquals (db.getFiles (catHat, "house").size(), 1);
+        }
+        dir.deleteRecursively();
+    }
+};
+
+class ClaudeTests : public juce::UnitTest
+{
+public:
+    ClaudeTests() : juce::UnitTest ("Styles par Claude (sans reseau)") {}
+
+    void runTest() override
+    {
+        beginTest ("requete");
+        const auto body = juce::JSON::parse (buildPackStylesRequest ({ "Night Drive", "Mystery" }, defaultClaudeModel, true));
+        expectEquals (body["model"].toString(), juce::String (defaultClaudeModel));
+        expectEquals (body["output_config"]["format"]["type"].toString(), juce::String ("json_schema"));
+        expectEquals (body["fallbacks"].toString(), juce::String ("default"));
+        expect (body["messages"][0]["content"].toString().contains ("- Night Drive"));
+        expect (! juce::JSON::parse (buildPackStylesRequest ({ "A" }, defaultClaudeModel, false)).hasProperty ("fallbacks"));
+
+        beginTest ("reponse");
+        const juce::String answer = R"({"packs":[{"name":"Night Drive","styles":["techno","Tech House"]},{"name":"Mystery","styles":[]},{"name":"Autre","styles":["trap"]}]})";
+        auto* block = new juce::DynamicObject();
+        block->setProperty ("type", "text");
+        block->setProperty ("text", answer);
+        auto* response = new juce::DynamicObject();
+        response->setProperty ("stop_reason", "end_turn");
+        response->setProperty ("content", juce::Array<juce::var> { juce::var (block) });
+        const auto r = parsePackStylesResponse (200, juce::JSON::toString (juce::var (response)), { "Night Drive", "Mystery" });
+        expect (r.ok, r.error);
+        expect (r.styles.at ("Night Drive") == juce::StringArray { "techno", "tech house" });
+        expect (r.styles.at ("Mystery").isEmpty());
+        expect (r.styles.find ("Autre") == r.styles.end(), "banque non demandee ignoree");
+
+        beginTest ("erreurs");
+        expect (! parsePackStylesResponse (401, R"({"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}})", {}).ok);
+        expect (! parsePackStylesResponse (200, R"({"stop_reason":"refusal","content":[]})", {}).ok);
+        expect (! askClaudeForPackStyles ("", defaultClaudeModel, { "A" }).ok);
     }
 };
 
@@ -146,11 +357,11 @@ public:
         req.sampleRate = 48000.0;
         req.exportRoot = dir.getChildFile ("Exports");
         req.jobsDir = dir.getChildFile ("Jobs");
-        const auto preset = patternFromPreset (patternPresets()[0]);
-        for (int l = 0; l < numLanes; ++l)
+        const auto preset = defaultPattern();
+        for (int l = 0; l < 3; ++l)
         {
             auto& out = req.lanes[(size_t) l];
-            out.name = laneInfo (l).name;
+            out.name = categoryInfo (defaultLaneCategory (l)).name;
             out.steps = preset[(size_t) l];
             out.sample = SampleData::load (writeTestSample (dir, out.name + "_src.wav", 2000, 1.0f, true), formats);
         }
@@ -273,21 +484,43 @@ public:
 
         beginTest ("mute et transport arrete");
         proc.setPattern (p);
-        proc.apvts.getParameter ("kick_mute")->setValueNotifyingHost (1.0f);
+        proc.apvts.getParameter ("l1_mute")->setValueNotifyingHost (1.0f);
         proc.prepareToPlay (48000.0, 512);
         expectEquals ((int) onsets (render (48000, 512)).size(), 0);
-        proc.apvts.getParameter ("kick_mute")->setValueNotifyingHost (0.0f);
+        proc.apvts.getParameter ("l1_mute")->setValueNotifyingHost (0.0f);
         head.playing = false;
         expectEquals ((int) onsets (render (48000, 512)).size(), 0);
         head.playing = true;
 
-        beginTest ("sauvegarde / rechargement de l'etat");
+        beginTest ("entree MIDI : C1 + n declenche la piste n+1");
+        proc.setPattern (Pattern {});
+        proc.loadSample (3, impulse);
+        {
+            head.playing = false;
+            juce::AudioBuffer<float> block (2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, firstLaneMidiNote + 3, (juce::uint8) 127), 100);
+            proc.processBlock (block, midi);
+            const auto h = onsets (block);
+            expectEquals ((int) h.size(), 1);
+            if (! h.empty())
+                expectEquals (h[0].first, 100);
+            head.playing = true;
+        }
+
+        beginTest ("categories des pistes et sauvegarde / rechargement de l'etat");
+        expectEquals (proc.getCategory (0), (int) catKick);
+        expectEquals (proc.getCategory (3), (int) catOpenHat);
+        proc.setStyle (2, "techno");
+        proc.setPattern (p);
         juce::MemoryBlock state;
         proc.getStateInformation (state);
         DovakyBeatProcessor other;
         other.setStateInformation (state.getData(), (int) state.getSize());
         expect (other.getPattern() == proc.getPattern());
         expect (other.getSampleFile (0) == impulse);
+        expectEquals (other.getStyle (2), juce::String ("techno"));
+        expectEquals (other.getCategory (5), (int) catPerc);
 
         proc.setPlayHead (nullptr);
         dir.deleteRecursively();
@@ -296,23 +529,31 @@ public:
 
 static ClassifierTests classifierTests;
 static PatternTests patternTests;
+static SpliceAndDatabaseTests spliceAndDatabaseTests;
+static ClaudeTests claudeTests;
 static ExportTests exportTests;
 static SequencerTests sequencerTests;
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
-static int snapshot (const juce::File& png)
+static int snapshot (const juce::File& png, bool withLibrary)
 {
     const auto dir = juce::File::createTempFile ("dovaky-snap");
     dir.createDirectory();
     DovakyBeatProcessor proc;
-    const char* names[] = { "TE_Kick_Hard_01.wav", "HandClap_Tight_04.wav", "KSHMR_HH_Closed_12.wav" };
+    const char* names[] = { "TE_Kick_Hard_01.wav", "HandClap_Tight_04.wav", "KSHMR_HH_Closed_12.wav",
+                            "OpenHat_Sizzle_03.wav", "Snare_Crack_07.wav", "Conga_Hi_02.wav" };
     for (int l = 0; l < numLanes; ++l)
         proc.loadSample (l, writeTestSample (dir, names[l], 1000, 0.5f, false));
     juce::Random r (7);
-    proc.setPattern (randomPattern (r));
+    auto pattern = defaultPattern();
+    pattern[3] = randomLane (catOpenHat, r);
+    proc.setPattern (pattern);
     proc.setLocked (2, true);
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    if (withLibrary)
+        if (auto* e = dynamic_cast<DovakyBeatEditor*> (editor.get()))
+            e->openLibrary();
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
@@ -331,8 +572,8 @@ static int snapshot (const juce::File& png)
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
-    if (argc == 3 && juce::String (argv[1]) == "--snapshot")
-        return snapshot (juce::File (juce::String (argv[2])));
+    if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
+        return snapshot (juce::File (juce::String (argv[2])), juce::String (argv[1]) == "--snapshot-library");
 
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);
