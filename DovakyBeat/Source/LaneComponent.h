@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "Look.h"
+#include "ShapePanel.h"
 
 namespace dovaky
 {
@@ -35,7 +36,7 @@ namespace dovaky
         LaneComponent (DovakyBeatProcessor& p, int laneIndex);
 
         void refresh();          // sample, styles disponibles, position dans la bibliotheque
-        void updateShapeIndicator();   // bouton "forme" allume si le son est modifie
+        void updateShapeIndicator();   // redessine la vignette si le son ou sa forme ont change
 
         std::function<void (int lane)> onEditShape;
         void setBar (int bar) { grid.setBar (bar); }
@@ -64,17 +65,16 @@ namespace dovaky
                    dice { IconButton::Icon::dice,     fr ("Sample au hasard (dans ce style)") },
                    play { IconButton::Icon::play,     fr ("Écouter") },
                    lock { IconButton::Icon::lock,     fr ("Verrouiller : le kit au hasard ne change pas ce son") },
-                   samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") },
-                   shapeButton { IconButton::Icon::shape, fr ("Forme du son : début, fin, fondu (éditeur visuel)") };
+                   samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") };
         juce::TextButton mute { "M" };
         juce::TextEditor filter;
-        juce::Slider volume, pitch, length, fade;
-        juce::Label volumeLabel, pitchLabel, lengthLabel, fadeLabel;
+        juce::Slider volume, pitch;
+        juce::Label volumeLabel, pitchLabel, shapeLabel;
+        WaveThumbnail thumbnail;
         StepGrid grid;
         juce::StringArray styleIds;   // index du menu -> style ("" = tous)
 
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment,
-                                                                              lengthAttachment, fadeAttachment;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaneComponent)

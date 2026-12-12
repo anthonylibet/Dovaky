@@ -54,6 +54,36 @@ namespace dovaky
         std::vector<std::pair<float, float>> peaks;   // min / max par colonne de pixels
     };
 
+    /** Forme courante d'une piste (sample, debut / fondu / fin en echantillons sources). */
+    ShapeWaveView::Geometry computeShapeGeometry (DovakyBeatProcessor& processor, int lane);
+
+    /** Vignette a droite de chaque piste : forme d'onde du son tel qu'il sera joue.
+        Un clic ouvre l'editeur de forme. */
+    class WaveThumbnail : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        WaveThumbnail (DovakyBeatProcessor& p, int laneIndex);
+
+        std::function<void()> onClick;
+        void refreshIfChanged();   // a appeler regulierement : ne redessine que si le son ou sa forme changent
+
+        void paint (juce::Graphics&) override;
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        void mouseUp (const juce::MouseEvent&) override;
+        void resized() override { peaksWidth = 0; }
+
+    private:
+        DovakyBeatProcessor& processor;
+        const int lane;
+        const juce::Colour colour;
+
+        juce::String lastKey;
+        SampleData* peaksFor = nullptr;
+        int peaksWidth = 0;
+        std::vector<std::pair<float, float>> peaks;
+    };
+
     /** Panneau "Forme du son" d'une piste : se superpose a l'interface. */
     class ShapePanel : public juce::Component, private juce::Timer
     {

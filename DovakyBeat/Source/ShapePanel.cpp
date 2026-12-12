@@ -20,7 +20,12 @@ namespace dovaky
 
     ShapeWaveView::Geometry ShapeWaveView::computeGeometry() const
     {
-        Geometry g;
+        return computeShapeGeometry (processor, lane);
+    }
+
+    ShapeWaveView::Geometry computeShapeGeometry (DovakyBeatProcessor& processor, int lane)
+    {
+        ShapeWaveView::Geometry g;
         g.sample = processor.getSample (lane);
         if (g.sample == nullptr)
             return g;
@@ -46,6 +51,124 @@ namespace dovaky
             g.endS = g.fadeS = g.length;
         }
         return g;
+    }
+
+    namespace
+    {
+        /** Min / max par colonne de pixels. */
+        std::vector<std::pair<float, float>> computePeaks (const juce::AudioBuffer<float>& b, int width)
+        {
+            const int length = b.getNumSamples();
+            std::vector<std::pair<float, float>> result ((size_t) juce::jmax (1, width), { 0.0f, 0.0f });
+            for (int x = 0; x < width && length > 0; ++x)
+            {
+                const int from = juce::jmin (length - 1, (int) ((double) x / width * length));
+                const int to = juce::jlimit (from + 1, length, (int) ((double) (x + 1) / width * length));
+                float lo = 0.0f, hi = 0.0f;
+                for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                {
+                    const auto range = juce::FloatVectorOperations::findMinAndMax (b.getReadPointer (ch, from), to - from);
+                    lo = juce::jmin (lo, range.getStart());
+                    hi = juce::jmax (hi, range.getEnd());
+                }
+                result[(size_t) x] = { lo, hi };
+            }
+            return result;
+        }
+
+        /** Gain de l'enveloppe a un echantillon source donne. */
+        float envelopeAt (double s, const ShapeWaveView::Geometry& g)
+        {
+            if (s < g.startS || s >= g.endS)
+                return 0.0f;
+            if (s < g.fadeS || g.endS - g.fadeS < 1.0)
+                return 1.0f;
+            return fadeCurveGain (g.curve, (float) ((g.endS - s) / (g.endS - g.fadeS)));
+        }
+    }
+
+    //==============================================================================
+    WaveThumbnail::WaveThumbnail (DovakyBeatProcessor& p, int laneIndex)
+        : processor (p), lane (laneIndex), colour (laneColour (laneIndex))
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setTooltip (fr ("Forme du son : clique pour régler le début, la fin et le fondu"));
+    }
+
+    void WaveThumbnail::refreshIfChanged()
+    {
+        const auto g = computeShapeGeometry (processor, lane);
+        const auto key = juce::String::toHexString ((juce::pointer_sized_int) g.sample.get()) + ":"
+                       + juce::String (juce::roundToInt (g.startS)) + ":" + juce::String (juce::roundToInt (g.endS)) + ":"
+                       + juce::String (juce::roundToInt (g.fadeS)) + ":" + juce::String (g.curve);
+        if (key != lastKey)
+        {
+            lastKey = key;
+            repaint();
+        }
+    }
+
+    void WaveThumbnail::mouseUp (const juce::MouseEvent& e)
+    {
+        if (e.mouseWasClicked() && getLocalBounds().contains (e.getPosition()) && onClick)
+            onClick();
+    }
+
+    void WaveThumbnail::paint (juce::Graphics& gr)
+    {
+        const auto bounds = getLocalBounds().toFloat();
+        const bool hover = isMouseOver (true);
+        gr.setColour (hover ? colours::background.brighter (0.12f) : colours::background);
+        gr.fillRoundedRectangle (bounds, 6.0f);
+        gr.setColour (hover ? colour : colours::panelLight);
+        gr.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
+
+        const auto g = computeShapeGeometry (processor, lane);
+        auto a = bounds.reduced (6.0f, 5.0f);
+        if (! g.valid())
+        {
+            gr.setColour (colours::textDim);
+            gr.setFont (juce::Font (juce::FontOptions (11.0f)));
+            gr.drawText (fr ("pas de son"), a, juce::Justification::centred);
+            return;
+        }
+
+        const int width = juce::jmax (1, (int) a.getWidth());
+        if (peaksFor != g.sample.get() || peaksWidth != width)
+        {
+            peaks = computePeaks (g.sample->buffer, width);
+            peaksFor = g.sample.get();
+            peaksWidth = width;
+        }
+
+        float maxPeak = 0.01f;
+        for (auto [lo, hi] : peaks)
+            maxPeak = juce::jmax (maxPeak, -lo, hi);
+        const float mid = a.getCentreY(), half = a.getHeight() * 0.5f / maxPeak;
+
+        for (int x = 0; x < width; ++x)
+        {
+            const auto [lo, hi] = peaks[(size_t) x];
+            const float px = a.getX() + (float) x;
+            const double s = (x + 0.5) / width * g.length;
+            gr.setColour (colours::textDim.withAlpha (0.28f));
+            gr.drawVerticalLine ((int) px, mid - hi * half, mid - lo * half + 1.0f);
+            const float env = envelopeAt (s, g);
+            if (env > 0.0f)
+            {
+                gr.setColour (colour);
+                gr.drawVerticalLine ((int) px, mid - hi * half * env, mid - lo * half * env + 1.0f);
+            }
+        }
+
+        // Fin du son (si coupe) : petit trait
+        if (g.endS < g.length - 1.0 || g.startS > 0.0)
+        {
+            gr.setColour (colours::text.withAlpha (0.7f));
+            for (double s : { g.startS, g.endS })
+                if (s > 0.0 && s < g.length - 1.0)
+                    gr.drawVerticalLine ((int) (a.getX() + s / g.length * a.getWidth()), a.getY(), a.getBottom());
+        }
     }
 
     juce::Rectangle<float> ShapeWaveView::waveArea() const

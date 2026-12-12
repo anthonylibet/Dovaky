@@ -852,18 +852,20 @@ static SamePackTests samePackTests;
 
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
-/** Un kick synthetique (sinus qui descend et s'eteint) pour que la forme d'onde ressemble a quelque chose. */
-static juce::File writeSyntheticKick (const juce::File& dir, const juce::String& name)
+/** Sons synthetiques (kick = sinus qui descend, autres = bruit qui s'eteint) pour des formes d'onde credibles. */
+static juce::File writeSyntheticHit (const juce::File& dir, const juce::String& name, bool kick, double decay, double seconds)
 {
-    const int rate = 44100, length = rate * 6 / 10;
+    const int rate = 44100, length = (int) (rate * seconds);
     juce::AudioBuffer<float> b (1, length);
+    juce::Random random (name.hashCode());
     double phase = 0.0;
     for (int i = 0; i < length; ++i)
     {
         const double t = i / (double) rate;
         phase += juce::MathConstants<double>::twoPi * (45.0 + 110.0 * std::exp (-t * 30.0)) / rate;
-        const double env = std::exp (-t * 5.5) * juce::jmin (1.0, t * 2000.0);
-        b.setSample (0, i, (float) (0.9 * env * std::sin (phase)));
+        const double env = std::exp (-t * decay) * juce::jmin (1.0, t * 2000.0);
+        const double v = kick ? std::sin (phase) : random.nextFloat() * 2.0 - 1.0;
+        b.setSample (0, i, (float) (0.9 * env * v));
     }
     const auto file = dir.getChildFile (name);
     juce::WavAudioFormat wav;
@@ -883,8 +885,11 @@ static int snapshot (const juce::File& png, SnapshotView view)
     const char* names[] = { "TE_Kick_Hard_01.wav", "HandClap_Tight_04.wav", "KSHMR_HH_Closed_12.wav",
                             "OpenHat_Sizzle_03.wav", "Snare_Crack_07.wav", "Conga_Hi_02.wav" };
     for (int l = 0; l < numLanes; ++l)
-        proc.loadSample (l, l == 0 ? writeSyntheticKick (dir, names[l])
-                                   : writeTestSample (dir, names[l], 1000, 0.5f, false));
+    {
+        const double decays[] = { 5.5, 18.0, 45.0, 7.0, 14.0, 22.0 };
+        const double lengths[] = { 0.6, 0.35, 0.12, 0.6, 0.4, 0.25 };
+        proc.loadSample (l, writeSyntheticHit (dir, names[l], l == 0, decays[l], lengths[l]));
+    }
     juce::Random r (7);
     auto pattern = defaultPattern();
     pattern[3] = randomLane (catOpenHat, r);

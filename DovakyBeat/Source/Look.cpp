@@ -144,18 +144,6 @@ namespace dovaky
                 break;
             }
 
-            case Icon::shape:
-            {
-                // une enveloppe : attaque, tenue, chute
-                juce::Path env;
-                env.startNewSubPath (box.getX(), box.getBottom());
-                env.lineTo (box.getX() + s * 0.15f, box.getY() + s * 0.12f);
-                env.lineTo (box.getX() + s * 0.5f, box.getY() + s * 0.12f);
-                env.quadraticTo (box.getX() + s * 0.62f, box.getBottom(), box.getRight(), box.getBottom());
-                g.strokePath (env, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-                break;
-            }
-
             case Icon::pack:
             {
                 // une caisse : boite + couvercle + poignee

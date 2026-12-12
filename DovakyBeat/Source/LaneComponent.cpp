@@ -88,7 +88,7 @@ namespace dovaky
 
     //==============================================================================
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
-        : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), grid (p, laneIndex)
+        : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), thumbnail (p, laneIndex), grid (p, laneIndex)
     {
         for (int c = 0; c < numCategories; ++c)
             category.addItem (juce::String::fromUTF8 (categoryInfo (c).label), c + 1);
@@ -127,9 +127,8 @@ namespace dovaky
         play.onClick = [this] { processor.preview (lane); };
         lock.setClickingTogglesState (true);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
-        shapeButton.setIconColour (colour);
-        shapeButton.onClick = [this] { if (onEditShape) onEditShape (lane); };
-        addAndMakeVisible (shapeButton);
+        thumbnail.onClick = [this] { if (onEditShape) onEditShape (lane); };
+        addAndMakeVisible (thumbnail);
 
         samePack.setClickingTogglesState (true);
         samePack.onClick = [this] { processor.setSamePack (lane, samePack.getToggleState()); refresh(); };
@@ -151,7 +150,7 @@ namespace dovaky
         filter.onReturnKey = [this] { processor.randomSample (lane); };
         addAndMakeVisible (filter);
 
-        for (auto* s : { &volume, &pitch, &length, &fade })
+        for (auto* s : { &volume, &pitch })
         {
             s->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -161,12 +160,8 @@ namespace dovaky
         }
         volume.setName ("vol");
         pitch.setName ("pitch");
-        length.setName ("len");
-        fade.setName ("fade");
-        length.setTooltip (fr ("Durée : coupe le son après 1/16 de temps… 2 temps, ou le laisse entier (ex. kick court : 1/2 temps)"));
-        fade.setTooltip (fr ("Fondu : le son s'éteint progressivement sur cette part de sa durée"));
 
-        for (auto* l : { &volumeLabel, &pitchLabel, &lengthLabel, &fadeLabel })
+        for (auto* l : { &volumeLabel, &pitchLabel, &shapeLabel })
         {
             l->setFont (juce::Font (juce::FontOptions (10.0f)));
             l->setColour (juce::Label::textColourId, colours::textDim);
@@ -175,29 +170,17 @@ namespace dovaky
         }
         volumeLabel.setText ("VOL", juce::dontSendNotification);
         pitchLabel.setText ("PITCH", juce::dontSendNotification);
-        lengthLabel.setText (fr ("DURÉE"), juce::dontSendNotification);
-        fadeLabel.setText ("FONDU", juce::dontSendNotification);
+        shapeLabel.setText ("FORME", juce::dontSendNotification);
+        shapeLabel.setInterceptsMouseClicks (false, false);
 
         volumeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "vol"), volume);
         pitchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "pitch"), pitch);
-        lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-            processor.apvts, DovakyBeatProcessor::paramId (lane, "len"), length);
-        fadeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-            processor.apvts, DovakyBeatProcessor::paramId (lane, "fade"), fade);
         muteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "mute"), mute);
         volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
         pitch.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
-        length.textFromValueFunction = [this] (double v)
-        {
-            const int choice = (int) std::round (v);
-            if (choice == freeLengthChoice)
-                return fr ("Libre · ") + juce::String (juce::roundToInt (processor.getShapeSettings (lane).lengthMs)) + " ms";
-            return juce::String::fromUTF8 (lengthChoiceName (choice));
-        };
-        fade.textFromValueFunction = [] (double v) { return juce::String ((int) v) + " %"; };
 
         addAndMakeVisible (grid);
         refresh();
@@ -288,9 +271,7 @@ namespace dovaky
 
     void LaneComponent::updateShapeIndicator()
     {
-        const bool shaped = ! processor.getShapeSettings (lane).isNeutral();
-        if (shapeButton.getToggleState() != shaped)
-            shapeButton.setToggleState (shaped, juce::dontSendNotification);
+        thumbnail.refreshIfChanged();
     }
 
     void LaneComponent::paint (juce::Graphics& g)
@@ -319,13 +300,18 @@ namespace dovaky
         auto left = r.removeFromLeft (440);
         r.removeFromLeft (12);
 
-        auto knobs = r.removeFromRight (204);
+        auto knobs = r.removeFromRight (102);
+        r.removeFromRight (8);
+        auto shapeArea = r.removeFromRight (124);
         r.removeFromRight (10);
         grid.setBounds (r.reduced (0, 4));
 
-        const int knobW = knobs.getWidth() / 4;
-        std::pair<juce::Label*, juce::Slider*> pairs[] = { { &lengthLabel, &length }, { &fadeLabel, &fade },
-                                                           { &volumeLabel, &volume }, { &pitchLabel, &pitch } };
+        shapeLabel.setBounds (shapeArea.removeFromTop (12));
+        shapeArea.removeFromTop (3);
+        thumbnail.setBounds (shapeArea.reduced (0, 1));
+
+        const int knobW = knobs.getWidth() / 2;
+        std::pair<juce::Label*, juce::Slider*> pairs[] = { { &volumeLabel, &volume }, { &pitchLabel, &pitch } };
         for (auto& [label, slider] : pairs)
         {
             auto k = knobs.removeFromLeft (knobW);
@@ -342,8 +328,6 @@ namespace dovaky
         position.setBounds (top.removeFromRight (56));
         top.removeFromRight (4);
         samePack.setBounds (top.removeFromRight (28));
-        top.removeFromRight (4);
-        shapeButton.setBounds (top.removeFromRight (28));
         top.removeFromRight (6);
         sampleName.setBounds (top);
 

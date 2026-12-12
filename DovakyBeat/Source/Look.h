@@ -36,7 +36,7 @@ namespace dovaky
     class IconButton : public juce::Button
     {
     public:
-        enum class Icon { previous, next, dice, play, lock, folder, close, pack, shape };
+        enum class Icon { previous, next, dice, play, lock, folder, close, pack };
 
         IconButton (Icon icon, const juce::String& tooltip);
         void setIcon (Icon i) { icon = i; repaint(); }
