@@ -30,18 +30,34 @@ jobs:
 
       - name: Signature ad hoc et paquet
         run: |
-          mkdir -p "dist/Dovaky Beat (macOS)"
-          cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "dist/Dovaky Beat (macOS)/"
-          cp -R "build/DovakyBeat_artefacts/Release/AU/Dovaky Beat.component" "dist/Dovaky Beat (macOS)/"
-          codesign --force --deep -s - "dist/Dovaky Beat (macOS)/Dovaky Beat.vst3"
-          codesign --force --deep -s - "dist/Dovaky Beat (macOS)/Dovaky Beat.component"
-          cp -R DovakyBeat/Ableton/DovakyBeat "dist/Dovaky Beat (macOS)/DovakyBeat (script Ableton)"
-          cp DovakyBeat/README.md "dist/Dovaky Beat (macOS)/LISEZMOI.md"
+          P="dist/Dovaky Beat (macOS)"
+          mkdir -p "$P/Script Ableton"
+          cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "$P/"
+          cp -R "build/DovakyBeat_artefacts/Release/AU/Dovaky Beat.component" "$P/"
+          codesign --force --deep -s - "$P/Dovaky Beat.vst3"
+          codesign --force --deep -s - "$P/Dovaky Beat.component"
+          cp -R DovakyBeat/Ableton/DovakyBeat "$P/Script Ableton/"
+          find "$P" -name "__pycache__" -type d -prune -exec rm -rf {} +
+          cp "DovakyBeat/Installer/Installer Dovaky Beat.command" "$P/"
+          chmod +x "$P/Installer Dovaky Beat.command"
+          cp DovakyBeat/README.md "$P/LISEZMOI.md"
+          ditto -c -k --sequesterRsrc --keepParent "$P" DovakyBeat-macOS.zip
+
+      - name: Tester l'installeur (dossier personnel temporaire)
+        run: |
+          T="$RUNNER_TEMP/install-test"
+          mkdir -p "$T/home" "$T/zip"
+          ditto -x -k DovakyBeat-macOS.zip "$T/zip"
+          echo | HOME="$T/home" bash "$T/zip/Dovaky Beat (macOS)/Installer Dovaky Beat.command"
+          test -x "$T/home/Library/Audio/Plug-Ins/VST3/Dovaky Beat.vst3/Contents/MacOS/Dovaky Beat"
+          test -d "$T/home/Library/Audio/Plug-Ins/Components/Dovaky Beat.component"
+          test -f "$T/home/Music/Ableton/User Library/Remote Scripts/DovakyBeat/__init__.py"
+          codesign --verify --deep "$T/home/Library/Audio/Plug-Ins/VST3/Dovaky Beat.vst3"
 
       - uses: actions/upload-artifact@v4
         with:
           name: DovakyBeat-macOS
-          path: dist
+          path: DovakyBeat-macOS.zip
 
   windows:
     name: Windows (VST3)
@@ -64,12 +80,58 @@ jobs:
       - name: Paquet
         shell: bash
         run: |
-          mkdir -p "dist/Dovaky Beat (Windows)"
-          cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "dist/Dovaky Beat (Windows)/"
-          cp -R DovakyBeat/Ableton/DovakyBeat "dist/Dovaky Beat (Windows)/DovakyBeat (script Ableton)"
-          cp DovakyBeat/README.md "dist/Dovaky Beat (Windows)/LISEZMOI.md"
+          P="dist/Dovaky Beat (Windows)"
+          mkdir -p "$P/Script Ableton"
+          cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "$P/"
+          cp -R DovakyBeat/Ableton/DovakyBeat "$P/Script Ableton/"
+          find "$P" -name "__pycache__" -type d -prune -exec rm -rf {} +
+          cp "DovakyBeat/Installer/Installer Dovaky Beat.bat" DovakyBeat/Installer/install.ps1 "$P/"
+          cp DovakyBeat/README.md "$P/LISEZMOI.md"
+          (cd dist && 7z a -tzip ../DovakyBeat-Windows.zip "Dovaky Beat (Windows)" > /dev/null)
+
+      - name: Tester l'installeur
+        shell: pwsh
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "install-test"
+          Expand-Archive DovakyBeat-Windows.zip -DestinationPath $t
+          & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $t "Dovaky Beat (Windows)\install.ps1")
+          if ($LASTEXITCODE -ne 0) { throw "installeur en erreur" }
+          $vst3 = Join-Path $env:CommonProgramFiles "VST3\Dovaky Beat.vst3\Contents\x86_64-win\Dovaky Beat.vst3"
+          if (-not (Test-Path -LiteralPath $vst3)) { throw "plugin absent : $vst3" }
+          $script = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Ableton\User Library\Remote Scripts\DovakyBeat\__init__.py"
+          if (-not (Test-Path -LiteralPath $script)) { throw "script absent : $script" }
 
       - uses: actions/upload-artifact@v4
         with:
           name: DovakyBeat-Windows
-          path: dist
+          path: DovakyBeat-Windows.zip
+
+  release:
+    name: Publier les paquets (Release « dovaky-beat-latest »)
+    needs: [macos, windows]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: paquets
+          merge-multiple: true
+
+      - name: Remplacer la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'TXT'
+          Dernière version compilée de Dovaky Beat (branche ${{ github.ref_name }}, commit ${{ github.sha }}).
+
+          - **Mac** : `DovakyBeat-macOS.zip` → décompresser → double-clic sur « Installer Dovaky Beat.command ».
+          - **Windows** : `DovakyBeat-Windows.zip` → clic droit, Extraire tout → double-clic sur « Installer Dovaky Beat.bat ».
+
+          Détails dans LISEZMOI.md (inclus dans le zip).
+          TXT
+          gh release delete dovaky-beat-latest --cleanup-tag --yes || true
+          gh release create dovaky-beat-latest paquets/*.zip --target "$GITHUB_SHA" --prerelease \
+            --title "Dovaky Beat (dernière version)" --notes-file notes.md

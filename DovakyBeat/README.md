@@ -47,10 +47,31 @@ Pour chaque son, dans cet ordre :
 
 ## Installation
 
-### 1. Le plugin
+### Le plus simple : le script d'installation
 
-**Version compilée** : onglet *Actions* du dépôt GitHub → workflow « Dovaky Beat (VST3 / AU) » →
-dernier run → artefact `DovakyBeat-macOS` ou `DovakyBeat-Windows`.
+1. Télécharge le paquet de ton système dans la page **Releases** du dépôt GitHub
+   (release « Dovaky Beat (dernière version) ») : `DovakyBeat-macOS.zip` ou `DovakyBeat-Windows.zip`.
+2. Décompresse-le (Windows : clic droit → *Extraire tout*).
+3. Lance l'installeur :
+   - **Mac** : double-clic sur **`Installer Dovaky Beat.command`**. Si macOS refuse de l'ouvrir
+     (« développeur non identifié »), ouvre le Terminal, tape `bash ` (avec l'espace), glisse le fichier
+     dans la fenêtre et appuie sur Entrée.
+   - **Windows** : double-clic sur **`Installer Dovaky Beat.bat`**. Si Windows affiche « Windows a
+     protégé votre ordinateur », clique *Informations complémentaires* → *Exécuter quand même*.
+     Windows demande ensuite l'autorisation d'écrire dans `C:\Program Files\Common Files\VST3`.
+
+L'installeur copie le plugin (VST3, et AU sur Mac) au bon endroit, retire la quarantaine macOS, et
+installe le script Ableton dans `Remote Scripts` de ta User Library (il retrouve son emplacement dans
+les réglages de Live). Il suffit ensuite de faire les réglages dans Live décrits à l'étape 2 ci-dessous
+(*Rescanner* les plug-ins, choisir la Control Surface **DovakyBeat**). Pour mettre à jour : relancer
+l'installeur d'une nouvelle version.
+
+### À la main
+
+#### 1. Le plugin
+
+**Version compilée** : page *Releases* du dépôt (ou onglet *Actions* → workflow
+« Dovaky Beat (VST3 / AU) » → dernier run → artefacts).
 
 - **macOS** : copier `Dovaky Beat.vst3` dans `~/Library/Audio/Plug-Ins/VST3/` et
   `Dovaky Beat.component` dans `~/Library/Audio/Plug-Ins/Components/`.
@@ -61,12 +82,12 @@ dernier run → artefact `DovakyBeat-macOS` ou `DovakyBeat-Windows`.
 Dans Ableton : *Préférences → Plug-ins* → activer les VST3 (et AU sur Mac) → *Rescanner*.
 Le plugin apparaît dans *Plug-ins → Dovaky*.
 
-### 2. Le script Ableton (pour la création automatique des pistes)
+#### 2. Le script Ableton (pour la création automatique des pistes)
 
 Un plugin VST ne peut pas créer de pistes dans Ableton tout seul : c'est le rôle du petit
 « Remote Script » fourni dans `Ableton/DovakyBeat` (Live 11 ou 12).
 
-1. Copier le dossier **`DovakyBeat`** (celui qui contient `__init__.py`) dans le dossier
+1. Copier le dossier **`Script Ableton/DovakyBeat`** (celui qui contient `__init__.py`) dans le dossier
    `Remote Scripts` de ta User Library :
    - macOS : `~/Music/Ableton/User Library/Remote Scripts/`
    - Windows : `Documents\Ableton\User Library\Remote Scripts\`
@@ -77,7 +98,7 @@ Un plugin VST ne peut pas créer de pistes dans Ableton tout seul : c'est le rô
    **DovakyBeat** (Entrée et Sortie : *Aucun*). Le message « Dovaky Beat : pont actif » s'affiche
    en bas de la fenêtre de Live.
 
-### 3. Les sons Splice
+### Les sons Splice
 
 Au premier lancement le plugin cherche `~/Splice`, `Documents/Splice` et `Musique/Splice`, et
 la base `sounds.db` de l'app Splice. La première analyse peut prendre une minute pour une grosse
@@ -149,5 +170,6 @@ Source/
   BeatExporter        fichiers MIDI, boucles WAV, demande JSON pour Ableton
   PluginEditor, LaneComponent, LibraryPanel, Look   interface
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler et clips)
+Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python
 ```
