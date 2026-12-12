@@ -314,18 +314,44 @@ namespace dovaky
         return true;
     }
 
+    juce::String DovakyBeatProcessor::getLanePack (int lane) const
+    {
+        SampleEntry entry;
+        const auto& file = lanes[(size_t) lane].file;
+        return file != juce::File() && database->getEntry (file, entry) ? entry.pack : juce::String();
+    }
+
+    juce::Array<juce::File> DovakyBeatProcessor::candidatesFor (int lane, bool& restrictedToPack) const
+    {
+        const auto& lc = lanes[(size_t) lane];
+        restrictedToPack = false;
+        if (lc.samePack)
+        {
+            if (const auto pack = getLanePack (lane); pack.isNotEmpty())
+            {
+                auto list = database->getFiles (lc.category, lc.style, lc.filter, pack);
+                if (! list.isEmpty())
+                {
+                    restrictedToPack = true;
+                    return list;
+                }
+            }
+        }
+        return database->getFiles (lc.category, lc.style, lc.filter);
+    }
+
     int DovakyBeatProcessor::getLibraryPosition (int lane, int& total) const
     {
-        const auto& l = lanes[(size_t) lane];
-        const auto list = database->getFiles (l.category, l.style, l.filter);
+        bool inPack = false;
+        const auto list = candidatesFor (lane, inPack);
         total = list.size();
         return list.indexOf (lanes[(size_t) lane].file);
     }
 
     void DovakyBeatProcessor::stepSample (int lane, int delta)
     {
-        const auto& lc = lanes[(size_t) lane];
-        const auto list = database->getFiles (lc.category, lc.style, lc.filter);
+        bool inPack = false;
+        const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
             setStatus (fr ("Aucun son « ") + getLaneName (lane) + fr (" » trouvé avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
@@ -344,8 +370,8 @@ namespace dovaky
 
     void DovakyBeatProcessor::randomSample (int lane)
     {
-        const auto& lc = lanes[(size_t) lane];
-        const auto list = database->getFiles (lc.category, lc.style, lc.filter);
+        bool inPack = false;
+        const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
             setStatus (fr ("Aucun son « ") + getLaneName (lane) + fr (" » trouvé avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
@@ -518,6 +544,7 @@ namespace dovaky
             e->setAttribute ("category", categoryInfo (lanes[(size_t) l].category).id);
             e->setAttribute ("style", lanes[(size_t) l].style);
             e->setAttribute ("locked", lanes[(size_t) l].locked);
+            e->setAttribute ("samePack", lanes[(size_t) l].samePack);
             std::array<uint8_t, numSteps> laneSteps {};
             for (int s = 0; s < numSteps; ++s)
                 laneSteps[(size_t) s] = getStep (l, s);
@@ -557,6 +584,7 @@ namespace dovaky
             if (const int c = categoryFromId (e->getStringAttribute ("category")); c >= 0)
                 lanes[(size_t) l].category = c;
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
+            lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
         }
 
         auto loadAll = [this, files]

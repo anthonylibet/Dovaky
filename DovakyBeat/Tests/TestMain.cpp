@@ -699,6 +699,84 @@ public:
 };
 
 static LoopAndShapeTests loopAndShapeTests;
+class SamePackTests : public juce::UnitTest
+{
+public:
+    SamePackTests() : juce::UnitTest ("Rester dans le meme pack") {}
+
+    void runTest() override
+    {
+        const auto dir = juce::File::createTempFile ("dovaky-pack");
+        const auto lib = dir.getChildFile ("Splice/sounds/packs");
+        for (auto pack : { "Pack A", "Pack B" })
+        {
+            lib.getChildFile (pack).createDirectory();
+            for (int i = 1; i <= 4; ++i)
+                writeTestSample (lib.getChildFile (pack), juce::String (pack).removeCharacters (" ") + "_Kick_0" + juce::String (i) + ".wav", 4800, 0.5f, false);
+            writeTestSample (lib.getChildFile (pack), juce::String (pack).removeCharacters (" ") + "_Clap.wav", 4800, 0.5f, false);
+        }
+
+        beginTest ("requete par pack");
+        {
+            SampleDatabase db (dir.getChildFile ("data"), false);
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.addFolder (dir.getChildFile ("Splice"));
+            db.scanNow();
+            expectEquals (db.getFiles (catKick).size(), 8);
+            expectEquals (db.getFiles (catKick, {}, {}, "Pack A").size(), 4);
+            expectEquals (db.getFiles (catClap, {}, {}, "Pack B").size(), 1);
+            expectEquals (db.getFiles (catKick, {}, {}, "Pack C").size(), 0);
+        }
+
+        beginTest ("fleches et hasard restent dans le pack");
+        {
+            DovakyBeatProcessor proc;
+            auto& db = proc.getDatabase();
+            db.addFolder (dir.getChildFile ("Splice"));
+            db.scanNow();
+
+            const auto first = lib.getChildFile ("Pack A/PackA_Kick_01.wav");
+            expect (proc.loadSample (0, first));
+            expectEquals (proc.getLanePack (0), juce::String ("Pack A"));
+            proc.setSamePack (0, true);
+
+            bool stayed = true;
+            for (int i = 0; i < 30; ++i)
+            {
+                if (i % 2 == 0) proc.randomSample (0); else proc.stepSample (0, +1);
+                stayed = stayed && proc.getSampleFile (0).getParentDirectory().getFileName() == "Pack A";
+            }
+            expect (stayed, "toujours dans Pack A");
+            int total = 0;
+            proc.getLibraryPosition (0, total);
+            expectEquals (total, 4);
+
+            proc.setSamePack (0, false);
+            proc.getLibraryPosition (0, total);
+            expect (total >= 8);
+
+            // Un pack sans son de la categorie : on retombe sur toute la bibliotheque
+            proc.setSamePack (1, true);
+            proc.setCategory (1, catTom);
+            expect (proc.isSamePack (1));
+
+            juce::MemoryBlock state;
+            proc.setSamePack (0, true);
+            proc.getStateInformation (state);
+            DovakyBeatProcessor other;
+            other.setStateInformation (state.getData(), (int) state.getSize());
+            expect (other.isSamePack (0));
+
+            db.removeFolder (dir.getChildFile ("Splice"));
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static SamePackTests samePackTests;
+
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
 static int snapshot (const juce::File& png, bool withLibrary)
@@ -715,6 +793,7 @@ static int snapshot (const juce::File& png, bool withLibrary)
     pattern[3] = randomLane (catOpenHat, r);
     proc.setPattern (pattern);
     proc.setLocked (2, true);
+    proc.setSamePack (0, true);
     for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "length", 1.0f } })
     {
         auto* param = proc.apvts.getParameter (id);

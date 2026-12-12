@@ -56,7 +56,9 @@ namespace dovaky
 
         //== Requetes =============================================================
         /** Fichiers d'une categorie, filtres par style ("" = tous) et par texte (mots du chemin ou des tags). */
-        juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {}) const;
+        /** Sons d'une categorie, filtres par style, par mots (tags / chemin) et, si "pack" n'est pas vide, par pack. */
+        juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {},
+                                          const juce::String& pack = {}) const;
 
         /** Styles presents pour une categorie, du plus frequent au moins frequent, avec leur nombre. */
         std::vector<std::pair<juce::String, int>> getStyles (int category) const;
@@ -100,6 +102,7 @@ namespace dovaky
         std::unique_ptr<juce::PropertiesFile> settings;
 
         mutable juce::CriticalSection lock;
+        juce::CriticalSection scanLock;   // une seule analyse a la fois (thread de fond / bouton / tests)
         juce::Array<juce::File> folders;
         std::vector<SampleEntry> entries;                       // categorie >= 0 uniquement
         std::map<juce::String, size_t> indexByPath;

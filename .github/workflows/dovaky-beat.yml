@@ -10,6 +10,11 @@ on:
       - "DovakyBeat/**"
   workflow_dispatch:
 
+# Une nouvelle version annule la compilation precedente encore en cours (la release reste la plus recente).
+concurrency:
+  group: dovaky-beat-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
     name: macOS (VST3 + AU, Intel + Apple Silicon)

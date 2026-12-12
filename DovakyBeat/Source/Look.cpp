@@ -144,6 +144,17 @@ namespace dovaky
                 break;
             }
 
+            case Icon::pack:
+            {
+                // une caisse : boite + couvercle + poignee
+                const auto body = box.reduced (s * 0.04f).withTrimmedTop (s * 0.18f);
+                g.drawRoundedRectangle (body, 2.0f, 1.6f);
+                const float lid = body.getY() + body.getHeight() * 0.34f;
+                g.drawLine (body.getX(), lid, body.getRight(), lid, 1.6f);
+                g.fillRoundedRectangle (juce::Rectangle<float> (s * 0.3f, s * 0.12f).withCentre ({ box.getCentreX(), lid + s * 0.17f }), 1.0f);
+                break;
+            }
+
             case Icon::folder:
             {
                 p.addRoundedRectangle (box.withTrimmedTop (s * 0.2f), 2.0f);

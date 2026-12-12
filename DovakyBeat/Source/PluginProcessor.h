@@ -71,6 +71,11 @@ namespace dovaky
 
         juce::String getFilter (int lane) const { return lanes[(size_t) lane].filter; }
         void setFilter (int lane, const juce::String& f) { lanes[(size_t) lane].filter = f; }
+        /** "Meme pack" : fleches et hasard ne choisissent que dans le pack du son en cours. */
+        bool isSamePack (int lane) const { return lanes[(size_t) lane].samePack; }
+        void setSamePack (int lane, bool b) { lanes[(size_t) lane].samePack = b; sendChangeMessage(); }
+        /** Pack du son en cours (vide si le son n'est pas dans la bibliotheque). */
+        juce::String getLanePack (int lane) const;
         bool isLocked (int lane) const { return lanes[(size_t) lane].locked; }
         void setLocked (int lane, bool l) { lanes[(size_t) lane].locked = l; }
         int getLibraryPosition (int lane, int& total) const;
@@ -100,6 +105,8 @@ namespace dovaky
         static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
         void timerCallback() override;
         void setStatus (const juce::String& s);
+        /** Sons proposes pour une piste (categorie, style, filtre, et pack si "meme pack"). */
+        juce::Array<juce::File> candidatesFor (int lane, bool& restrictedToPack) const;
 
         struct Lane
         {
@@ -113,6 +120,7 @@ namespace dovaky
             juce::String filter, style;
             int category = catKick;
             bool locked = false;
+            bool samePack = false;
         };
 
         std::array<std::array<std::atomic<uint8_t>, numSteps>, numLanes> steps;

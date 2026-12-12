@@ -127,6 +127,9 @@ namespace dovaky
         play.onClick = [this] { processor.preview (lane); };
         lock.setClickingTogglesState (true);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
+        samePack.setClickingTogglesState (true);
+        samePack.onClick = [this] { processor.setSamePack (lane, samePack.getToggleState()); refresh(); };
+        addAndMakeVisible (samePack);
         play.setIconColour (colour);
         for (auto* b : { &prev, &next, &dice, &play, &lock })
             addAndMakeVisible (*b);
@@ -260,6 +263,14 @@ namespace dovaky
                           juce::dontSendNotification);
 
         lock.setToggleState (processor.isLocked (lane), juce::dontSendNotification);
+
+        const auto pack = processor.getLanePack (lane);
+        samePack.setToggleState (processor.isSamePack (lane), juce::dontSendNotification);
+        samePack.setEnabled (pack.isNotEmpty() || processor.isSamePack (lane));
+        samePack.setTooltip (pack.isEmpty()
+            ? fr ("Rester dans le même pack (son hors bibliothèque : pack inconnu)")
+            : fr ("Rester dans le pack « ") + pack + fr (" » : ◀ ▶ et 🎲 ne choisissent que dans ce pack")
+              + (processor.isSamePack (lane) && total > 0 ? fr (" (") + juce::String (total) + fr (" sons)") : juce::String()));
         if (filter.getText() != processor.getFilter (lane) && ! filter.hasKeyboardFocus (true))
             filter.setText (processor.getFilter (lane), juce::dontSendNotification);
     }
@@ -310,7 +321,10 @@ namespace dovaky
         top.removeFromLeft (8);
         mute.setBounds (top.removeFromRight (28));
         top.removeFromRight (6);
-        position.setBounds (top.removeFromRight (62));
+        position.setBounds (top.removeFromRight (56));
+        top.removeFromRight (4);
+        samePack.setBounds (top.removeFromRight (28));
+        top.removeFromRight (6);
         sampleName.setBounds (top);
 
         left.removeFromTop (6);

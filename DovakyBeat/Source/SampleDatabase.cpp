@@ -252,6 +252,7 @@ namespace dovaky
 
     void SampleDatabase::scanNow()
     {
+        const juce::ScopedLock scanGuard (scanLock);
         scanning = true;
         progress = 0.0f;
         sendChangeMessage();
@@ -466,7 +467,8 @@ namespace dovaky
     }
 
     //==============================================================================
-    juce::Array<juce::File> SampleDatabase::getFiles (int category, const juce::String& style, const juce::String& filter) const
+    juce::Array<juce::File> SampleDatabase::getFiles (int category, const juce::String& style, const juce::String& filter,
+                                                      const juce::String& pack) const
     {
         juce::StringArray words;
         words.addTokens (filter.toLowerCase(), " ", "");
@@ -477,6 +479,8 @@ namespace dovaky
         for (auto& e : entries)
         {
             if (! categoryMatches (category, e.category))
+                continue;
+            if (pack.isNotEmpty() && e.pack != pack)
                 continue;
             if (style.isNotEmpty() && ! e.styles.contains (style))
                 continue;
