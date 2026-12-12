@@ -58,6 +58,15 @@ namespace dovaky
         //== Requetes =============================================================
         /** Fichiers d'une categorie, filtres par style ("" = tous) et par texte (mots du chemin ou des tags). */
         /** Sons d'une categorie, filtres par style, par mots (tags / chemin) et, si "pack" n'est pas vide, par pack. */
+        /** Styles d'une categorie regroupes par famille : nombre de sons de la famille et de chaque style. */
+        struct StyleFamilyCount
+        {
+            juce::String family;
+            int count = 0;
+            std::vector<std::pair<juce::String, int>> styles;
+        };
+        std::vector<StyleFamilyCount> getStyleFamilies (int category) const;
+
         juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {},
                                           const juce::String& pack = {}) const;
 

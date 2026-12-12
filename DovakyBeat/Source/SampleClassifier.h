@@ -23,6 +23,17 @@ namespace dovaky
     /** Liste des styles connus (pour l'API Claude et les menus). */
     const juce::StringArray& knownStyles();
 
+    /** Familles de styles, dans l'ordre des menus ("House", "Techno", "Hip-Hop"...). */
+    const juce::StringArray& styleFamilies();
+
+    /** Famille d'un style ("deep house" -> "House"), "Other" si inconnu. */
+    juce::String styleFamily (const juce::String& style);
+
+    /** Filtre de style d'une piste : "" = tous, "family:House" = toute une famille, sinon un style precis. */
+    inline juce::String familyFilter (const juce::String& family) { return "family:" + family; }
+    bool styleFilterMatches (const juce::String& filter, const juce::StringArray& styles);
+    juce::String styleFilterLabel (const juce::String& filter);
+
     /** Mots descriptifs du nom de fichier ("punchy", "distorted", "909"...). */
     juce::StringArray descriptorTags (const juce::String& fileName);
 

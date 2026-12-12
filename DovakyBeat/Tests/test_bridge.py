@@ -52,6 +52,7 @@ class FakeLiveParam(object):
     def __init__(self, name, low, high, value, items=None, display=None):
         self.name = name
         self.min, self.max, self.value = low, high, value
+        self.default_value = value
         self.value_items = items or []
         self._display = display or (lambda v: "%.2f" % v)
 
@@ -107,7 +108,9 @@ class FakeDevice(object):
         self.name = "Simpler"
         self.sample = sample
         self.playback_mode = 0
-        self.parameters = [FakeLiveParam("Device On", 0, 1, 1), FakeLiveParam("Transpose", -48.0, 48.0, 0.0)]
+        # Volume du Simpler : -36 .. +6 dB, 0 dB par defaut
+        self.parameters = [FakeLiveParam("Device On", 0, 1, 1), FakeLiveParam("Transpose", -48.0, 48.0, 0.0),
+                           FakeLiveParam("Volume", -36.0, 6.0, 0.0, display=lambda v: "%.1f dB" % v)]
 
 
 class FakeParam(object):
@@ -125,6 +128,9 @@ class FakeTrack(object):
         self.devices = []
         self.clip_slots = [FakeSlot() for _ in range(8)]
         self.mixer_device = types.SimpleNamespace(volume=FakeParam())
+
+    def delete_device(self, index):
+        del self.devices[index]
 
 
 class FakeTrack12(FakeTrack):
@@ -224,14 +230,21 @@ class BridgeTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def _write_job(self, target="session", buildup=None, job_id="123-abc", folder="Beat 1", names=("Kick", "Clap", "Hat")):
+    def _write_job(self, target="session", buildup=None, job_id="123-abc", folder="Beat 1", names=("Kick", "Clap", "Hat"),
+                   mode=None, links=None, samples=None, notes=None):
         tracks = []
-        for name, volume in ((n, -6.0 if n == "Clap" else 0.0) for n in names):
-            sample = os.path.join(self.export, "%s - test.wav" % name)
+        export = os.path.join(self.tmp, "Exports", folder)
+        if not os.path.isdir(export):
+            os.makedirs(export)
+        for lane, (name, volume) in enumerate((n, -6.0 if n == "Clap" else 0.0) for n in names):
+            sample = os.path.join(export, (samples or {}).get(name, "%s - test.wav" % name))
             with open(sample, "wb") as handle:
                 handle.write(b"RIFF")
             spec = {"name": name, "color": 0xff5a36, "sample": sample, "sampleName": os.path.basename(sample),
-                    "volumeDb": volume, "notes": [[60, 0.0, 0.25, 127], [60, 1.0, 0.25, 100]]}
+                    "volumeDb": volume, "lane": lane,
+                    "notes": (notes or {}).get(name, [[60, 0.0, 0.25, 127], [60, 1.0, 0.25, 100]])}
+            if links and name in links:
+                spec["link"] = links[name]
             if buildup:
                 spec["buildupRole"] = {"Kick": "cut", "Snare": "roll"}.get(name, "keep")
             tracks.append(spec)
@@ -239,6 +252,8 @@ class BridgeTests(unittest.TestCase):
                "lengthBeats": buildup * 4.0 if buildup else 16.0, "target": target, "tracks": tracks}
         if buildup:
             job["buildup"] = {"bars": buildup, "effects": ["filter", "reverb", "pitch", "roll"]}
+        if mode:
+            job["mode"] = mode
         with open(os.path.join(self.jobs_dir, "%s.json" % job_id), "w") as handle:
             json.dump(job, handle)
 
@@ -282,6 +297,30 @@ class BridgeTests(unittest.TestCase):
             result = json.load(handle)
         self.assertTrue(result["ok"])
         self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "123-abc.working")))
+
+    def test_normalisation_goes_to_simpler_gain_then_fader(self):
+        self._write_job()
+        path = os.path.join(self.jobs_dir, "123-abc.json")
+        with open(path) as handle:
+            job = json.load(handle)
+        job["tracks"][0]["gainDb"] = -9.0     # Kick : baisse, tient dans le Simpler
+        job["tracks"][2]["gainDb"] = 10.0     # Hat : +6 dans le Simpler, +4 sur le fader
+        with open(path, "w") as handle:
+            json.dump(job, handle)
+        data, working = jobs.pick_next_job(self.jobs_dir)
+        song = FakeSong()
+        app = types.SimpleNamespace(browser=FakeBrowser(self.library, 5, song))
+        runner = jobs.JobRunner(song, app, types.SimpleNamespace(Clip=types.SimpleNamespace()), data, working,
+                                self.library, log=lambda m: None)
+        for _ in runner.steps():
+            pass
+        kick, clap, hat = song.tracks[1:4]
+        self.assertAlmostEqual(kick.devices[0].parameters[2].value, -9.0, places=1)
+        self.assertAlmostEqual(jobs._parse_db(kick.mixer_device.volume.str_for_value(kick.mixer_device.volume.value)), 0.0, places=1)
+        self.assertAlmostEqual(hat.devices[0].parameters[2].value, 6.0, places=1)
+        self.assertAlmostEqual(jobs._parse_db(hat.mixer_device.volume.str_for_value(hat.mixer_device.volume.value)), 4.0, places=1)
+        self.assertAlmostEqual(clap.devices[0].parameters[2].value, 0.0, places=1)   # pas de gain : Clap a -6 sur le fader
+        self.assertEqual(runner.warnings, [])
 
     def test_browser_never_indexes_reports_warning(self):
         song, runner = self._run(delay_calls=10 ** 9)
@@ -378,6 +417,63 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(song.scenes[3].name, "Build-up 16 mesures")
         hat = song.tracks[4]
         self.assertEqual([d.name for d in hat.devices], ["Simpler", jobs.FILTER_DEVICE, jobs.REVERB_DEVICE])
+
+    def _result(self, job_id):
+        with open(os.path.join(self.jobs_dir, "%s.result.json" % job_id)) as handle:
+            return json.load(handle)
+
+    def _update_after_beat(self, track_class, links):
+        song = FakeSong(track_class)
+        self._run(song=song)                                     # beat 1 : Kick, Clap, Hat
+        first = self._result("123-abc")
+        self.assertEqual([t["name"] for t in first["tracks"]], ["Kick", "Clap", "Hat"])
+        self.assertEqual(first["tracks"][0], {"lane": 0, "name": "Kick", "sample": "Kick - test.wav"})
+        song, runner = self._run(song=song, job_id="456-def", folder="Beat 2", names=("Kick", "Clap", "Hat", "Perc"),
+                                 mode="update", links=links, samples={"Kick": "Kick - new.wav"},
+                                 notes={"Kick": [[60, 0.0, 0.25, 127], [60, 2.0, 0.25, 127], [60, 3.0, 0.25, 127]]})
+        return song, runner
+
+    def _check_update(self, song, runner):
+        names = [t.name for t in song.tracks]
+        # pas de nouvelles pistes Kick / Clap / Hat : seule la Perc (sans lien) est creee
+        self.assertEqual(names.count("Kick"), 1)
+        self.assertEqual(names.count("Perc"), 1)
+        self.assertEqual(len(runner.updated), 3)
+        self.assertEqual(len(runner.created), 1)
+        kick = song.tracks[names.index("Kick")]
+        simplers = [d for d in kick.devices if d.class_name == "OriginalSimpler"]
+        self.assertEqual(len(simplers), 1)
+        self.assertTrue(simplers[0].sample.endswith("Kick - new.wav"))
+        # clip remplace a la meme place (scene 1), avec les nouvelles notes
+        clip = kick.clip_slots[1].clip
+        self.assertEqual(len(clip.notes), 3)
+        self.assertEqual(sum(1 for slot in kick.clip_slots if slot.has_clip), 1)
+        result = self._result("456-def")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["tracks"][0], {"lane": 0, "name": "Kick", "sample": "Kick - new.wav"})
+        self.assertIn("mise(s) a jour", result["message"])
+        self.assertEqual(runner.warnings, [])
+
+    LINKS = {"Kick": {"track": "Kick", "sample": "Kick - test.wav"},
+             "Clap": {"track": "Clap", "sample": "Clap - test.wav"},
+             "Hat": {"track": "Hat", "sample": "Hat - test.wav"}}
+
+    def test_update_linked_tracks_old_live(self):
+        song, runner = self._update_after_beat(FakeTrack, self.LINKS)
+        self._check_update(song, runner)
+
+    def test_update_linked_tracks_live12(self):
+        song, runner = self._update_after_beat(FakeTrack12, self.LINKS)
+        self._check_update(song, runner)
+        kick = song.tracks[[t.name for t in song.tracks].index("Kick")]
+        self.assertEqual(len(kick.devices), 1)     # replace_sample : meme Simpler
+
+    def test_renamed_linked_track_is_recreated_with_warning(self):
+        links = dict(self.LINKS)
+        links["Kick"] = {"track": "Kick renomme", "sample": "Kick - test.wav"}
+        song, runner = self._update_after_beat(FakeTrack, links)
+        self.assertEqual([t.name for t in song.tracks].count("Kick"), 2)
+        self.assertTrue(any("introuvable" in w for w in runner.warnings))
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))

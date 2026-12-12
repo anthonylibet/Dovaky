@@ -118,7 +118,14 @@ namespace dovaky
 
         //== Export vers Ableton ==================================================
         /** buildupBars > 0 : build-up de 4 / 8 / 16 mesures (roulement, filtre, reverb, pitch) au lieu du beat. */
-        ExportResult exportToAbleton (int buildupBars = 0);
+        ExportResult exportToAbleton (int buildupBars = 0, bool updateLinked = false);
+
+        /** Pistes Ableton liees : creees par un export precedent, mises a jour au lieu d'etre recreees. */
+        bool hasLinks() const;
+        juce::StringArray getLinkedTrackNames() const;
+        void unlinkAll();
+        /** Lit la reponse du script ("tracks" : piste du plugin -> nom de la piste Ableton). */
+        void applyLinksFromResult (const juce::var& result);
         juce::String getExportStatus() const { return exportStatus; }
         bool isWaitingForAbleton() const { return pendingJob != juce::File(); }
         const ExportResult& getLastExport() const { return lastExport; }
@@ -182,6 +189,9 @@ namespace dovaky
         juce::File pendingJob;
         bool autoKitDone = false;
         bool jobPickedUp = false;
+        bool pendingIsBuildup = false;
+        struct LaneLink { juce::String track, sample; };
+        std::array<LaneLink, numLanes> links;
         juce::Time pendingDeadline;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DovakyBeatProcessor)

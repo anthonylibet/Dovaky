@@ -104,11 +104,11 @@ namespace dovaky
     {
         static const CategoryInfo infos[numCategories] = {
             { "kick", "Kick", "Kick" }, { "clap", "Clap", "Clap" }, { "snare", "Snare", "Snare" }, { "rim", "Rim", "Rim" },
-            { "hat", "Hat", "Hat (fermé)" }, { "openhat", "Open Hat", "Open Hat" },
-            { "hats", "Hats", "Hats (tous)" },
+            { "hat", "Hat", "Closed Hat" }, { "openhat", "Open Hat", "Open Hat" },
+            { "hats", "Hats", "All Hats" },
             { "shaker", "Shaker", "Shaker" }, { "perc", "Perc", "Perc" },
-            { "tom", "Tom", "Tom" }, { "cymbal", "Cymbale", "Cymbale" }, { "808", "808", "808" }, { "fx", "FX", "FX" },
-            { "vocal", "Voix", "Voix" }, { "bass", "Basse", "Basse" },
+            { "tom", "Tom", "Tom" }, { "cymbal", "Cymbal", "Cymbal" }, { "808", "808", "808" }, { "fx", "FX", "FX" },
+            { "vocal", "Vocal", "Vocal" }, { "bass", "Bass", "Bass" },
         };
         return infos[juce::jlimit (0, numCategories - 1, category)];
     }

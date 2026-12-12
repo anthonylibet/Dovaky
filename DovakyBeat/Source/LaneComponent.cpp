@@ -272,19 +272,27 @@ namespace dovaky
     void LaneComponent::rebuildStyles()
     {
         const auto current = processor.getStyle (lane);
-        const auto styles = processor.getDatabase().getStyles (processor.getCategory (lane));
+        const auto families = processor.getDatabase().getStyleFamilies (processor.getCategory (lane));
 
+        // Familles (choisir la famille = tous ses styles), puis leurs styles en retrait.
         juce::StringArray ids { juce::String() };
         juce::StringArray labels { fr ("Tous styles") };
-        for (auto& [name, count] : styles)
+        for (auto& f : families)
         {
-            ids.add (name);
-            labels.add (name + "  (" + juce::String (count) + ")");
+            ids.add (familyFilter (f.family));
+            labels.add (f.family.toUpperCase() + "  (" + juce::String (f.count) + ")");
+            if (f.styles.size() == 1 && f.styles[0].second == f.count)
+                continue;   // un seul style : la famille suffit
+            for (auto& [name, count] : f.styles)
+            {
+                ids.add (name);
+                labels.add (juce::String (juce::CharPointer_UTF8 ("    \xc2\xb7 ")) + name + "  (" + juce::String (count) + ")");
+            }
         }
         if (current.isNotEmpty() && ! ids.contains (current))
         {
             ids.add (current);
-            labels.add (current + "  (0)");
+            labels.add (styleFilterLabel (current) + "  (0)");
         }
 
         if (ids != styleIds || style.getNumItems() != labels.size())

@@ -468,10 +468,11 @@ namespace dovaky
         database->getSettings().saveIfNeeded();
     }
 
-    ExportResult DovakyBeatProcessor::exportToAbleton (int buildupBars)
+    ExportResult DovakyBeatProcessor::exportToAbleton (int buildupBars, bool updateLinked)
     {
         ExportRequest request;
         request.buildupBars = buildupBars;
+        request.updateLinked = updateLinked && buildupBars <= 0;
         request.bpm = hostBpm.load();
         request.sampleRate = currentSampleRate;
         request.swing = swingParam->load() / 100.0f;
@@ -508,6 +509,8 @@ namespace dovaky
             out.shape = getShapeSettings (l);
             out.tuneSemitones = tuneShifts[(size_t) l].load();
             out.category = lane.category;
+            out.linkTrack = links[(size_t) l].track;
+            out.linkSample = links[(size_t) l].sample;
         }
 
         // On abandonne une demande precedente restee sans reponse.
@@ -523,6 +526,7 @@ namespace dovaky
         }
 
         pendingJob = lastExport.jobFile;
+        pendingIsBuildup = buildupBars > 0;
         jobPickedUp = false;
         pendingDeadline = juce::Time::getCurrentTime() + juce::RelativeTime::seconds (8.0);
         setStatus (buildupBars > 0
@@ -530,6 +534,43 @@ namespace dovaky
                              + fr (" pistes). En attente d'Ableton…")
                        : fr ("Fichiers prêts (") + juce::String (lastExport.numTracks) + fr (" pistes). En attente d'Ableton…"));
         return lastExport;
+    }
+
+    bool DovakyBeatProcessor::hasLinks() const
+    {
+        for (auto& link : links)
+            if (link.track.isNotEmpty())
+                return true;
+        return false;
+    }
+
+    juce::StringArray DovakyBeatProcessor::getLinkedTrackNames() const
+    {
+        juce::StringArray names;
+        for (auto& link : links)
+            if (link.track.isNotEmpty())
+                names.add (link.track);
+        return names;
+    }
+
+    void DovakyBeatProcessor::unlinkAll()
+    {
+        for (auto& link : links)
+            link = {};
+        setStatus (fr ("Lien coupé : le prochain export créera de nouvelles pistes dans Ableton."));
+    }
+
+    void DovakyBeatProcessor::applyLinksFromResult (const juce::var& result)
+    {
+        const auto tracks = result.getProperty ("tracks", juce::var());
+        if (! tracks.isArray())
+            return;
+        for (auto& t : *tracks.getArray())
+        {
+            const int l = t.getProperty ("lane", -1);
+            if (l >= 0 && l < numLanes)
+                links[(size_t) l] = { t.getProperty ("name", "").toString(), t.getProperty ("sample", "").toString() };
+        }
     }
 
     void DovakyBeatProcessor::setStatus (const juce::String& s)
@@ -667,6 +708,8 @@ namespace dovaky
                 const auto message = result.getProperty ("message", "").toString();
                 resultFile.deleteFile();
                 pendingJob = juce::File();
+                if (ok && ! pendingIsBuildup)
+                    applyLinksFromResult (result);
                 setStatus (ok ? fr ("✓ Pistes créées dans Ableton. ") + message
                               : fr ("Ableton a signalé un problème : ") + message);
             }
@@ -709,6 +752,8 @@ namespace dovaky
             e->setAttribute ("style", lanes[(size_t) l].style);
             e->setAttribute ("locked", lanes[(size_t) l].locked);
             e->setAttribute ("samePack", lanes[(size_t) l].samePack);
+            e->setAttribute ("linkTrack", links[(size_t) l].track);
+            e->setAttribute ("linkSample", links[(size_t) l].sample);
             std::array<uint8_t, numSteps> laneSteps {};
             for (int s = 0; s < numSteps; ++s)
                 laneSteps[(size_t) s] = getStep (l, s);
@@ -749,6 +794,7 @@ namespace dovaky
                 lanes[(size_t) l].category = c;
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
             lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
+            links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
         }
 
         auto loadAll = [this, files]

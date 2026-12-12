@@ -127,6 +127,20 @@ public:
         expectEquals (canonicalStyle ("Tech House"), juce::String ("tech house"));
         expect (canonicalStyle ("vocal").isEmpty());
 
+        beginTest ("familles de styles");
+        expectEquals (styleFamily ("deep house"), juce::String ("House"));
+        expectEquals (styleFamily ("drum and bass"), juce::String ("Bass Music"));
+        expectEquals (styleFamily ("trap"), juce::String ("Hip-Hop"));
+        expectEquals (styleFamily ("inconnu"), juce::String ("Other"));
+        for (auto& st : knownStyles())
+            expect (styleFamily (st) != "Other", st + " sans famille");
+        expect (styleFilterMatches (familyFilter ("House"), { "trap", "afro house" }));
+        expect (! styleFilterMatches (familyFilter ("Techno"), { "afro house" }));
+        expect (styleFilterMatches ("trap", { "trap" }) && styleFilterMatches ({}, {}));
+        expectEquals (styleFilterLabel (familyFilter ("House")), juce::String ("House"));
+        expectEquals (juce::String (categoryInfo (catBass).name), juce::String ("Bass"));
+        expectEquals (juce::String (categoryInfo (catVocal).label), juce::String ("Vocal"));
+
         beginTest ("tags descriptifs et nom de banque");
         expect (descriptorTags ("Kick_Punchy_909_Dist.wav") == juce::StringArray { "punchy", "909", "distorted" });
         const juce::File root ("/x/Splice");
@@ -285,6 +299,10 @@ public:
             expectEquals (db.getFiles (catHat, {}, "909").size(), 1);
             expectEquals (db.getFiles (catHat, {}, "909 open").size(), 0);
             expect (db.getStyles (catKick).front().first == "techno");
+            const auto families = db.getStyleFamilies (catKick);
+            expect (! families.empty() && families.front().family == "Techno");
+            expectEquals (db.getFiles (catKick, familyFilter ("Techno")).size(), 1);
+            expectEquals (db.getFiles (catKick, familyFilter ("House")).size(), 0);
 
             beginTest ("styles donnes par Claude pour les banques sans style");
             expect (db.getPacksWithoutStyle() == juce::StringArray { "Mystery Pack" });
@@ -482,6 +500,42 @@ public:
             expect (buildUpRole (noSnare, 1) == BuildUpRole::roll);
             expect (buildUpRole (noSnare, 0) == BuildUpRole::cut);
             expect (buildUpRole (noSnare, 2) == BuildUpRole::keep);
+        }
+
+        beginTest ("pistes liees : demande de mise a jour, liens relus et sauvegardes");
+        {
+            ExportRequest linked = req;
+            linked.exportRoot = dir.getChildFile ("ExportsLinked");
+            linked.lanes[0].linkTrack = "Kick";
+            linked.lanes[0].linkSample = "Kick - old.wav";
+            linked.updateLinked = true;
+            const auto res = exportBeat (linked);
+            expect (res.ok, res.error);
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals (job["mode"].toString(), juce::String ("update"));
+            expectEquals (job["tracks"][0]["link"]["track"].toString(), juce::String ("Kick"));
+            expectEquals (job["tracks"][0]["link"]["sample"].toString(), juce::String ("Kick - old.wav"));
+            expectEquals ((int) job["tracks"][1]["lane"], 1);
+            expect (! job["tracks"][1].hasProperty ("link"));
+
+            linked.updateLinked = false;   // "Créer de nouvelles pistes" : aucun lien envoye
+            linked.exportRoot = dir.getChildFile ("ExportsLinked2");
+            const auto fresh = juce::JSON::parse (exportBeat (linked).jobFile.loadFileAsString());
+            expectEquals (fresh["mode"].toString(), juce::String ("new"));
+            expect (! fresh["tracks"][0].hasProperty ("link"));
+
+            DovakyBeatProcessor proc;
+            expect (! proc.hasLinks());
+            proc.applyLinksFromResult (juce::JSON::parse (R"({"ok": true, "tracks": [
+                {"lane": 0, "name": "Kick", "sample": "Kick - a.wav"}, {"lane": 2, "name": "Hat", "sample": "Hat - b.wav"}]})"));
+            expect (proc.getLinkedTrackNames() == juce::StringArray { "Kick", "Hat" });
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            DovakyBeatProcessor restored;
+            restored.setStateInformation (state.getData(), (int) state.getSize());
+            expect (restored.getLinkedTrackNames() == juce::StringArray { "Kick", "Hat" });
+            restored.unlinkAll();
+            expect (! restored.hasLinks());
         }
 
         beginTest ("rien a exporter");
@@ -1235,6 +1289,7 @@ public:
         ExportRequest req;
         req.bpm = 120.0;
         req.exportRoot = dir.getChildFile ("Exports");
+        req.jobsDir = dir.getChildFile ("Jobs");
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
         auto& lane = req.lanes[0];
@@ -1244,12 +1299,17 @@ public:
         lane.gainDb = 6.0206f;                                    // x2
         const auto res = exportBeat (req);
         expect (res.ok, res.error);
-        expect (res.sampleFiles[0].getFileName().contains (fr ("(normalisé)")), res.sampleFiles[0].getFileName());
-        const auto exported = SampleData::load (res.sampleFiles[0], formats);
-        expect (exported != nullptr);
-        if (exported != nullptr)
-            expectWithinAbsoluteError (exported->buffer.getMagnitude (0, 0, exported->buffer.getNumSamples()),
-                                       2.0f * lane.sample->buffer.getMagnitude (0, 0, lane.sample->buffer.getNumSamples()), 0.002f);
+        // Le Simpler recoit le sample d'origine, le gain passe dans la demande pour Ableton.
+        expectEquals (res.sampleFiles[0].getFileName(), juce::String ("Clap - soft.wav"));
+        expect (res.sampleFiles[0].hasIdenticalContentTo (softFile));
+        // ...mais la boucle audio (glisser-deposer) est bien au niveau normalise.
+        const auto loop = SampleData::load (res.loopFiles[0], formats);
+        expect (loop != nullptr);
+        if (loop != nullptr)
+            expectWithinAbsoluteError (loop->buffer.getMagnitude (0, 0, loop->buffer.getNumSamples()),
+                                       2.0f * lane.sample->buffer.getMagnitude (0, 0, lane.sample->buffer.getNumSamples()), 0.005f);
+        const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+        expectWithinAbsoluteError ((float) job["tracks"][0]["gainDb"], 6.0206f, 0.001f);
         dir.deleteRecursively();
     }
 };

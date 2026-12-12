@@ -83,7 +83,9 @@ namespace dovaky
 
         juce::TextButton exportButton;
         juce::ComboBox target;
-        juce::TextButton buildUpButton;
+        juce::TextButton buildUpButton, unlinkButton;
+        void startExport();
+        void updateLinkButton();
         juce::ComboBox buildUpBars;
         juce::Label status, bridgeStatus;
         int bridgeState = -1, bridgeCheckCountdown = 0;

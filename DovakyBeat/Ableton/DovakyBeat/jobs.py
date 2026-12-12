@@ -84,8 +84,10 @@ def pick_next_job(jobs_dir):
     return None
 
 
-def write_result(jobs_dir, job_id, ok, message, warnings):
+def write_result(jobs_dir, job_id, ok, message, warnings, tracks=None):
     payload = {"ok": bool(ok), "message": message, "warnings": list(warnings)}
+    if tracks is not None:
+        payload["tracks"] = list(tracks)   # piste du plugin -> piste Ableton (lien pour les mises a jour)
     final = os.path.join(jobs_dir, "%s.result.json" % job_id)
     tmp = final + ".tmp"
     with open(tmp, "wb") as handle:
@@ -166,6 +168,8 @@ class JobRunner(object):
         self.warnings = []
         self.created = []
         self.reused = []
+        self.updated = []
+        self.links = []
         self.instruments_loaded = 0
         self.buildup_tracks = 0
         self.scene_name = None
@@ -174,6 +178,8 @@ class JobRunner(object):
 
     def summary(self):
         text = "%d piste(s) creee(s), %d sample(s) charge(s)" % (len(self.created), self.instruments_loaded)
+        if self.updated:
+            text = "%d piste(s) mise(s) a jour, %s" % (len(self.updated), text)
         if self.job.get("buildup"):
             text = "Build-up %d mesures dans la scene \"%s\" : %d piste(s) reprise(s), %s" % (
                 int(self.job["buildup"].get("bars", 0)), self.scene_name or "?", len(self.reused), text)
@@ -182,7 +188,7 @@ class JobRunner(object):
         return text
 
     def succeed(self):
-        write_result(self.job["_jobs_dir"], self.job["id"], True, self.summary(), self.warnings)
+        write_result(self.job["_jobs_dir"], self.job["id"], True, self.summary(), self.warnings, self.links)
         _remove(self.working_path)
 
     def fail(self, message):
@@ -206,6 +212,15 @@ class JobRunner(object):
         if buildup:
             track_for = self._match_existing_tracks(specs)
             self.reused = [t for t in track_for if t is not None]
+        elif self.job.get("mode") == "update":
+            track_for = self._find_linked_tracks(specs)
+            self.updated = [t for t in track_for if t is not None]
+            for spec, track in zip(specs, track_for):
+                if spec.get("link") and track is None:
+                    self.warnings.append("%s : piste liee \"%s\" introuvable, nouvelle piste creee"
+                                         % (spec.get("name"), spec["link"].get("track")))
+                elif track is not None:
+                    self._rename_track(track, spec)
 
         tracks = list(song.tracks)
         selected = song.view.selected_track
@@ -217,12 +232,7 @@ class JobRunner(object):
             song.create_midi_track(index)
             track = song.tracks[index]
             index += 1
-            track.name = spec.get("name", "Drum")
-            if spec.get("color") is not None:
-                try:
-                    track.color = int(spec["color"])
-                except Exception:
-                    pass
+            self._rename_track(track, spec)
             track_for[i] = track
             self.created.append(track)
             new_specs.append((track, spec))
@@ -234,47 +244,39 @@ class JobRunner(object):
             raise RuntimeError("impossible de creer une scene pour le build-up")
         clips = []
         for track, spec in zip(track_for, specs):
-            clips.append(self._create_clip(track, spec, scene_index))
+            if track in self.updated:
+                clips.append(self._replace_clip(track, spec))
+            else:
+                clips.append(self._create_clip(track, spec, scene_index))
         yield
 
-        # 3. Un Simpler avec le sample sur chaque nouvelle piste
-        browser_wait = BROWSER_WAIT_TICKS
-        for track, spec in new_specs:
+        # 3. Un Simpler avec le sample sur chaque nouvelle piste ; nouveau sample dans le Simpler des pistes liees
+        self._browser_wait = BROWSER_WAIT_TICKS
+        for track, spec in zip(track_for, specs):
+            is_new = track in self.created
+            if not is_new and track not in self.updated:
+                continue
             sample = spec.get("sample") or ""
             if not sample:
                 continue
-
-            loaded = self._load_sample_direct(track, sample)
-            if not loaded and library_folder is not None:
-                item = None
-                path = ["Dovaky Beat", self.job.get("folderName", ""), spec.get("sampleName", os.path.basename(sample))]
-                for _ in range(browser_wait):
-                    item = self._find_browser_item(path)
-                    if item is not None:
-                        break
-                    yield
-                if item is None:
-                    browser_wait = 10  # inutile d'attendre encore 15 s pour les suivants
-                else:
-                    song.view.selected_track = track
-                    self.app.browser.load_item(item)
-                    loaded = True
-                    yield
-
-            if not loaded:
+            outcome = []
+            loader = self._load_sample(track, spec, library_folder, outcome) if is_new \
+                else self._update_sample(track, spec, library_folder, outcome)
+            for _ in loader:
+                yield
+            if not outcome:
                 self.warnings.append("%s : sample a glisser a la main (%s)" % (spec.get("name"), sample))
                 continue
-
-            for _ in range(DEVICE_WAIT_TICKS):
-                if len(list(track.devices)) > 0:
-                    break
-                yield
             if self._configure_simpler(track):
                 self.instruments_loaded += 1
             else:
                 self.warnings.append("%s : instrument non trouve" % spec.get("name"))
+            self._apply_levels(track, spec)
 
-            self._set_volume_db(track, float(spec.get("volumeDb", 0.0)))
+        for track, spec in zip(track_for, specs):
+            if spec.get("lane") is not None:
+                self.links.append({"lane": spec.get("lane"), "name": track.name,
+                                   "sample": spec.get("sampleName") or os.path.basename(spec.get("sample") or "")})
 
         # 4. Build-up : effets + automations
         if buildup:
@@ -289,6 +291,113 @@ class JobRunner(object):
             song.view.selected_track = self.reused[0]
 
     # ---- details
+
+    def _rename_track(self, track, spec):
+        track.name = spec.get("name", "Drum")
+        if spec.get("color") is not None:
+            try:
+                track.color = int(spec["color"])
+            except Exception:
+                pass
+
+    def _load_sample(self, track, spec, library_folder, outcome):
+        """Charge le sample dans un nouveau Simpler (insertion directe, sinon par le navigateur)."""
+        sample = spec.get("sample") or ""
+        if self._load_sample_direct(track, sample):
+            outcome.append(True)
+        elif library_folder is not None:
+            item = None
+            path = ["Dovaky Beat", self.job.get("folderName", ""), spec.get("sampleName", os.path.basename(sample))]
+            for _ in range(self._browser_wait):
+                item = self._find_browser_item(path)
+                if item is not None:
+                    break
+                yield
+            if item is None:
+                self._browser_wait = 10  # inutile d'attendre encore 15 s pour les suivants
+                return
+            before = len(list(track.devices))
+            self.song.view.selected_track = track
+            self.app.browser.load_item(item)
+            outcome.append(True)
+            for _ in range(DEVICE_WAIT_TICKS):
+                if len(list(track.devices)) > before:
+                    break
+                yield
+
+    def _update_sample(self, track, spec, library_folder, outcome):
+        """Piste liee : remplace le sample du Simpler (Live 12), sinon remplace le Simpler lui-meme."""
+        sample = spec.get("sample") or ""
+        devices = list(track.devices)
+        simpler = None
+        for device in devices:
+            if getattr(device, "class_name", "") in ("OriginalSimpler", "Simpler"):
+                simpler = device
+                break
+        if simpler is not None and hasattr(simpler, "replace_sample"):
+            try:
+                simpler.replace_sample(sample)
+                outcome.append(True)
+                return
+            except Exception as error:
+                self.log("Dovaky Beat: replace_sample a echoue (%s)" % error)
+        if simpler is not None:
+            try:
+                track.delete_device(devices.index(simpler))
+            except Exception as error:
+                self.log("Dovaky Beat: ancien Simpler non supprime (%s)" % error)
+                self.warnings.append("%s : ancien Simpler a remplacer a la main" % spec.get("name"))
+                return
+        for _ in self._load_sample(track, spec, library_folder, outcome):
+            yield
+
+    def _find_linked_tracks(self, specs):
+        """Pistes liees : meme nom que lors du dernier export ; a nom egal, celle qui joue le sample d'alors."""
+        result = [None] * len(specs)
+        taken = []
+        for i, spec in enumerate(specs):
+            link = spec.get("link") or {}
+            if not link.get("track"):
+                continue
+            candidates = [t for t in self.song.tracks
+                          if t.name == link["track"] and t not in taken and getattr(t, "has_midi_input", True)]
+            if not candidates:
+                continue
+            wanted = _normalise(link.get("sample"))
+            exact = [t for t in candidates if _normalise(_simpler_sample_name(t)) == wanted]
+            result[i] = (exact or candidates)[0]
+            taken.append(result[i])
+        return result
+
+    def _replace_clip(self, track, spec):
+        """Piste liee : remplace le clip Dovaky existant (meme nom) a sa place, sinon en cree un."""
+        names = (spec.get("name"), (spec.get("link") or {}).get("track"))
+        length = float(self.job.get("lengthBeats", 16.0))
+        if self.job.get("target") == "arrangement" and hasattr(track, "create_midi_clip"):
+            bar = self._bar_length()
+            cursor = math.floor(self.song.current_song_time / bar) * bar
+            for old in list(getattr(track, "arrangement_clips", [])):
+                if old.name in names and old.start_time <= cursor + 1e-6 < old.end_time:
+                    start = old.start_time
+                    try:
+                        track.delete_clip(old)
+                        clip = track.create_midi_clip(start, length)
+                        clip.name = spec.get("name", "Drum")
+                        self._add_notes(clip, spec.get("notes", []))
+                        return clip
+                    except Exception as error:
+                        self.log("Dovaky Beat: clip Arrangement non remplace (%s)" % error)
+                    break
+            return self._create_clip(track, spec)
+        for slot in track.clip_slots:
+            if slot.has_clip and slot.clip.name in names:
+                slot.delete_clip()
+                slot.create_clip(length)
+                clip = slot.clip
+                clip.name = spec.get("name", "Drum")
+                self._add_notes(clip, spec.get("notes", []))
+                return clip
+        return self._create_clip(track, spec)
 
     def _copy_samples_to_user_library(self, specs):
         """Live ne charge dans un Simpler que ce que son navigateur connait : on copie les samples
@@ -414,20 +523,45 @@ class JobRunner(object):
                 return True
         return len(list(track.devices)) > 0
 
+    def _apply_levels(self, track, spec):
+        """Normalisation : gain du Simpler (le sample reste d'origine) ; ce qui depasse ses limites va sur le fader."""
+        gain = float(spec.get("gainDb", 0.0))
+        remainder = gain
+        if "gainDb" in spec:   # meme a 0 dB : une mise a jour remet le gain precedent a zero
+            remainder = self._set_simpler_gain(track, gain)
+        self._set_volume_db(track, float(spec.get("volumeDb", 0.0)) + remainder)
+
+    def _set_simpler_gain(self, track, gain_db):
+        """Met le gain du Simpler a sa valeur par defaut + gain_db. Renvoie ce qui n'a pas pu y etre mis."""
+        simpler = None
+        for device in track.devices:
+            if getattr(device, "class_name", "") in ("OriginalSimpler", "Simpler"):
+                simpler = device
+                break
+        if simpler is None:
+            return gain_db
+        for name in ("gain", "sample gain", "volume"):
+            param = _find_param(simpler, (name,))
+            if param is None:
+                continue
+            try:
+                default = getattr(param, "default_value", None)
+                base = _parse_db(param.str_for_value(default)) if default is not None else 0.0
+                if base <= -999.0:
+                    continue
+                achieved = _set_param_db(param, base + gain_db)
+                return (base + gain_db) - achieved
+            except Exception as error:
+                self.log("Dovaky Beat: gain du Simpler non regle (%s)" % error)
+        self.warnings.append("%s : gain du Simpler introuvable, normalisation sur le fader" % track.name)
+        return gain_db
+
     def _set_volume_db(self, track, db):
-        """Regle le fader en dB en cherchant la valeur dont l'affichage correspond."""
-        if abs(db) < 0.05:
-            return
+        """Regle le fader en dB en cherchant la valeur dont l'affichage correspond (meme a 0 dB : mise a jour)."""
         try:
-            param = track.mixer_device.volume
-            low, high = param.min, param.max
-            for _ in range(40):
-                mid = (low + high) / 2.0
-                if _parse_db(param.str_for_value(mid)) < db:
-                    low = mid
-                else:
-                    high = mid
-            param.value = (low + high) / 2.0
+            achieved = _set_param_db(track.mixer_device.volume, db)
+            if db - achieved > 0.5:
+                self.warnings.append("%s : %+.1f dB manquants (fader au maximum)" % (track.name, db - achieved))
         except Exception as error:
             self.log("Dovaky Beat: volume non regle (%s)" % error)
 
@@ -722,6 +856,24 @@ def _value_for_display(param, target, parse):
         return (low + high) / 2.0
     except Exception:
         return None
+
+
+def _set_param_db(param, db):
+    """Met le parametre a la valeur affichee "db" (bornee a sa course). Renvoie les dB obtenus."""
+    low, high = param.min, param.max
+    if _parse_db(param.str_for_value(high)) <= db:
+        param.value = high
+    elif _parse_db(param.str_for_value(low)) >= db:
+        param.value = low
+    else:
+        for _ in range(40):
+            mid = (low + high) / 2.0
+            if _parse_db(param.str_for_value(mid)) < db:
+                low = mid
+            else:
+                high = mid
+        param.value = high   # premiere valeur qui s'affiche >= db (l'affichage est arrondi)
+    return _parse_db(param.str_for_value(param.value))
 
 
 def _parse_db(text):

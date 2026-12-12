@@ -254,6 +254,69 @@ namespace dovaky
         return styles;
     }
 
+    namespace
+    {
+        const std::vector<std::pair<const char*, std::vector<const char*>>>& familyTable()
+        {
+            static const std::vector<std::pair<const char*, std::vector<const char*>>> table = {
+                { "House", { "house", "deep house", "tech house", "afro house", "progressive house", "electro house",
+                             "future house", "bass house", "big room house", "tropical house", "acid house" } },
+                { "Techno", { "techno", "melodic techno", "hard techno", "minimal techno", "industrial" } },
+                { "Hip-Hop", { "hip hop", "trap", "drill", "boom bap", "lo-fi hip hop", "phonk", "grime" } },
+                { "Bass Music", { "dubstep", "drum and bass", "jungle", "uk garage", "breakbeat", "future bass",
+                                  "footwork", "jersey club" } },
+                { "Afro & Latin", { "afrobeats", "amapiano", "reggaeton", "dancehall", "baile funk", "latin" } },
+                { "Pop, R&B & Soul", { "pop", "r&b", "soul", "funk", "disco", "nu-disco", "jazz", "rock" } },
+                { "EDM & Trance", { "edm", "trance", "psytrance", "hardstyle", "hardcore", "electro", "synthwave",
+                                    "indie dance" } },
+                { "Chill & Experimental", { "ambient", "cinematic", "trip hop", "downtempo", "idm", "experimental" } },
+            };
+            return table;
+        }
+    }
+
+    const juce::StringArray& styleFamilies()
+    {
+        static const juce::StringArray families = []
+        {
+            juce::StringArray f;
+            for (auto& [family, styles] : familyTable())
+                f.add (family);
+            f.add ("Other");
+            return f;
+        }();
+        return families;
+    }
+
+    juce::String styleFamily (const juce::String& style)
+    {
+        for (auto& [family, styles] : familyTable())
+            for (auto* s : styles)
+                if (style == s)
+                    return family;
+        return "Other";
+    }
+
+    bool styleFilterMatches (const juce::String& filter, const juce::StringArray& styles)
+    {
+        if (filter.isEmpty())
+            return true;
+        if (filter.startsWith ("family:"))
+        {
+            const auto family = filter.fromFirstOccurrenceOf ("family:", false, false);
+            for (auto& s : styles)
+                if (styleFamily (s) == family)
+                    return true;
+            return false;
+        }
+        return styles.contains (filter);
+    }
+
+    juce::String styleFilterLabel (const juce::String& filter)
+    {
+        return filter.startsWith ("family:") ? filter.fromFirstOccurrenceOf ("family:", false, false) : filter;
+    }
+
     juce::String canonicalStyle (const juce::String& text)
     {
         const auto norm = normaliseForStyles (text);

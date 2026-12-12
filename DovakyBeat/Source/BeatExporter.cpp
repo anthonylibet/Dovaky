@@ -34,11 +34,9 @@ namespace dovaky
         // un echantillon "de sortie" correspond ici a "ratio" echantillons sources.
         const double ratio = pitchToRatio ((float) lane.pitchSemitones);
         const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, src.getNumSamples(), ratio);
-        const float gain = std::pow (10.0f, lane.gainDb / 20.0f);
         if (! shape.changesSound())
         {
             juce::AudioBuffer<float> copy (src);
-            copy.applyGain (gain);
             return copy;
         }
 
@@ -53,7 +51,6 @@ namespace dovaky
             for (int i = length - fade; i < length; ++i)
                 d[i] *= fadeCurveGain (shape.curve, (float) (length - i) / (float) fade);
         }
-        out.applyGain (gain);
         return out;
     }
 
@@ -325,14 +322,13 @@ namespace dovaky
             {
                 const auto& src = lane.sample->file;
                 const bool shaped = lane.isShaped (request.bpm);
-                const bool normalized = std::abs (lane.gainDb) >= 0.05f;
-                if (shaped || tuned || normalized)
+                if (shaped || tuned)
                 {
-                    // Son faconne, accorde et/ou normalise : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
+                    // Son faconne et/ou accorde : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
+                    // (La normalisation, elle, passe par le gain du Simpler : le niveau du fichier ne change pas.)
                     juce::StringArray changes;
-                    if (shaped)     changes.add ("forme");
-                    if (tuned)      changes.add (fr ("accordé"));
-                    if (normalized) changes.add (fr ("normalisé"));
+                    if (shaped) changes.add ("forme");
+                    if (tuned)  changes.add (fr ("accordé"));
                     const auto suffix = " (" + changes.joinIntoString (", ") + ").wav";
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
                     if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
@@ -377,7 +373,16 @@ namespace dovaky
             t->setProperty ("color", (int) (lane.colour & 0x00ffffff));
             t->setProperty ("sample", sampleCopy.getFullPathName());
             t->setProperty ("sampleName", sampleCopy.getFileName());
+            t->setProperty ("lane", laneIndex);
+            if (request.updateLinked && ! buildup && lane.linkTrack.isNotEmpty())
+            {
+                auto* link = new juce::DynamicObject();
+                link->setProperty ("track", lane.linkTrack);
+                link->setProperty ("sample", lane.linkSample);
+                t->setProperty ("link", juce::var (link));
+            }
             t->setProperty ("volumeDb", lane.volumeDb);
+            t->setProperty ("gainDb", lane.gainDb);
             t->setProperty ("notes", notesToVar (notes));
             if (buildup)
                 t->setProperty ("buildupRole", role == BuildUpRole::roll ? "roll" : (role == BuildUpRole::cut ? "cut" : "keep"));
@@ -411,6 +416,8 @@ namespace dovaky
                 job->setProperty ("buildup", juce::var (b));
             }
             job->setProperty ("target", request.target);
+            if (! buildup)
+                job->setProperty ("mode", request.updateLinked ? "update" : "new");
             job->setProperty ("tracks", tracks);
 
             if (! request.jobsDir.createDirectory())

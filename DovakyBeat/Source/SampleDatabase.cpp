@@ -485,7 +485,7 @@ namespace dovaky
                 continue;
             if (pack.isNotEmpty() && e.pack != pack)
                 continue;
-            if (style.isNotEmpty() && ! e.styles.contains (style))
+            if (! styleFilterMatches (style, e.styles))
                 continue;
             if (! words.isEmpty())
             {
@@ -513,6 +513,38 @@ namespace dovaky
         }
         std::vector<std::pair<juce::String, int>> result (counts.begin(), counts.end());
         std::sort (result.begin(), result.end(), [] (auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+        return result;
+    }
+
+    std::vector<SampleDatabase::StyleFamilyCount> SampleDatabase::getStyleFamilies (int category) const
+    {
+        std::map<juce::String, int> familyCounts;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& e : entries)
+                if (categoryMatches (category, e.category))
+                {
+                    juce::StringArray families;   // un son compte une seule fois par famille
+                    for (auto& s : e.styles)
+                        families.addIfNotAlreadyThere (styleFamily (s));
+                    for (auto& f : families)
+                        familyCounts[f]++;
+                }
+        }
+        const auto styles = getStyles (category);
+        std::vector<StyleFamilyCount> result;
+        for (auto& family : styleFamilies())
+        {
+            if (familyCounts[family] == 0)
+                continue;
+            StyleFamilyCount fc;
+            fc.family = family;
+            fc.count = familyCounts[family];
+            for (auto& s : styles)
+                if (styleFamily (s.first) == family)
+                    fc.styles.push_back (s);
+            result.push_back (fc);
+        }
         return result;
     }
 

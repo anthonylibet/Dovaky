@@ -22,11 +22,12 @@ namespace dovaky
         std::array<uint8_t, numSteps> steps {};
         int pitchSemitones = 0;
         float volumeDb = 0.0f;
-        float gainDb = 0.0f;                    // normalisation du volume percu, appliquee au sample exporte
+        float gainDb = 0.0f;                    // normalisation du volume percu : gain du Simpler (le sample reste d'origine)
         bool muted = false;
         ShapeSettings shape;                    // debut, duree, fondu (editeur de forme)
         float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, applique au sample exporte)
         int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
+        juce::String linkTrack, linkSample;     // piste Ableton liee (creee par un export precedent) et son sample
 
         bool hasHits (int bars = numBars) const;
         /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */
@@ -42,6 +43,7 @@ namespace dovaky
         int bars = numBars;                     // longueur du motif : 1, 2 ou 4 mesures
         juce::String target = "session";        // "session" ou "arrangement"
         int buildupBars = 0;                    // > 0 : build-up de 4 / 8 / 16 mesures au lieu du beat
+        bool updateLinked = false;              // mettre a jour les pistes Ableton liees au lieu d'en creer
         juce::File exportRoot;                  // dossier parent des exports
         juce::File jobsDir;                     // dossier surveille par le script Ableton (vide = pas de job)
     };

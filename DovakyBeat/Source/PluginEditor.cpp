@@ -182,7 +182,7 @@ namespace dovaky
         exportButton.setColour (juce::TextButton::buttonColourId, colours::accent);
         exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
         exportButton.setTooltip (fr ("Exporte samples + MIDI (longueur de la boucle) et crée dans Ableton une piste Simpler par piste utilisée"));
-        exportButton.onClick = [this] { processor.exportToAbleton(); updateExportChips(); };
+        exportButton.onClick = [this] { startExport(); };
         addAndMakeVisible (exportButton);
 
         target.addItem (fr ("Session (clips)"), 1);
@@ -191,6 +191,11 @@ namespace dovaky
         target.setTooltip (fr ("Où placer les clips dans Ableton"));
         target.onChange = [this] { processor.setExportTarget (target.getSelectedId() == 2 ? "arrangement" : "session"); };
         addAndMakeVisible (target);
+
+        unlinkButton.setButtonText (fr ("Délier"));
+        unlinkButton.onClick = [this] { processor.unlinkAll(); updateLinkButton(); };
+        addAndMakeVisible (unlinkButton);
+        updateLinkButton();
 
         buildUpButton.setButtonText ("Build-up");
         buildUpButton.setColour (juce::TextButton::buttonColourId, colours::panelLight);
@@ -337,8 +342,51 @@ namespace dovaky
         }
     }
 
+    void DovakyBeatEditor::startExport()
+    {
+        if (! processor.hasLinks())
+        {
+            processor.exportToAbleton();
+            updateExportChips();
+            return;
+        }
+
+        const auto names = processor.getLinkedTrackNames();
+        auto options = juce::MessageBoxOptions()
+                           .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                           .withTitle (fr ("Pistes liées dans Ableton"))
+                           .withMessage (fr ("Ce beat a déjà créé des pistes dans Ableton (") + names.joinIntoString (", ")
+                                         + fr (").\n\nMettre à jour : nouveau sample, nouvelles notes et volume dans ces pistes "
+                                               "(tes effets et réglages restent en place).\n"
+                                               "Créer de nouvelles pistes : les anciennes restent telles quelles, le lien passe aux nouvelles."))
+                           .withButton (fr ("Mettre à jour"))
+                           .withButton (fr ("Créer de nouvelles pistes"))
+                           .withButton ("Annuler")
+                           .withAssociatedComponent (this);
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        juce::AlertWindow::showAsync (options, [safe] (int result)
+        {
+            if (safe == nullptr || (result != 1 && result != 2))
+                return;
+            safe->processor.exportToAbleton (0, result == 1);
+            safe->updateExportChips();
+        });
+    }
+
+    void DovakyBeatEditor::updateLinkButton()
+    {
+        const bool linked = processor.hasLinks();
+        unlinkButton.setEnabled (linked);
+        const auto tip = linked ? fr ("Pistes liées : ") + processor.getLinkedTrackNames().joinIntoString (", ")
+                                      + fr (". Clique pour couper le lien : le prochain export créera de nouvelles pistes.")
+                                : fr ("Aucune piste liée : le prochain export crée de nouvelles pistes dans Ableton.");
+        if (unlinkButton.getTooltip() != tip)
+            unlinkButton.setTooltip (tip);
+    }
+
     void DovakyBeatEditor::timerCallback()
     {
+        updateLinkButton();
         updateLoopLength();
         updateKeyStatus();
         for (auto* laneComponent : laneComponents)
@@ -474,7 +522,9 @@ namespace dovaky
 
         footer.removeFromTop (12);
         auto row = footer.removeFromTop (44);
-        exportButton.setBounds (row.removeFromLeft (300));
+        exportButton.setBounds (row.removeFromLeft (250));
+        row.removeFromLeft (8);
+        unlinkButton.setBounds (row.removeFromLeft (72).reduced (0, 6));
         row.removeFromLeft (10);
         target.setBounds (row.removeFromLeft (150).reduced (0, 6));
         row.removeFromLeft (16);
@@ -482,7 +532,7 @@ namespace dovaky
         row.removeFromLeft (6);
         buildUpBars.setBounds (row.removeFromLeft (118).reduced (0, 6));
         row.removeFromLeft (16);
-        bridgeStatus.setBounds (row.removeFromLeft (200));
+        bridgeStatus.setBounds (row.removeFromLeft (180));
         openFolderButton.setBounds (row.removeFromRight (90).reduced (0, 6));
         row.removeFromRight (8);
         audioChip.setBounds (row.removeFromRight (150));
