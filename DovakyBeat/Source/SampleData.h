@@ -18,6 +18,8 @@ namespace dovaky
 
         /** Hauteur detectee (note MIDI, -1 = rien trouve), calculee a la premiere demande (thread message). */
         float detectedPitch (bool bass);
+        std::vector<float> overviewPeaks;
+        juce::SpinLock overviewLock;
         std::atomic<float> bassPitch { -2.0f }, voicePitch { -2.0f };   // -2 = pas encore calcule
 
         /** Volume percu (LUFS sur la fenetre de 100 ms la plus forte) et crete (dBFS), calcules au chargement. */
@@ -28,8 +30,18 @@ namespace dovaky
         /** Gain (dB) qui amene ce sample a normalizeTargetLufs, limite pour ne pas saturer. */
         float normalizeGainDb() const;
 
-        /** Charge un fichier audio (20 s max). Renvoie nullptr en cas d'echec. */
-        static Ptr load (const juce::File& file, juce::AudioFormatManager& formats);
+        /** Boucle (mode loop) : tempo d'origine et nombre de temps ; 0 pour un one-shot. */
+        double loopBpm = 0.0;
+        int loopBeats = 0;
+        bool isLoop() const { return loopBpm > 0.0 && loopBeats > 0; }
+        int numSlices() const { return loopBeats * 4; }
+        /** Debut (echantillons sources) de la tranche de 1/16 n° "slice" (modulo la longueur de la boucle). */
+        int sliceStart (long long slice) const;
+        /** Envelope de la boucle (crete par case, "points" cases) pour l'affichage, calculee une fois. */
+        const std::vector<float>& overview();
+
+        /** Charge un fichier audio (maxSeconds max). Renvoie nullptr en cas d'echec. */
+        static Ptr load (const juce::File& file, juce::AudioFormatManager& formats, double maxSeconds = 20.0);
     };
 
     /** Sonie d'un son court : ponderation K (EBU R128 / ITU BS.1770) puis energie maximale sur une
@@ -47,6 +59,7 @@ namespace dovaky
         int length = -1;
         int fade = 0;
         int curve = curveLinear;
+        int fadeIn = 0;   // tranches de boucle : fondu d'entree, croise avec le fondu de sortie de la tranche precedente
         bool isActive() const { return length >= 0; }
         bool changesSound() const { return start > 0 || length >= 0; }
     };
@@ -72,6 +85,18 @@ namespace dovaky
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
     };
 
+    int loopCrossfadeSamples (double outputSampleRate);
+
+    /** Forme d'une tranche de boucle : depuis le debut de la tranche, sans fin (la tranche suivante ou un pas
+        mute la coupe), avec un fondu d'entree. */
+    inline VoiceShape loopSliceShape (const SampleData& s, long long slice, double outputSampleRate)
+    {
+        VoiceShape shape;
+        shape.start = s.sliceStart (slice);
+        shape.fadeIn = loopCrossfadeSamples (outputSampleRate);
+        return shape;
+    }
+
     /** Moteur d'une piste : monophonique (chaque coup coupe le precedent avec un fondu de 3 ms). */
     struct LaneEngine
     {
@@ -80,6 +105,8 @@ namespace dovaky
         int current = 0;
 
         void trigger (SampleData::Ptr s, double increment, float gain, double outputSampleRate, VoiceShape shape = {});
+        /** Coupe ce qui joue, avec un court fondu (pas mute d'une boucle). */
+        void release (double outputSampleRate);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
         void reset() { for (auto& v : voices) v.stop(); }
     };

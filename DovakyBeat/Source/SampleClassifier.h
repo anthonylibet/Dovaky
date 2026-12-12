@@ -14,6 +14,20 @@ namespace dovaky
     /** Vrai si le nom ou les dossiers designent une boucle (loop, bpm, groove, fill...). */
     bool looksLikeLoop (const juce::String& path);
 
+    /** Categorie d'une boucle d'apres son nom puis ses dossiers ("Top_Loop" -> Drums, "Hat Loop" -> Hat,
+        "Bassline" -> Bass). -1 pour les boucles melodiques (synthe, piano...), non gerees. */
+    int classifyLoopPath (const juce::String& path);
+    /** Categorie d'une boucle Splice : nom d'abord, puis tags. */
+    int classifyLoop (const juce::String& path, const juce::StringArray& spliceTags);
+
+    /** Tempo ecrit dans le nom ("124bpm", "_124_", "128 BPM"), 0 si absent. */
+    double tempoFromFileName (const juce::String& fileName);
+    /** Tempo d'une boucle : celui donne (Splice / nom) s'il est plausible, sinon deduit de la duree
+        (nombre entier de mesures, entre 80 et 170 BPM). */
+    double estimateLoopBpm (double seconds, double hint);
+    /** Nombre de temps d'une boucle (au moins 1). */
+    int loopBeatsFor (double seconds, double bpm);
+
     /** Styles musicaux reconnus dans un texte (nom de banque, genre Splice...), forme canonique : "techno", "tech house"... */
     juce::StringArray detectStyles (const juce::String& text);
 

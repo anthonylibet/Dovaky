@@ -49,6 +49,15 @@ namespace dovaky
         void setPattern (const Pattern& p);
         void copyBarToAll (int sourceBar);
         void clearPattern();
+        /** Mode loop : la piste joue une boucle decoupee en tranches de 1/16 calees sur le tempo ;
+            sa grille sert a muter des tranches (1 = joue, 0 = mute). */
+        bool isLoopMode (int lane) const { return lanes[(size_t) lane].loopMode.load(); }
+        void setLoopMode (int lane, bool loop);
+        bool getLoopStep (int lane, int step) const { return loopSteps[(size_t) lane][(size_t) step].load() != 0; }
+        void setLoopStep (int lane, int step, bool plays);
+        /** Tempo d'origine et longueur (temps) de la boucle chargee, 0 si one-shot. */
+        double getLoopBpm (int lane) const;
+        int getLoopBeats (int lane) const;
         /** Reglages de forme de la piste (debut, duree, fondu, courbe). */
         ShapeSettings getShapeSettings (int lane) const;
         /** Sample charge sur la piste (pour l'editeur de forme). */
@@ -134,12 +143,12 @@ namespace dovaky
 
         juce::AudioProcessorValueTreeState apvts;
 
+        void setStatus (const juce::String& s);   // message sous les boutons ("" = aucun)
         static juce::String paramId (int lane, const char* suffix) { return "l" + juce::String (lane + 1) + "_" + suffix; }
 
     private:
         static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
         void timerCallback() override;
-        void setStatus (const juce::String& s);
         /** Sons proposes pour une piste (categorie, style, filtre, et pack si "meme pack"). */
         juce::Array<juce::File> candidatesFor (int lane, bool& restrictedToPack) const;
 
@@ -149,6 +158,7 @@ namespace dovaky
             SampleData::Ptr current;
             LaneEngine engine;              // thread audio uniquement
             std::atomic<bool> previewRequest { false };
+            std::atomic<bool> loopMode { false };
 
             // thread message uniquement
             juce::File file;
@@ -156,9 +166,11 @@ namespace dovaky
             int category = catKick;
             bool locked = false;
             bool samePack = false;
+            std::array<juce::File, 2> modeFiles;   // dernier son one-shot / boucle (retrouve en changeant de mode)
         };
 
         std::array<std::array<std::atomic<uint8_t>, numSteps>, numLanes> steps;
+        std::array<std::array<std::atomic<uint8_t>, numSteps>, numLanes> loopSteps;
         std::array<Lane, numLanes> lanes;
         juce::ReferenceCountedArray<SampleData> pool;   // garde les samples en vie, nettoye par le timer
 

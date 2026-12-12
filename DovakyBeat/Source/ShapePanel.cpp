@@ -100,10 +100,18 @@ namespace dovaky
         const auto g = computeShapeGeometry (processor, lane);
         const auto key = juce::String::toHexString ((juce::pointer_sized_int) g.sample.get()) + ":"
                        + juce::String (juce::roundToInt (g.startS)) + ":" + juce::String (juce::roundToInt (g.endS)) + ":"
-                       + juce::String (juce::roundToInt (g.fadeS)) + ":" + juce::String (g.curve);
+                       + juce::String (juce::roundToInt (g.fadeS)) + ":" + juce::String (g.curve)
+                       + (processor.isLoopMode (lane) ? ":loop" : ":shot");
         if (key != lastKey)
         {
             lastKey = key;
+            const bool loop = processor.isLoopMode (lane);
+            setMouseCursor (loop ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
+            const double bpm = processor.getLoopBpm (lane);
+            setTooltip (! loop ? fr ("Forme du son : clique pour régler le début, la fin et le fondu")
+                               : (bpm > 0.0 ? fr ("Loop : ") + juce::String (bpm, bpm == std::floor (bpm) ? 0 : 1) + " BPM, "
+                                                  + juce::String (processor.getLoopBeats (lane)) + fr (" temps, calée au tempo du projet")
+                                            : fr ("Mode loop : pas de boucle chargée")));
             repaint();
         }
     }
@@ -124,6 +132,7 @@ namespace dovaky
         gr.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
 
         const auto g = computeShapeGeometry (processor, lane);
+        const bool loop = processor.isLoopMode (lane);
         auto a = bounds.reduced (6.0f, 5.0f);
         if (! g.valid())
         {
@@ -153,12 +162,22 @@ namespace dovaky
             const double s = (x + 0.5) / width * g.length;
             gr.setColour (colours::textDim.withAlpha (0.28f));
             gr.drawVerticalLine ((int) px, mid - hi * half, mid - lo * half + 1.0f);
-            const float env = envelopeAt (s, g);
+            const float env = loop ? 1.0f : envelopeAt (s, g);
             if (env > 0.0f)
             {
                 gr.setColour (colour);
                 gr.drawVerticalLine ((int) px, mid - hi * half * env, mid - lo * half * env + 1.0f);
             }
+        }
+
+        if (loop)
+        {
+            // Une graduation par temps
+            const int beats = processor.getLoopBeats (lane);
+            gr.setColour (colours::text.withAlpha (0.25f));
+            for (int b = 1; b < beats && beats <= 64; ++b)
+                gr.drawVerticalLine ((int) (a.getX() + (float) b / (float) beats * a.getWidth()), a.getY(), a.getBottom());
+            return;
         }
 
         // Fin du son (si coupe) : petit trait

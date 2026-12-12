@@ -102,6 +102,18 @@ class FakeSlot(object):
         self.clip = None
 
 
+class FakeAudioClip(FakeClip):
+    def __init__(self, path):
+        FakeClip.__init__(self, 0.0)
+        self.file_path = path
+        self.looping = False
+
+
+class FakeSlot12(FakeSlot):
+    def create_audio_clip(self, path):
+        self.clip = FakeAudioClip(path)
+
+
 class FakeDevice(object):
     def __init__(self, sample):
         self.class_name = "OriginalSimpler"
@@ -134,7 +146,11 @@ class FakeTrack(object):
 
 
 class FakeTrack12(FakeTrack):
-    """Live 12.1 et plus : insertion directe des devices."""
+    """Live 12.1 et plus : insertion directe des devices, clips audio."""
+
+    def __init__(self, name=""):
+        FakeTrack.__init__(self, name)
+        self.clip_slots = [FakeSlot12() for _ in range(8)]
 
     def insert_device(self, name):
         device = FakeDevice(None) if name == "Simpler" else FakeEffect(name)
@@ -156,6 +172,11 @@ class FakeSong(object):
 
     def create_midi_track(self, index):
         self.tracks.insert(index, self.track_class())
+
+    def create_audio_track(self, index):
+        track = self.track_class()
+        track.has_midi_input = False
+        self.tracks.insert(index, track)
 
     def create_scene(self, index):
         self.scenes.insert(index, types.SimpleNamespace(name=""))
@@ -245,6 +266,9 @@ class BridgeTests(unittest.TestCase):
                     "notes": (notes or {}).get(name, [[60, 0.0, 0.25, 127], [60, 1.0, 0.25, 100]])}
             if links and name in links:
                 spec["link"] = links[name]
+            if name == "Drums":   # mode loop : piste audio
+                spec["type"] = "audio"
+                spec["notes"] = []
             if buildup:
                 spec["buildupRole"] = {"Kick": "cut", "Snare": "roll"}.get(name, "keep")
             tracks.append(spec)
@@ -474,6 +498,34 @@ class BridgeTests(unittest.TestCase):
         song, runner = self._update_after_beat(FakeTrack, links)
         self.assertEqual([t.name for t in song.tracks].count("Kick"), 2)
         self.assertTrue(any("introuvable" in w for w in runner.warnings))
+
+    def test_loop_lane_becomes_audio_track_and_updates_in_place(self):
+        song = FakeSong(FakeTrack12)
+        song, runner = self._run(song=song, names=("Kick", "Drums"))
+        drums = song.tracks[2]
+        self.assertEqual(drums.name, "Drums")
+        self.assertFalse(drums.has_midi_input)
+        self.assertEqual(drums.devices, [])                  # pas de Simpler sur une piste audio
+        clip = drums.clip_slots[1].clip
+        self.assertTrue(clip.file_path.endswith("Drums - test.wav"))
+        self.assertTrue(clip.looping)
+        self.assertEqual(runner.warnings, [])
+        first = self._result("123-abc")
+        self.assertEqual(first["tracks"][1]["name"], "Drums")
+
+        links = {"Kick": {"track": "Kick", "sample": "Kick - test.wav"},
+                 "Drums": {"track": "Drums", "sample": "Drums - test.wav"}}
+        song, runner = self._run(song=song, job_id="456-def", folder="Beat 2", names=("Kick", "Drums"),
+                                 mode="update", links=links)
+        self.assertEqual([t.name for t in song.tracks].count("Drums"), 1)
+        self.assertEqual(len(runner.updated), 2)
+        clip = drums.clip_slots[1].clip
+        self.assertIn("Beat 2", clip.file_path)               # nouvelle boucle, meme case
+        self.assertEqual(runner.warnings, [])
+
+    def test_loop_lane_on_old_live_warns(self):
+        song, runner = self._run(names=("Kick", "Drums"))
+        self.assertTrue(any("loop a glisser" in w for w in runner.warnings))
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))

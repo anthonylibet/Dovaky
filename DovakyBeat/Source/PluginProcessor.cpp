@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Patterns.h"
+#include "SampleClassifier.h"
 
 namespace dovaky
 {
@@ -36,6 +37,8 @@ namespace dovaky
             curveParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "curve"));
             tuneParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "tune"));
             tuneShifts[(size_t) l] = 0.0f;
+            for (auto& s : loopSteps[(size_t) l])
+                s = 1;
         }
         keyParam = apvts.getRawParameterValue ("key");
         normalizeParam = apvts.getRawParameterValue ("normalize");
@@ -140,6 +143,7 @@ namespace dovaky
         std::array<float, numLanes> gains {};
         std::array<bool, numLanes> muted {};
         std::array<VoiceShape, numLanes> shapes {};
+        std::array<bool, numLanes> loops {};
         const double blockBpm = hostBpm.load();
 
         const bool normalize = normalizeParam->load() > 0.5f;
@@ -150,6 +154,7 @@ namespace dovaky
                 const juce::SpinLock::ScopedLockType sl (lane.lock);
                 samples[(size_t) l] = lane.current;
             }
+            loops[(size_t) l] = lane.loopMode.load() && samples[(size_t) l] != nullptr && samples[(size_t) l]->isLoop();
             if (samples[(size_t) l] != nullptr)
                 increments[(size_t) l] = samples[(size_t) l]->sampleRate / currentSampleRate
                                          * pitchToRatio (pitchParams[(size_t) l]->load() + tuneShifts[(size_t) l].load());
@@ -164,13 +169,14 @@ namespace dovaky
         }
 
         // --- Evenements du bloc : (position, piste, velocite)
-        struct Event { int offset; int lane; float velocity; };
+        // velocity 0 : arret (tranche de boucle mutee) ; slice : tranche a jouer en mode loop
+        struct Event { int offset; int lane; float velocity; long long slice; };
         std::array<Event, 512> events;
         int numEvents = 0;
-        auto addEvent = [&] (int offset, int lane, float velocity)
+        auto addEvent = [&] (int offset, int lane, float velocity, long long slice = 0)
         {
             if (numEvents < (int) events.size())
-                events[(size_t) numEvents++] = { juce::jlimit (0, juce::jmax (0, numSamples - 1), offset), lane, velocity };
+                events[(size_t) numEvents++] = { juce::jlimit (0, juce::jmax (0, numSamples - 1), offset), lane, velocity, slice };
         };
 
         for (const auto metadata : midi)
@@ -225,6 +231,12 @@ namespace dovaky
 
                 for (int l = 0; l < numLanes; ++l)
                 {
+                    if (loops[(size_t) l])
+                    {
+                        // Tranche k de la boucle (position dans le morceau) ou arret si le pas est mute.
+                        addEvent (offset, l, loopSteps[(size_t) l][(size_t) step].load() != 0 ? 1.0f : 0.0f, k);
+                        continue;
+                    }
                     const auto s = steps[(size_t) l][(size_t) step].load();
                     if (s != stepOff)
                         addEvent (offset, l, (float) velocityForStep (s) / 127.0f);
@@ -252,8 +264,11 @@ namespace dovaky
             cursor = ev.offset;
 
             const auto l = (size_t) ev.lane;
-            if (! muted[l] && samples[l] != nullptr)
-                lanes[l].engine.trigger (samples[l], increments[l], gains[l] * ev.velocity, currentSampleRate, shapes[l]);
+            if (ev.velocity <= 0.0f)
+                lanes[l].engine.release (currentSampleRate);
+            else if (! muted[l] && samples[l] != nullptr)
+                lanes[l].engine.trigger (samples[l], increments[l], gains[l] * ev.velocity, currentSampleRate,
+                                         loops[l] ? loopSliceShape (*samples[l], ev.slice, currentSampleRate) : shapes[l]);
         }
         for (auto& lane : lanes)
             lane.engine.render (buffer, cursor, numSamples - cursor);
@@ -289,12 +304,60 @@ namespace dovaky
             for (int bar = 0; bar < numBars; ++bar)
                 if (bar != sourceBar)
                     for (int s = 0; s < stepsPerBar; ++s)
+                    {
                         setStep (l, bar * stepsPerBar + s, getStep (l, sourceBar * stepsPerBar + s));
+                        setLoopStep (l, bar * stepsPerBar + s, getLoopStep (l, sourceBar * stepsPerBar + s));
+                    }
     }
 
     void DovakyBeatProcessor::clearPattern()
     {
         setPattern (Pattern {});
+        for (int l = 0; l < numLanes; ++l)   // boucles : plus aucune tranche mutee
+            for (int s = 0; s < numSteps; ++s)
+                setLoopStep (l, s, true);
+    }
+
+    void DovakyBeatProcessor::setLoopStep (int lane, int step, bool plays)
+    {
+        if (lane >= 0 && lane < numLanes && step >= 0 && step < numSteps)
+            loopSteps[(size_t) lane][(size_t) step] = plays ? 1 : 0;
+    }
+
+    void DovakyBeatProcessor::setLoopMode (int lane, bool loop)
+    {
+        if (lane < 0 || lane >= numLanes)
+            return;
+        auto& l = lanes[(size_t) lane];
+        if (l.loopMode.load() == loop)
+            return;
+        l.modeFiles[l.loopMode.load() ? 1 : 0] = l.file;
+        l.loopMode = loop;
+        l.style.clear();
+        const auto remembered = l.modeFiles[loop ? 1 : 0];
+        if (remembered == juce::File() || ! loadSample (lane, remembered))
+        {
+            {
+                const juce::SpinLock::ScopedLockType sl (l.lock);
+                l.current = nullptr;   // pas de one-shot joue en boucle (ni l'inverse) en attendant
+            }
+            l.file = juce::File();
+            randomSample (lane);
+        }
+        refreshTuning();
+        sendChangeMessage();
+    }
+
+    double DovakyBeatProcessor::getLoopBpm (int lane) const
+    {
+        const auto s = getSample (lane);
+        return s != nullptr && s->isLoop() ? s->loopBpm : 0.0;
+    }
+
+    int DovakyBeatProcessor::getLoopBeats (int lane) const
+    {
+        const auto s = getSample (lane);
+        return s != nullptr && s->isLoop() ? s->loopBeats : 0;
     }
 
     void DovakyBeatProcessor::randomizePattern()
@@ -331,9 +394,21 @@ namespace dovaky
         if (lane < 0 || lane >= numLanes)
             return false;
 
-        auto data = SampleData::load (file, formats);
+        auto& lc = lanes[(size_t) lane];
+        const bool loop = lc.loopMode.load();
+        auto data = SampleData::load (file, formats, loop ? 40.0 : 20.0);
         if (data == nullptr)
             return false;
+        if (loop)
+        {
+            // Tempo : base (Splice / nom / duree), sinon deduit ici (fichier glisse depuis le Finder)
+            SampleEntry entry;
+            const double seconds = data->lengthSeconds();
+            const double hint = database->getEntry (file, entry) && entry.bpm > 0.0f ? (double) entry.bpm
+                                                                                      : tempoFromFileName (file.getFileName());
+            data->loopBpm = estimateLoopBpm (seconds, hint);
+            data->loopBeats = loopBeatsFor (seconds, data->loopBpm);
+        }
 
         pool.add (data);
         auto& l = lanes[(size_t) lane];
@@ -383,7 +458,7 @@ namespace dovaky
         {
             if (const auto pack = getLanePack (lane); pack.isNotEmpty())
             {
-                auto list = database->getFiles (lc.category, lc.style, lc.filter, pack);
+                auto list = database->getFiles (lc.category, lc.style, lc.filter, pack, lc.loopMode.load());
                 if (! list.isEmpty())
                 {
                     restrictedToPack = true;
@@ -391,7 +466,7 @@ namespace dovaky
                 }
             }
         }
-        return database->getFiles (lc.category, lc.style, lc.filter);
+        return database->getFiles (lc.category, lc.style, lc.filter, {}, lc.loopMode.load());
     }
 
     int DovakyBeatProcessor::getLibraryPosition (int lane, int& total) const
@@ -408,7 +483,8 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus (fr ("Aucun son « ") + getLaneName (lane) + fr (" » trouvé avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
+            setStatus ((isLoopMode (lane) ? fr ("Aucune loop « ") : fr ("Aucun son « ")) + getLaneName (lane)
+                       + (isLoopMode (lane) ? fr (" » trouvée") : fr (" » trouvé")) + fr (" avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
             return;
         }
 
@@ -428,7 +504,8 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus (fr ("Aucun son « ") + getLaneName (lane) + fr (" » trouvé avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
+            setStatus ((isLoopMode (lane) ? fr ("Aucune loop « ") : fr ("Aucun son « ")) + getLaneName (lane)
+                       + (isLoopMode (lane) ? fr (" » trouvée") : fr (" » trouvé")) + fr (" avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
             return;
         }
 
@@ -500,14 +577,15 @@ namespace dovaky
                 const juce::SpinLock::ScopedLockType sl (lane.lock);
                 out.sample = lane.current;
             }
+            out.loop = lane.loopMode.load() && out.sample != nullptr && out.sample->isLoop();
             for (int s = 0; s < numSteps; ++s)
-                out.steps[(size_t) s] = getStep (l, s);
+                out.steps[(size_t) s] = out.loop ? (getLoopStep (l, s) ? stepOn : stepOff) : getStep (l, s);
             out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
             out.volumeDb = volumeParams[(size_t) l]->load();
             out.gainDb = getNormalizeGainDb (l);
             out.muted = muteParams[(size_t) l]->load() > 0.5f;
             out.shape = getShapeSettings (l);
-            out.tuneSemitones = tuneShifts[(size_t) l].load();
+            out.tuneSemitones = out.loop ? 0.0f : tuneShifts[(size_t) l].load();
             out.category = lane.category;
             out.linkTrack = links[(size_t) l].track;
             out.linkSample = links[(size_t) l].sample;
@@ -645,9 +723,11 @@ namespace dovaky
             const auto sample = getSample (l);
             const int category = lanes[(size_t) l].category;
 
-            if (sample == nullptr || ! isTunableCategory (category))
+            if (sample == nullptr || ! isTunableCategory (category) || lanes[(size_t) l].loopMode.load())
             {
-                info.description = fr ("Accorder sur la tonalité du projet : pour les kicks, 808, toms, basses et voix");
+                info.description = lanes[(size_t) l].loopMode.load()
+                                       ? fr ("Accorder : pour les one-shots seulement (pas en mode loop)")
+                                       : fr ("Accorder sur la tonalité du projet : pour les kicks, 808, toms, basses et voix");
             }
             else
             {
@@ -758,6 +838,13 @@ namespace dovaky
             for (int s = 0; s < numSteps; ++s)
                 laneSteps[(size_t) s] = getStep (l, s);
             e->setAttribute ("steps", laneToString (laneSteps));
+            e->setAttribute ("loop", lanes[(size_t) l].loopMode.load());
+            juce::String mask;
+            for (int s = 0; s < numSteps; ++s)
+                mask << (getLoopStep (l, s) ? "1" : "0");
+            e->setAttribute ("loopSteps", mask);
+            e->setAttribute ("oneShotFile", lanes[(size_t) l].modeFiles[0].getFullPathName());
+            e->setAttribute ("loopFile", lanes[(size_t) l].modeFiles[1].getFullPathName());
         }
 
         copyXmlToBinary (root, destData);
@@ -795,6 +882,15 @@ namespace dovaky
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
             lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
             links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
+            lanes[(size_t) l].loopMode = e->getBoolAttribute ("loop");
+            const auto mask = e->getStringAttribute ("loopSteps");
+            for (int s = 0; s < numSteps; ++s)
+                setLoopStep (l, s, s >= mask.length() || mask[s] != '0');
+            for (int m = 0; m < 2; ++m)
+            {
+                const auto path = e->getStringAttribute (m == 0 ? "oneShotFile" : "loopFile");
+                lanes[(size_t) l].modeFiles[(size_t) m] = path.isNotEmpty() ? juce::File (path) : juce::File();
+            }
         }
 
         auto loadAll = [this, files]

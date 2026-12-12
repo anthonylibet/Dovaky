@@ -161,6 +161,8 @@ namespace dovaky
                 if (s.perCategory[(size_t) c] > 0)
                     parts.add (juce::String (s.perCategory[(size_t) c]) + " " + categoryInfo (c).name);
             text << parts.joinIntoString (", ");
+            if (s.loops > 0)
+                text << fr ("  ·  ") << s.loops << " loops";
             if (s.total > 0)
                 text << "\n" << s.withStyle * 100 / s.total << fr (" % avec un style  ·  ") << s.fromSplice
                      << fr (" tagués par Splice  ·  ") << s.packs << " banques";

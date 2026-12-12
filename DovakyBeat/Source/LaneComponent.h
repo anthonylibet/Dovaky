@@ -6,7 +6,8 @@
 
 namespace dovaky
 {
-    /** Les 16 pas d'une mesure pour une piste. Clic = on/off, clic droit (ou Maj+clic) = accent, glisser = peindre. */
+    /** Les 16 pas d'une mesure pour une piste. Clic = on/off, clic droit (ou Maj+clic) = accent, glisser = peindre.
+        En mode loop : la forme d'onde de la boucle, decoupee en 1/16 ; un clic coupe (ou rejoue) ce 1/16. */
     class StepGrid : public juce::Component
     {
     public:
@@ -21,12 +22,15 @@ namespace dovaky
         int cellAt (juce::Point<int>) const;
         juce::Rectangle<float> cellBounds (int cell) const;
         void apply (int cell);
+        void paintLoop (juce::Graphics&, SampleData&);
+        bool showsLoop() const;
 
         DovakyBeatProcessor& processor;
         const int lane;
         int currentBar = 0;
         uint8_t paintValue = stepOn;
         int lastPainted = -1;
+        bool loopEditing = false;
     };
 
     class LaneComponent : public juce::Component,
@@ -70,7 +74,7 @@ namespace dovaky
                    samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") },
                    filterButton { IconButton::Icon::filter, fr ("Filtre par mots") },
                    tune { IconButton::Icon::tune, fr ("Accorder sur la tonalité du projet") };
-        juce::TextButton mute { "M" };
+        juce::TextButton mute { "M" }, loopButton { "LOOP" };
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel, shapeLabel;
         WaveThumbnail thumbnail;

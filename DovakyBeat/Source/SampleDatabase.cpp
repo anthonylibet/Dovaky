@@ -7,7 +7,8 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 4;   // 3 : tonalite Splice, 4 : categorie Basse
+        constexpr int cacheVersion = 5;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles
+        constexpr double maxLoopSeconds = 40.0;
 
         double maxSecondsFor (int category, bool spliceOneShot)
         {
@@ -352,11 +353,20 @@ namespace dovaky
         const auto path = file.getFullPathName();
         const auto* info = splice.find (file);
 
-        if (info != nullptr)
-        {
-            if (info->sampleType.contains ("loop"))
-                return e;   // categorie -1 : boucle
+        e.loop = (info != nullptr && info->sampleType.contains ("loop")) || (info == nullptr && looksLikeLoop (path));
 
+        if (e.loop)
+        {
+            if (info != nullptr)
+            {
+                e.source = "splice";
+                if (info->pack.isNotEmpty())
+                    e.pack = info->pack;
+            }
+            e.category = info != nullptr ? classifyLoop (path, info->tags) : classifyLoopPath (path);
+        }
+        else if (info != nullptr)
+        {
             e.source = "splice";
             if (info->pack.isNotEmpty())
                 e.pack = info->pack;
@@ -385,11 +395,15 @@ namespace dovaky
             return e;
         }
         e.seconds = (float) ((double) reader->lengthInSamples / reader->sampleRate);
-        if (e.seconds > maxSecondsFor (e.category, info != nullptr && info->sampleType == "oneshot"))
+        if (e.seconds > (e.loop ? maxLoopSeconds : maxSecondsFor (e.category, info != nullptr && info->sampleType == "oneshot"))
+            || (e.loop && e.seconds < 0.5f))
         {
             e.category = -1;
             return e;
         }
+        if (e.loop)
+            e.bpm = (float) estimateLoopBpm (e.seconds, info != nullptr && info->bpm > 0.0 ? info->bpm
+                                                                                           : tempoFromFileName (file.getFileName()));
 
         // Styles : genre et tags Splice, sinon nom de la banque / du label, sinon dossiers
         if (info != nullptr)
@@ -446,8 +460,13 @@ namespace dovaky
             applyPackStyles (e);
             packHasStyle[e.pack] = packHasStyle[e.pack] || ! e.styles.isEmpty();
 
-            s.perCategory[(size_t) e.category]++;
-            s.total++;
+            if (e.loop)
+                s.loops++;
+            else
+            {
+                s.perCategory[(size_t) e.category]++;
+                s.total++;
+            }
             if (e.source == "splice") s.fromSplice++;
             if (! e.styles.isEmpty()) s.withStyle++;
 
@@ -471,7 +490,7 @@ namespace dovaky
 
     //==============================================================================
     juce::Array<juce::File> SampleDatabase::getFiles (int category, const juce::String& style, const juce::String& filter,
-                                                      const juce::String& pack) const
+                                                      const juce::String& pack, bool loops) const
     {
         juce::StringArray words;
         words.addTokens (filter.toLowerCase(), " ", "");
@@ -481,7 +500,7 @@ namespace dovaky
         const juce::ScopedLock sl (lock);
         for (auto& e : entries)
         {
-            if (! categoryMatches (category, e.category))
+            if (e.loop != loops || ! categoryMatches (category, e.category))
                 continue;
             if (pack.isNotEmpty() && e.pack != pack)
                 continue;
@@ -501,13 +520,13 @@ namespace dovaky
         return result;
     }
 
-    std::vector<std::pair<juce::String, int>> SampleDatabase::getStyles (int category) const
+    std::vector<std::pair<juce::String, int>> SampleDatabase::getStyles (int category, bool loops) const
     {
         std::map<juce::String, int> counts;
         {
             const juce::ScopedLock sl (lock);
             for (auto& e : entries)
-                if (categoryMatches (category, e.category))
+                if (e.loop == loops && categoryMatches (category, e.category))
                     for (auto& s : e.styles)
                         counts[s]++;
         }
@@ -516,13 +535,13 @@ namespace dovaky
         return result;
     }
 
-    std::vector<SampleDatabase::StyleFamilyCount> SampleDatabase::getStyleFamilies (int category) const
+    std::vector<SampleDatabase::StyleFamilyCount> SampleDatabase::getStyleFamilies (int category, bool loops) const
     {
         std::map<juce::String, int> familyCounts;
         {
             const juce::ScopedLock sl (lock);
             for (auto& e : entries)
-                if (categoryMatches (category, e.category))
+                if (e.loop == loops && categoryMatches (category, e.category))
                 {
                     juce::StringArray families;   // un son compte une seule fois par famille
                     for (auto& s : e.styles)
@@ -531,7 +550,7 @@ namespace dovaky
                         familyCounts[f]++;
                 }
         }
-        const auto styles = getStyles (category);
+        const auto styles = getStyles (category, loops);
         std::vector<StyleFamilyCount> result;
         for (auto& family : styleFamilies())
         {
@@ -620,6 +639,11 @@ namespace dovaky
                     o->setProperty ("d", c.entry.seconds);
                     if (c.entry.key.isNotEmpty())
                         o->setProperty ("k", c.entry.key);
+                    if (c.entry.loop)
+                    {
+                        o->setProperty ("lp", true);
+                        o->setProperty ("bpm", c.entry.bpm);
+                    }
                 }
                 files.add (juce::var (o));
             }
@@ -658,6 +682,8 @@ namespace dovaky
                 c.entry.source = f.getProperty ("src", "nom").toString();
                 c.entry.seconds = (float) (double) f.getProperty ("d", 0.0);
                 c.entry.key = f.getProperty ("k", "").toString();
+                c.entry.loop = (bool) f.getProperty ("lp", false);
+                c.entry.bpm = (float) (double) f.getProperty ("bpm", 0.0);
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }

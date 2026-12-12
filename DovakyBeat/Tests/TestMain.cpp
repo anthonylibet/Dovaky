@@ -1316,6 +1316,181 @@ public:
 
 static NormalizeTests normalizeTests;
 
+//==============================================================================
+class LoopModeTests : public juce::UnitTest
+{
+public:
+    LoopModeTests() : juce::UnitTest ("Mode loop : boucle calee au tempo, 1/16 mutes") {}
+
+    /** Boucle d'une mesure a 120 BPM (48 kHz) : la tranche k vaut (k + 1) / 20, on sait donc d'ou vient chaque echantillon. */
+    static juce::AudioBuffer<float> steppedLoop()
+    {
+        juce::AudioBuffer<float> b (1, 96000);
+        for (int i = 0; i < 96000; ++i)
+            b.setSample (0, i, (float) (i / 6000 + 1) / 20.0f);
+        return b;
+    }
+
+    void runTest() override
+    {
+        const auto dir = juce::File::createTempFile ("dovaky-lm");
+        dir.createDirectory();
+
+        beginTest ("classement et tempo des boucles");
+        expectEquals (classifyLoopPath ("Pack/Drum Loops/Top_Loop_124.wav"), (int) catDrums);
+        expectEquals (classifyLoopPath ("Pack/Loops/Synth_Loop_Cm_124.wav"), -1, "boucle melodique ignoree");
+        expectEquals (tempoFromFileName ("Groove_124bpm_full.wav"), 124.0);
+        expectEquals (tempoFromFileName ("Top_Loop_128_.wav"), 128.0);
+        expectEquals (tempoFromFileName ("Kick_01.wav"), 0.0);
+        expectWithinAbsoluteError (estimateLoopBpm (3.75, 0.0), 128.0, 0.01);     // 8 temps
+        expectWithinAbsoluteError (estimateLoopBpm (2.0, 120.0), 120.0, 0.01);    // tempo donne et plausible
+        expectEquals (loopBeatsFor (3.75, 128.0), 8);
+        expectEquals (loopBeatsFor (2.0, 120.0), 4);
+
+        const auto loopFile = dir.getChildFile ("Lib/Pack/Drum Loops/Drum_Loop_120bpm.wav");
+        loopFile.getParentDirectory().createDirectory();
+        writeWav (loopFile, steppedLoop(), 48000.0);
+
+        beginTest ("base : les boucles a part des one-shots");
+        {
+            writeTestSample (dir.getChildFile ("Lib/Pack"), "Kick_01.wav", 4800, 0.5f, false);
+            SampleDatabase db (dir.getChildFile ("data"), false);
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.addFolder (dir.getChildFile ("Lib"));
+            db.scanNow();
+            expectEquals (db.getFiles (catDrums, {}, {}, {}, true).size(), 1);
+            expectEquals (db.getFiles (catDrums).size(), 0);
+            expectEquals (db.getFiles (catKick, {}, {}, {}, true).size(), 0);
+            expectEquals (db.getFiles (catKick).size(), 1);
+            SampleEntry entry;
+            expect (db.getEntry (loopFile, entry));
+            expect (entry.loop);
+            expectWithinAbsoluteError ((double) entry.bpm, 120.0, 0.01);
+            expectEquals (db.getStats().loops, 1);
+        }
+
+        beginTest ("plugin : chaque 1/16 joue sa tranche, au tempo du projet");
+        DovakyBeatProcessor proc;
+        proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+        FakeHead head;
+        proc.setPlayHead (&head);
+        proc.prepareToPlay (48000.0, 512);
+        proc.setLoopMode (0, true);
+        expect (proc.isLoopMode (0));
+        expect (proc.loadSample (0, loopFile));
+        expectWithinAbsoluteError (proc.getLoopBpm (0), 120.0, 0.01);
+        expectEquals (proc.getLoopBeats (0), 4);
+        expect (! proc.getTuningInfo (0).available, "une boucle ne s'accorde pas");
+        proc.setPattern (Pattern {});                // le pattern n'a pas d'effet en mode loop
+
+        auto render = [&] (int totalSamples)
+        {
+            juce::AudioBuffer<float> out (2, totalSamples), block (2, 512);
+            out.clear();
+            juce::MidiBuffer midi;
+            const double samplesPerBeat = 48000.0 * 60.0 / head.bpm;
+            for (int pos = 0; pos < totalSamples; pos += 512)
+            {
+                const int n = juce::jmin (512, totalSamples - pos);
+                block.setSize (2, n, false, false, true);
+                head.ppq = pos / samplesPerBeat;
+                proc.processBlock (block, midi);
+                out.copyFrom (0, pos, block, 0, 0, n);
+            }
+            return out;
+        };
+
+        head.bpm = 120.0;
+        auto out = render (96000);
+        for (int k = 0; k < 16; ++k)
+            expectWithinAbsoluteError (out.getSample (0, k * 6000 + 3000), (float) (k + 1) / 20.0f, 0.002f);
+
+        beginTest ("clic sur un 1/16 : il se tait, les autres jouent");
+        expect (proc.getLoopStep (0, 4));
+        proc.setLoopStep (0, 4, false);
+        expect (! proc.getLoopStep (0, 4));
+        proc.prepareToPlay (48000.0, 512);
+        out = render (96000);
+        expectWithinAbsoluteError (out.getSample (0, 4 * 6000 + 3000), 0.0f, 0.001f);
+        expectWithinAbsoluteError (out.getSample (0, 5 * 6000 + 3000), 6.0f / 20.0f, 0.002f);
+        expectWithinAbsoluteError (out.getSample (0, 3 * 6000 + 3000), 4.0f / 20.0f, 0.002f);
+
+        beginTest ("tempo double : la boucle suit, sans changer de hauteur");
+        head.bpm = 240.0;                            // un pas = 3000 echantillons
+        proc.prepareToPlay (48000.0, 512);
+        out = render (48000);
+        for (int k : { 0, 3, 7, 15 })
+            expectWithinAbsoluteError (out.getSample (0, k * 3000 + 1500), (float) (k + 1) / 20.0f, 0.002f);
+        expectWithinAbsoluteError (out.getSample (0, 4 * 3000 + 1500), 0.0f, 0.001f);
+
+        beginTest ("etat sauvegarde : mode, boucle et mutes");
+        {
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            DovakyBeatProcessor copy;
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            expect (copy.isLoopMode (0));
+            expect (! copy.isLoopMode (1));
+            expect (copy.getSampleFile (0) == loopFile);
+            expect (! copy.getLoopStep (0, 4));
+            expect (copy.getLoopStep (0, 5));
+        }
+
+        beginTest ("retour en one-shot : le son one-shot revient");
+        {
+            const auto kick = dir.getChildFile ("Lib/Pack/Kick_01.wav");
+            proc.setLoopMode (1, false);
+            expect (proc.loadSample (1, kick));
+            proc.setLoopMode (1, true);
+            proc.loadSample (1, loopFile);
+            proc.setLoopMode (1, false);
+            expect (proc.getSampleFile (1) == kick);
+            proc.setLoopMode (1, true);
+            expect (proc.getSampleFile (1) == loopFile);
+        }
+
+        beginTest ("export : piste audio, boucle rendue au tempo du projet, mutes compris");
+        {
+            ExportRequest req;
+            req.bpm = 60.0;
+            req.sampleRate = 48000.0;
+            req.bars = 1;
+            req.exportRoot = dir.getChildFile ("Exports");
+            req.jobsDir = dir.getChildFile ("Jobs");
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            auto& lane = req.lanes[0];
+            lane.name = "Drums";
+            lane.loop = true;
+            lane.sample = SampleData::load (loopFile, formats, 40.0);
+            lane.sample->loopBpm = 120.0;
+            lane.sample->loopBeats = 4;
+            lane.steps.fill (stepOn);
+            lane.steps[4] = stepOff;
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            expect (res.sampleFiles[0].getFileName().endsWith ("(loop).wav"));
+            expectEquals (res.midiFiles.size(), 0);
+            const auto rendered = SampleData::load (res.sampleFiles[0], formats, 40.0);
+            expect (rendered != nullptr);
+            if (rendered != nullptr)
+            {
+                expectEquals (rendered->buffer.getNumSamples(), 192000);     // 1 mesure a 60 BPM
+                expectWithinAbsoluteError (rendered->buffer.getSample (0, 2 * 12000 + 3000), 3.0f / 20.0f, 0.002f);
+                expectWithinAbsoluteError (rendered->buffer.getSample (0, 4 * 12000 + 3000), 0.0f, 0.001f);
+            }
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals (job["tracks"][0]["type"].toString(), juce::String ("audio"));
+            expectEquals (job["tracks"][0]["notes"].size(), 0);
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static LoopModeTests loopModeTests;
+
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
 /** Sons synthetiques (kick = sinus qui descend, autres = bruit qui s'eteint) pour des formes d'onde credibles. */
@@ -1356,6 +1531,27 @@ static int snapshot (const juce::File& png, SnapshotView view)
         const double decays[] = { 5.5, 18.0, 45.0, 7.0, 14.0, 22.0, 2.5 };
         const double lengths[] = { 0.6, 0.35, 0.12, 0.6, 0.4, 0.25, 0.8 };
         proc.loadSample (l, writeSyntheticHit (dir, names[l], l == 0 || l == numLanes - 1, decays[l], lengths[l]));
+    }
+    {
+        // Piste 6 en mode loop : une boucle de batterie synthetique (2 temps de kick/hat), 1er 1/16 de chaque temps mute
+        const int rate = 44100, length = rate * 2;
+        juce::AudioBuffer<float> loop (1, length);
+        loop.clear();
+        juce::Random noise (3);
+        for (int i = 0; i < length; ++i)
+        {
+            const double t = i / (double) rate, beat = std::fmod (t * 2.0, 1.0) / 2.0, sixteenth = std::fmod (t * 8.0, 1.0) / 8.0;
+            const double kick = std::exp (-beat * 14.0) * std::sin (juce::MathConstants<double>::twoPi * (50.0 * t + 90.0 * std::exp (-beat * 30.0) / 30.0));
+            const double hat = std::exp (-sixteenth * 90.0) * (noise.nextFloat() * 2.0 - 1.0) * (std::fmod (t * 4.0, 1.0) >= 0.5 ? 0.6 : 0.3);
+            loop.setSample (0, i, (float) (0.8 * kick + hat));
+        }
+        const auto file = dir.getChildFile ("Top_Drum_Loop_120bpm.wav");
+        writeWav (file, loop, (double) rate);
+        proc.setCategory (5, catDrums);
+        proc.setLoopMode (5, true);
+        proc.loadSample (5, file);
+        for (int step = 0; step < numSteps; step += 4)
+            proc.setLoopStep (5, step, false);        proc.setStatus ({});   // bibliotheque vide dans la capture : pas de message "aucune loop"
     }
     juce::Random r (7);
     auto pattern = defaultPattern();

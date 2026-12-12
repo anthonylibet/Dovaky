@@ -217,6 +217,125 @@ namespace dovaky
         return -1;
     }
 
+    namespace
+    {
+        bool hasDrumLoopWord (const juce::StringArray& t)
+        {
+            return has (t, { "drum", "drums", "beat", "beats", "break", "breaks", "breakbeat", "breakbeats", "groove", "grooves",
+                             "top", "tops", "toploop", "drumloop", "full", "kit", "fill", "fills" });
+        }
+
+        bool isMelodic (const juce::StringArray& t)
+        {
+            return has (t, { "synth", "synths", "melody", "melodic", "chord", "chords", "piano", "keys", "guitar", "pad",
+                             "pads", "lead", "leads", "arp", "arps", "pluck", "plucks", "strings", "brass", "organ", "music",
+                             "musical", "rhodes", "bell", "bells" });
+        }
+
+        int classifyLoopTokens (juce::StringArray t)
+        {
+            for (auto* w : { "loop", "loops", "bpm" })
+                t.removeString (w);
+            if (has (t, { "bassline", "basslines", "bassloop" }))
+                return catBass;
+            const int c = classifyTokens (t);
+            if (c == catKick && hasDrumLoopWord (t) && ! has (t, { "kick", "kicks" }))
+                return catDrums;   // "bd" isole dans un nom de boucle complete
+            if (c >= 0)
+                return c;
+            if (hasDrumLoopWord (t))
+                return catDrums;
+            return -1;
+        }
+    }
+
+    int classifyLoopPath (const juce::String& path)
+    {
+        const auto parts = pathParts (path);
+        if (parts.isEmpty())
+            return -1;
+        const auto nameTokens = tokens (parts[parts.size() - 1].upToLastOccurrenceOf (".", false, false));
+        if (isMelodic (nameTokens))
+            return -1;
+        if (const auto c = classifyLoopTokens (nameTokens); c >= 0)
+            return c;
+        for (int i = parts.size() - 2; i >= juce::jmax (0, parts.size() - 4); --i)
+        {
+            const auto folder = tokens (parts[i]);
+            if (isMelodic (folder))
+                return -1;
+            if (const auto c = classifyLoopTokens (folder); c >= 0)
+                return c;
+        }
+        return -1;
+    }
+
+    int classifyLoop (const juce::String& path, const juce::StringArray& spliceTags)
+    {
+        const auto parts = pathParts (path);
+        const auto nameTokens = parts.isEmpty() ? juce::StringArray()
+                                                : tokens (parts[parts.size() - 1].upToLastOccurrenceOf (".", false, false));
+        if (const auto fromName = classifyLoopTokens (nameTokens); fromName >= 0 && ! isMelodic (nameTokens))
+            return fromName;
+
+        juce::StringArray t;
+        for (auto& tag : spliceTags)
+            if (canonicalStyle (tag).isEmpty())
+                t.addArray (tokens (tag));
+        if (isMelodic (t) && ! hasDrumLoopWord (t))
+            return -1;
+        // Une boucle "drums" avec kick, snare et hats dans ses tags reste une boucle complete.
+        if (has (t, { "drums", "drum", "beats", "top", "tops", "breaks" }))
+            return catDrums;
+        if (const auto c = classifyLoopTokens (t); c >= 0)
+            return c;
+        return classifyLoopPath (path);
+    }
+
+    double tempoFromFileName (const juce::String& fileName)
+    {
+        const auto t = tokens (fileName.upToLastOccurrenceOf (".", false, false));
+        for (int i = 0; i < t.size(); ++i)
+        {
+            if (t[i].endsWith ("bpm") && t[i].length() > 3 && t[i].dropLastCharacters (3).containsOnly ("0123456789."))
+                return t[i].dropLastCharacters (3).getDoubleValue();
+            if (t[i] == "bpm" && i > 0 && t[i - 1].containsOnly ("0123456789."))
+                return t[i - 1].getDoubleValue();
+        }
+        for (auto& w : t)
+            if (w.length() >= 2 && w.length() <= 3 && w.containsOnly ("0123456789"))
+                if (const int v = w.getIntValue(); v >= 60 && v <= 200)
+                    return v;
+        return 0.0;
+    }
+
+    double estimateLoopBpm (double seconds, double hint)
+    {
+        if (seconds <= 0.0)
+            return hint > 0.0 ? hint : 120.0;
+        if (hint >= 40.0 && hint <= 250.0)
+            return hint;
+        double best = 0.0, bestScore = 1.0e9;
+        for (int beats : { 2, 4, 8, 16, 32, 64 })
+        {
+            const double bpm = beats * 60.0 / seconds;
+            if (bpm < 80.0 || bpm > 170.0)
+                continue;
+            const double score = std::abs (bpm - 125.0);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = bpm;
+            }
+        }
+        return best > 0.0 ? best : juce::jlimit (60.0, 200.0, 16.0 * 60.0 / seconds);
+    }
+
+    int loopBeatsFor (double seconds, double bpm)
+    {
+        return juce::jmax (1, (int) std::round (seconds * bpm / 60.0));
+    }
+
     int classifySample (const juce::File& file)
     {
         return isAudioFile (file) ? classifySamplePath (file.getFullPathName()) : -1;

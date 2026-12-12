@@ -28,6 +28,7 @@ namespace dovaky
         float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, applique au sample exporte)
         int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
         juce::String linkTrack, linkSample;     // piste Ableton liee (creee par un export precedent) et son sample
+        bool loop = false;                      // mode loop : "steps" = tranches jouees (on) ou mutees (off)
 
         bool hasHits (int bars = numBars) const;
         /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */
@@ -83,7 +84,8 @@ namespace dovaky
     LaneExport applyTuning (const LaneExport& lane);
 
     /** Rendu audio de "bars" mesures exactement ; la queue des sons qui depasse est rebouclee au debut. */
-    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars = numBars);
+    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars = numBars,
+                                         bool withVolume = true);
 
     bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer, double sampleRate);
 

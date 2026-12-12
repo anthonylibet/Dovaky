@@ -229,7 +229,10 @@ class JobRunner(object):
         for i, spec in enumerate(specs):
             if track_for[i] is not None:
                 continue
-            song.create_midi_track(index)
+            if _is_audio(spec):
+                song.create_audio_track(index)
+            else:
+                song.create_midi_track(index)
             track = song.tracks[index]
             index += 1
             self._rename_track(track, spec)
@@ -244,7 +247,9 @@ class JobRunner(object):
             raise RuntimeError("impossible de creer une scene pour le build-up")
         clips = []
         for track, spec in zip(track_for, specs):
-            if track in self.updated:
+            if _is_audio(spec):
+                clips.append(self._audio_clip(track, spec, replace=track in self.updated))
+            elif track in self.updated:
                 clips.append(self._replace_clip(track, spec))
             else:
                 clips.append(self._create_clip(track, spec, scene_index))
@@ -255,6 +260,9 @@ class JobRunner(object):
         for track, spec in zip(track_for, specs):
             is_new = track in self.created
             if not is_new and track not in self.updated:
+                continue
+            if _is_audio(spec):   # piste audio (mode loop) : le fichier est dans le clip, on regle juste le fader
+                self._set_volume_db(track, float(spec.get("volumeDb", 0.0)))
                 continue
             sample = spec.get("sample") or ""
             if not sample:
@@ -359,8 +367,10 @@ class JobRunner(object):
             link = spec.get("link") or {}
             if not link.get("track"):
                 continue
+            want_midi = not _is_audio(spec)
             candidates = [t for t in self.song.tracks
-                          if t.name == link["track"] and t not in taken and getattr(t, "has_midi_input", True)]
+                          if t.name == link["track"] and t not in taken
+                          and bool(getattr(t, "has_midi_input", want_midi)) == want_midi]
             if not candidates:
                 continue
             wanted = _normalise(link.get("sample"))
@@ -368,6 +378,52 @@ class JobRunner(object):
             result[i] = (exact or candidates)[0]
             taken.append(result[i])
         return result
+
+    def _audio_clip(self, track, spec, replace=False):
+        """Mode loop : clip audio avec la boucle rendue par le plugin (Live 12 et plus)."""
+        path = spec.get("sample") or ""
+        name = spec.get("name", "Loop")
+        names = (name, (spec.get("link") or {}).get("track"))
+        clip = None
+        try:
+            if self.job.get("target") == "arrangement" and hasattr(track, "create_audio_clip"):
+                bar = self._bar_length()
+                start = math.floor(self.song.current_song_time / bar) * bar
+                if replace:
+                    for old in list(getattr(track, "arrangement_clips", [])):
+                        if old.name in names and old.start_time <= start + 1e-6 < old.end_time:
+                            start = old.start_time
+                            track.delete_clip(old)
+                            break
+                clip = track.create_audio_clip(path, start)
+            else:
+                slot = None
+                if replace:
+                    for candidate in track.clip_slots:
+                        if candidate.has_clip and candidate.clip.name in names:
+                            slot = candidate
+                            break
+                if slot is None:
+                    scenes = list(self.song.scenes)
+                    selected = self.song.view.selected_scene
+                    slot = track.clip_slots[scenes.index(selected) if selected in scenes else 0]
+                if hasattr(slot, "create_audio_clip"):
+                    if slot.has_clip:
+                        slot.delete_clip()
+                    slot.create_audio_clip(path)
+                    clip = slot.clip
+        except Exception as error:
+            self.log("Dovaky Beat: clip audio non cree (%s)" % error)
+            clip = None
+        if clip is None:
+            self.warnings.append("%s : loop a glisser a la main (Live 12 requis) : %s" % (name, os.path.basename(path)))
+            return None
+        try:
+            clip.name = name
+            clip.looping = True
+        except Exception:
+            pass
+        return clip
 
     def _replace_clip(self, track, spec):
         """Piste liee : remplace le clip Dovaky existant (meme nom) a sa place, sinon en cree un."""
@@ -786,6 +842,10 @@ class JobRunner(object):
         # Sur 8 et 16 mesures le roulement ne monte que dans la seconde moitie.
         return self._ramp(clip, transpose, base, top, length, from_beat=length / 2.0 if bars >= 8 else 0.0,
                           neutral=base)
+
+
+def _is_audio(spec):
+    return spec.get("type") == "audio"
 
 
 def _simpler_sample_name(track):

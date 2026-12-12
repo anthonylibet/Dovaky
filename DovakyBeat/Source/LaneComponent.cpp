@@ -24,8 +24,89 @@ namespace dovaky
         return -1;
     }
 
+    void StepGrid::paintLoop (juce::Graphics& g, SampleData& sample)
+    {
+        const auto colour = laneColour (lane);
+        const int playing = processor.getPlayStep();
+        const auto& peaks = sample.overview();
+        const int length = sample.buffer.getNumSamples();
+        if (peaks.empty() || length <= 0)
+            return;
+
+        float maxPeak = 0.01f;
+        for (auto v : peaks)
+            maxPeak = juce::jmax (maxPeak, v);
+
+        const int slices = sample.numSlices();
+        for (int c = 0; c < stepsPerBar; ++c)
+        {
+            const int step = currentBar * stepsPerBar + c;
+            const bool plays = processor.getLoopStep (lane, step);
+            const auto cell = cellBounds (c).reduced (0.0f, 2.0f);
+
+            g.setColour (plays ? colour.withAlpha (0.16f)
+                               : ((c / 4) % 2 == 0 ? colours::cellOff : colours::cellOffAlt).darker (0.35f));
+            g.fillRoundedRectangle (cell, 4.0f);
+
+            // Tranche de la loop jouee sur ce pas (la loop se repete si elle est plus courte que le pattern)
+            const int slice = step % juce::jmax (1, slices);
+            const int from = sample.sliceStart (slice);
+            const int to = slice + 1 >= slices ? length : juce::jmax (from + 1, sample.sliceStart (slice + 1));
+            const auto area = cell.reduced (2.0f, 3.0f);
+            const int width = juce::jmax (1, (int) area.getWidth());
+            const float mid = area.getCentreY(), half = area.getHeight() * 0.5f / maxPeak;
+            g.setColour (plays ? colour : colours::textDim.withAlpha (0.35f));
+            for (int x = 0; x < width; ++x)
+            {
+                const auto a = (size_t) juce::jlimit (0, (int) peaks.size() - 1,
+                                                      (int) ((juce::int64) (from + (juce::int64) (to - from) * x / width) * (juce::int64) peaks.size() / length));
+                const auto b = (size_t) juce::jlimit ((int) a, (int) peaks.size() - 1,
+                                                      (int) ((juce::int64) (from + (juce::int64) (to - from) * (x + 1) / width) * (juce::int64) peaks.size() / length));
+                float v = 0.0f;
+                for (auto i = a; i <= b; ++i)
+                    v = juce::jmax (v, peaks[i]);
+                const float h = juce::jmax (0.5f, v * half);
+                g.drawVerticalLine ((int) area.getX() + x, mid - h, mid + h);
+            }
+
+            if (! plays)
+            {
+                g.setColour (colours::textDim.withAlpha (0.55f));
+                g.drawLine (cell.getX() + 5.0f, cell.getBottom() - 5.0f, cell.getRight() - 5.0f, cell.getY() + 5.0f, 1.2f);
+            }
+
+            if (step == playing)
+            {
+                g.setColour (juce::Colours::white.withAlpha (plays ? 0.5f : 0.25f));
+                g.drawRoundedRectangle (cellBounds (c).reduced (1.0f, 3.0f), 4.0f, 2.0f);
+            }
+        }
+    }
+
+    bool StepGrid::showsLoop() const
+    {
+        if (! processor.isLoopMode (lane))
+            return false;
+        const auto s = processor.getSample (lane);
+        return s != nullptr && s->isLoop();
+    }
+
     void StepGrid::paint (juce::Graphics& g)
     {
+        if (processor.isLoopMode (lane))
+        {
+            if (auto s = processor.getSample (lane); s != nullptr && s->isLoop())
+                paintLoop (g, *s);
+            else
+            {
+                g.setColour (colours::textDim);
+                g.setFont (juce::Font (juce::FontOptions (12.0f)));
+                g.drawText (fr ("Mode loop : choisis une boucle (flèches, dé ou glisser-déposer)"),
+                            getLocalBounds(), juce::Justification::centred);
+            }
+            return;
+        }
+
         const auto colour = laneColour (lane);
         const int playing = processor.getPlayStep();
 
@@ -61,7 +142,10 @@ namespace dovaky
         if (cell < 0 || cell == lastPainted)
             return;
         lastPainted = cell;
-        processor.setStep (lane, currentBar * stepsPerBar + cell, paintValue);
+        if (loopEditing)
+            processor.setLoopStep (lane, currentBar * stepsPerBar + cell, paintValue != stepOff);
+        else
+            processor.setStep (lane, currentBar * stepsPerBar + cell, paintValue);
         repaint();
     }
 
@@ -70,6 +154,16 @@ namespace dovaky
         const int cell = cellAt (e.getPosition());
         if (cell < 0)
             return;
+
+        loopEditing = showsLoop();
+        if (loopEditing)
+        {
+            // A l'envers d'un pattern : un clic coupe ce 1/16 de la loop, un second le rejoue.
+            paintValue = processor.getLoopStep (lane, currentBar * stepsPerBar + cell) ? stepOff : stepOn;
+            lastPainted = -1;
+            apply (cell);
+            return;
+        }
 
         const auto current = processor.getStep (lane, currentBar * stepsPerBar + cell);
         if (e.mods.isPopupMenu() || e.mods.isShiftDown())
@@ -209,7 +303,7 @@ namespace dovaky
         play.onClick = [this] { processor.preview (lane); };
         lock.setClickingTogglesState (true);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
-        thumbnail.onClick = [this] { if (onEditShape) onEditShape (lane); };
+        thumbnail.onClick = [this] { if (onEditShape && ! processor.isLoopMode (lane)) onEditShape (lane); };
         addAndMakeVisible (thumbnail);
 
         samePack.setClickingTogglesState (true);
@@ -226,6 +320,20 @@ namespace dovaky
         tune.setClickingTogglesState (true);
         tune.onClick = [this] { processor.setTuned (lane, tune.getToggleState()); updateTuneButton(); };
         addAndMakeVisible (tune);
+
+        loopButton.setClickingTogglesState (true);
+        loopButton.setTooltip (fr ("Mode loop : la piste joue une boucle calée au tempo. "
+                                   "La grille montre la forme d'onde ; clique un 1/16 pour le couper. "
+                                   "Désactivé : mode one-shot (pattern)"));
+        loopButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
+        loopButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        loopButton.onClick = [this]
+        {
+            processor.setLoopMode (lane, loopButton.getToggleState());
+            refresh();
+            grid.repaint();
+        };
+        addAndMakeVisible (loopButton);
 
         mute.setClickingTogglesState (true);
         mute.setTooltip ("Mute");
@@ -272,7 +380,7 @@ namespace dovaky
     void LaneComponent::rebuildStyles()
     {
         const auto current = processor.getStyle (lane);
-        const auto families = processor.getDatabase().getStyleFamilies (processor.getCategory (lane));
+        const auto families = processor.getDatabase().getStyleFamilies (processor.getCategory (lane), processor.isLoopMode (lane));
 
         // Familles (choisir la famille = tous ses styles), puis leurs styles en retrait.
         juce::StringArray ids { juce::String() };
@@ -313,6 +421,8 @@ namespace dovaky
     void LaneComponent::refresh()
     {
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
+        loopButton.setToggleState (processor.isLoopMode (lane), juce::dontSendNotification);
+        shapeLabel.setText (processor.isLoopMode (lane) ? "LOOP" : fr ("FORME"), juce::dontSendNotification);
         rebuildStyles();
 
         const auto file = processor.getSampleFile (lane);
@@ -341,9 +451,10 @@ namespace dovaky
 
         int total = 0;
         const int index = processor.getLibraryPosition (lane, total);
-        position.setText (total == 0 ? fr ("0 son")
+        const auto unit = processor.isLoopMode (lane) ? juce::String (" loops") : juce::String (" sons");
+        position.setText (total == 0 ? (processor.isLoopMode (lane) ? fr ("0 loop") : fr ("0 son"))
                                      : (index >= 0 ? juce::String (index + 1) + " / " + juce::String (total)
-                                                   : juce::String (total) + " sons"),
+                                                   : juce::String (total) + unit),
                           juce::dontSendNotification);
 
         lock.setToggleState (processor.isLocked (lane), juce::dontSendNotification);
@@ -433,7 +544,9 @@ namespace dovaky
 
         const int rowH = juce::jmin (28, (left.getHeight() - 6) / 2);
         auto top = left.removeFromTop (rowH);
-        category.setBounds (top.removeFromLeft (112));
+        category.setBounds (top.removeFromLeft (104));
+        top.removeFromLeft (6);
+        loopButton.setBounds (top.removeFromLeft (46));
         top.removeFromLeft (8);
         mute.setBounds (top.removeFromRight (28));
         top.removeFromRight (6);

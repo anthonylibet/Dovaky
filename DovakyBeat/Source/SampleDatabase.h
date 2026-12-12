@@ -20,6 +20,8 @@ namespace dovaky
         juce::String source;         // "splice" si les tags viennent de l'app Splice, sinon "nom"
         float seconds = 0.0f;
         juce::String key;            // tonalite donnee par Splice ("C#", "Am"...), vide sinon
+        bool loop = false;           // boucle (mode loop des pistes) plutot que one-shot
+        float bpm = 0.0f;            // tempo d'origine d'une boucle
     };
 
     /** Statistiques affichees dans le panneau Bibliotheque. */
@@ -27,6 +29,7 @@ namespace dovaky
     {
         std::array<int, numCategories> perCategory {};
         int total = 0, fromSplice = 0, withStyle = 0, packs = 0, packsWithoutStyle = 0;
+        int loops = 0;                                   // boucles (comptees a part des one-shots)
         juce::File spliceDatabase;
         int spliceEntries = 0;
         juce::String spliceError;
@@ -65,13 +68,14 @@ namespace dovaky
             int count = 0;
             std::vector<std::pair<juce::String, int>> styles;
         };
-        std::vector<StyleFamilyCount> getStyleFamilies (int category) const;
+        std::vector<StyleFamilyCount> getStyleFamilies (int category, bool loops = false) const;
 
+        /** loops = true : boucles (mode loop) au lieu des one-shots. */
         juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {},
-                                          const juce::String& pack = {}) const;
+                                          const juce::String& pack = {}, bool loops = false) const;
 
         /** Styles presents pour une categorie, du plus frequent au moins frequent, avec leur nombre. */
-        std::vector<std::pair<juce::String, int>> getStyles (int category) const;
+        std::vector<std::pair<juce::String, int>> getStyles (int category, bool loops = false) const;
 
         bool getEntry (const juce::File& file, SampleEntry& out) const;
         DatabaseStats getStats() const;

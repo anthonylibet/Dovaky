@@ -3,7 +3,7 @@
 
 namespace dovaky
 {
-    SampleData::Ptr SampleData::load (const juce::File& file, juce::AudioFormatManager& formats)
+    SampleData::Ptr SampleData::load (const juce::File& file, juce::AudioFormatManager& formats, double maxSeconds)
     {
         if (! file.existsAsFile())
             return nullptr;
@@ -12,7 +12,7 @@ namespace dovaky
         if (reader == nullptr || reader->sampleRate <= 0 || reader->lengthInSamples <= 0)
             return nullptr;
 
-        const auto maxSamples = (juce::int64) (reader->sampleRate * 20.0);
+        const auto maxSamples = (juce::int64) (reader->sampleRate * maxSeconds);
         const auto length = (int) juce::jmin (reader->lengthInSamples, maxSamples);
         const auto channels = (int) juce::jlimit (1u, 2u, reader->numChannels);
 
@@ -36,6 +36,36 @@ namespace dovaky
     }
 
     float SampleData::normalizeGainDb() const { return normalizeGainFor (loudnessLufs, peakDb); }
+
+    int SampleData::sliceStart (long long slice) const
+    {
+        if (! isLoop())
+            return 0;
+        const long long n = numSlices();
+        const long long index = ((slice % n) + n) % n;
+        const double samplesPerSlice = sampleRate * 60.0 / loopBpm / 4.0;
+        return juce::jlimit (0, juce::jmax (0, buffer.getNumSamples() - 1), (int) std::round ((double) index * samplesPerSlice));
+    }
+
+    const std::vector<float>& SampleData::overview()
+    {
+        const juce::SpinLock::ScopedLockType sl (overviewLock);
+        if (overviewPeaks.empty() && buffer.getNumSamples() > 0)
+        {
+            constexpr int points = 2048;
+            overviewPeaks.assign (points, 0.0f);
+            const int n = buffer.getNumSamples();
+            for (int p = 0; p < points; ++p)
+            {
+                const int from = (int) ((juce::int64) p * n / points), to = juce::jmax (from + 1, (int) ((juce::int64) (p + 1) * n / points));
+                float peak = 0.0f;
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                    peak = juce::jmax (peak, buffer.getMagnitude (ch, from, juce::jmin (to, n) - from));
+                overviewPeaks[(size_t) p] = peak;
+            }
+        }
+        return overviewPeaks;
+    }
 
     namespace
     {
@@ -233,6 +263,8 @@ namespace dovaky
                 if (left < shape.fade)
                     g *= fadeCurveGain (shape.curve, (float) left / (float) shape.fade);
             }
+            if (elapsed < shape.fadeIn)
+                g *= (float) (elapsed + 1) / (float) (shape.fadeIn + 1);
             ++elapsed;
 
             if (fadeLeft >= 0)
@@ -269,6 +301,16 @@ namespace dovaky
         voices[(size_t) current].stop();
         voices[(size_t) current].start (s, increment, gain, shape);
     }
+
+    void LaneEngine::release (double outputSampleRate)
+    {
+        const int fade = (int) (outputSampleRate * 0.003);
+        for (auto& v : voices)
+            v.fadeOut (fade);
+    }
+
+    /** Duree du fondu croise entre deux tranches de boucle. */
+    int loopCrossfadeSamples (double outputSampleRate) { return (int) (outputSampleRate * 0.003); }
 
     void LaneEngine::render (juce::AudioBuffer<float>& out, int startSample, int numSamples)
     {

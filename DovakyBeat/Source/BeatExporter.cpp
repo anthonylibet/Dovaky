@@ -12,7 +12,7 @@ namespace dovaky
 
     bool LaneExport::isShaped (double bpm) const
     {
-        return sample != nullptr && laneShape (*this, bpm, sample->sampleRate).changesSound();
+        return ! loop && sample != nullptr && laneShape (*this, bpm, sample->sampleRate).changesSound();
     }
 
     VoiceShape laneShape (const LaneExport& lane, double bpm, double sampleRate)
@@ -205,7 +205,8 @@ namespace dovaky
         return midi.writeTo (out, 1);
     }
 
-    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars)
+    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars,
+                                         bool withVolume)
     {
         const double samplesPerBeat = sampleRate * 60.0 / juce::jmax (1.0, bpm);
         const int loopLength = (int) std::round (beatsForBars (bars) * samplesPerBeat);
@@ -226,13 +227,35 @@ namespace dovaky
 
         LaneEngine engine;
         int cursor = 0;
-        for (const auto& n : buildNotes (lane.steps, lane.pitchSemitones, swing, bars))
+        const float levelGain = (withVolume ? decibelsToGain (lane.volumeDb) : 1.0f) * std::pow (10.0f, lane.gainDb / 20.0f);
+        if (lane.loop && lane.sample->isLoop())
         {
-            const int at = juce::jlimit (0, loopLength - 1, (int) std::round (n.startBeats * samplesPerBeat));
-            engine.render (work, cursor, at - cursor);
-            cursor = at;
-            const float gain = decibelsToGain (lane.volumeDb) * std::pow (10.0f, lane.gainDb / 20.0f) * (float) n.velocity / 127.0f;
-            engine.trigger (lane.sample, increment, gain, sampleRate, shape);
+            // Mode loop : la tranche k de la boucle sur chaque pas joue, coupure sur chaque pas mute,
+            // exactement comme dans le plugin.
+            for (int k = 0; k < stepsForBars (bars); ++k)
+            {
+                const int at = juce::jlimit (0, loopLength - 1, (int) std::round (stepStartBeats (k, swing) * samplesPerBeat));
+                engine.render (work, cursor, at - cursor);
+                cursor = at;
+                if (lane.steps[(size_t) k] != stepOff)
+                    engine.trigger (lane.sample, increment, levelGain, sampleRate, loopSliceShape (*lane.sample, k, sampleRate));
+                else
+                    engine.release (sampleRate);
+            }
+            // Au tour suivant, la tranche 0 coupe ce qui joue encore : seul le fondu deborde.
+            engine.render (work, cursor, loopLength - cursor);
+            cursor = loopLength;
+            engine.release (sampleRate);
+        }
+        else
+        {
+            for (const auto& n : buildNotes (lane.steps, lane.pitchSemitones, swing, bars))
+            {
+                const int at = juce::jlimit (0, loopLength - 1, (int) std::round (n.startBeats * samplesPerBeat));
+                engine.render (work, cursor, at - cursor);
+                cursor = at;
+                engine.trigger (lane.sample, increment, levelGain * (float) n.velocity / 127.0f, sampleRate, shape);
+            }
         }
         engine.render (work, cursor, work.getNumSamples() - cursor);
 
@@ -309,6 +332,8 @@ namespace dovaky
             const auto& original = request.lanes[(size_t) laneIndex];
             if (original.muted || (! original.hasHits (request.bars) && laneIndex != rollLane))
                 continue;
+            if (buildup && original.loop)
+                continue;   // le build-up ne concerne que les pistes one-shot
             const auto role = buildup ? buildUpRole (request, laneIndex) : BuildUpRole::keep;
 
             const bool tuned = original.sample != nullptr && std::abs (original.tuneSemitones) >= 0.005f;
@@ -318,7 +343,20 @@ namespace dovaky
                                        : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars);
 
             juce::File sampleCopy;
-            if (lane.sample != nullptr && lane.sample->file.existsAsFile())
+            if (lane.loop && lane.sample != nullptr)
+            {
+                // Mode loop : piste audio dans Ableton, avec la boucle rendue au tempo du projet (tranches mutees comprises).
+                sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + lane.sample->file.getFileNameWithoutExtension()
+                                                                       + " (loop).wav"));
+                if (! writeWav (sampleCopy, renderLoop (lane, request.swing, request.bpm, request.sampleRate, request.bars, false),
+                                request.sampleRate))
+                {
+                    result.error = fr ("Écriture impossible : ") + sampleCopy.getFullPathName();
+                    return result;
+                }
+                result.sampleFiles.add (sampleCopy);
+            }
+            else if (lane.sample != nullptr && lane.sample->file.existsAsFile())
             {
                 const auto& src = lane.sample->file;
                 const bool shaped = lane.isShaped (request.bpm);
@@ -360,13 +398,16 @@ namespace dovaky
                 result.loopFiles.add (loopFile);
             }
 
-            const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
-            if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, clipBeats))
+            if (! lane.loop)
             {
-                result.error = fr ("Écriture impossible : ") + midiFile.getFullPathName();
-                return result;
+                const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
+                if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, clipBeats))
+                {
+                    result.error = fr ("Écriture impossible : ") + midiFile.getFullPathName();
+                    return result;
+                }
+                result.midiFiles.add (midiFile);
             }
-            result.midiFiles.add (midiFile);
 
             auto* t = new juce::DynamicObject();
             t->setProperty ("name", lane.name);
@@ -382,8 +423,16 @@ namespace dovaky
                 t->setProperty ("link", juce::var (link));
             }
             t->setProperty ("volumeDb", lane.volumeDb);
-            t->setProperty ("gainDb", lane.gainDb);
-            t->setProperty ("notes", notesToVar (notes));
+            if (lane.loop)
+            {
+                t->setProperty ("type", "audio");   // gain de normalisation deja dans le fichier
+                t->setProperty ("notes", juce::Array<juce::var>());
+            }
+            else
+            {
+                t->setProperty ("gainDb", lane.gainDb);
+                t->setProperty ("notes", notesToVar (notes));
+            }
             if (buildup)
                 t->setProperty ("buildupRole", role == BuildUpRole::roll ? "roll" : (role == BuildUpRole::cut ? "cut" : "keep"));
             tracks.add (juce::var (t));
