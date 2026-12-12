@@ -96,8 +96,11 @@ namespace dovaky
         libraryButton.onClick = [this]
         {
             libraryPanel = std::make_unique<LibraryPanel> (processor.getLibrary());
-            libraryPanel->onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DovakyBeatEditor> (this)]
-                                                                               { if (safe != nullptr) safe->libraryPanel.reset(); }); };
+            juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+            libraryPanel->onClose = [safe]
+            {
+                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->libraryPanel.reset(); });
+            };
             addAndMakeVisible (*libraryPanel);
             libraryPanel->setBounds (getLocalBounds());
         };
