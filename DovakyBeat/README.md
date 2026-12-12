@@ -128,6 +128,28 @@ de samples, pas seulement Splice.
 de lâcher, chaque fichier va sur sa propre piste. Le bouton **Dossier** ouvre l'export dans le Finder /
 l'Explorateur.
 
+### Build-up automatique
+
+À côté de « Créer les pistes », **Build-up** + le menu **4 / 8 / 16 mesures** fabrique une montée sur ton
+kit actuel, directement dans Ableton (script installé) :
+
+- **Roulement qui accélère** sur la caisse claire (ou le clap s'il n'y a pas de caisse claire) :
+  noires, croches, doubles puis triples croches, de plus en plus fort.
+- **Filtre qui s'ouvre** : un *Auto Filter* en passe-haut sur chaque piste, qui monte jusqu'à ~1,8 kHz.
+- **Reverb qui grossit** : une *Reverb* dont le Dry/Wet et la durée augmentent (pas sur kick / 808 /
+  basse, pour que le drop reste net).
+- **Pitch qui monte** : le roulement monte d'une octave (sur la seconde moitié en 8 et 16 mesures).
+- Kick, 808 et basse se taisent sur la dernière mesure (les 2 derniers temps en 4 mesures), et
+  **tout revient à zéro à la toute fin du clip** : le drop sonne exactement comme ton beat.
+
+Le script reprend les pistes déjà créées par Dovaky (même nom, même sample) et ne crée que celles qui
+manquent. Les clips vont dans une **nouvelle scène « Build-up N mesures »** juste après la scène
+sélectionnée : Live n'enregistre l'automation des effets que dans les clips de Session. Pour le
+mettre dans l'Arrangement, lance la scène avec l'enregistrement Arrangement activé. Hors du build-up,
+les effets ajoutés restent neutres (filtre tout en bas, reverb à 0 %) ; un nouveau build-up réutilise
+les mêmes effets (« Dovaky Filtre », « Dovaky Reverb »). Les effets s'ajoutent tout seuls à partir
+de Live 12.1, et par le navigateur sur les versions plus anciennes.
+
 ## Bon à savoir
 
 - **Splice n'a pas d'API publique** : le plugin ne parcourt pas le catalogue en ligne. Il travaille avec

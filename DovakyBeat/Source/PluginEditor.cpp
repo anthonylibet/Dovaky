@@ -182,6 +182,24 @@ namespace dovaky
         target.onChange = [this] { processor.setExportTarget (target.getSelectedId() == 2 ? "arrangement" : "session"); };
         addAndMakeVisible (target);
 
+        buildUpButton.setButtonText ("Build-up");
+        buildUpButton.setColour (juce::TextButton::buttonColourId, colours::panelLight);
+        buildUpButton.setTooltip (fr ("Crée dans Ableton une montée sur le kit actuel : roulement de caisse claire qui accélère, "
+                                      "filtre passe-haut qui s'ouvre, reverb qui grossit et pitch qui monte. "
+                                      "Tout revient à zéro à la fin du clip pour un drop propre."));
+        buildUpButton.onClick = [this]
+        {
+            processor.exportToAbleton (buildUpBarsForChoice (buildUpBars.getSelectedItemIndex()));
+            updateExportChips();
+        };
+        addAndMakeVisible (buildUpButton);
+
+        for (int i = 0; i < numBuildUpChoices; ++i)
+            buildUpBars.addItem (juce::String (buildUpBarsForChoice (i)) + " mesures", i + 1);
+        buildUpBars.setSelectedItemIndex (1, juce::dontSendNotification);
+        buildUpBars.setTooltip (fr ("Longueur du build-up"));
+        addAndMakeVisible (buildUpBars);
+
         status.setFont (juce::Font (juce::FontOptions (13.0f)));
         status.setColour (juce::Label::textColourId, colours::textDim);
         status.setJustificationType (juce::Justification::centredLeft);
@@ -446,9 +464,13 @@ namespace dovaky
         auto row = footer.removeFromTop (44);
         exportButton.setBounds (row.removeFromLeft (300));
         row.removeFromLeft (10);
-        target.setBounds (row.removeFromLeft (160).reduced (0, 6));
+        target.setBounds (row.removeFromLeft (150).reduced (0, 6));
         row.removeFromLeft (16);
-        bridgeStatus.setBounds (row.removeFromLeft (240));
+        buildUpButton.setBounds (row.removeFromLeft (100).reduced (0, 6));
+        row.removeFromLeft (6);
+        buildUpBars.setBounds (row.removeFromLeft (118).reduced (0, 6));
+        row.removeFromLeft (16);
+        bridgeStatus.setBounds (row.removeFromLeft (200));
         openFolderButton.setBounds (row.removeFromRight (90).reduced (0, 6));
         row.removeFromRight (8);
         audioChip.setBounds (row.removeFromRight (150));

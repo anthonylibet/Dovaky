@@ -412,6 +412,78 @@ public:
         expectEquals (noteOns, 16);
         expectWithinAbsoluteError (lastBeat, 15.0, 1e-9);
 
+        beginTest ("build-up : roulement qui accelere, kick coupe avant le drop");
+        {
+            LaneExport snare;
+            snare.category = catSnare;
+            const auto roll = buildUpNotes (snare, BuildUpRole::roll, 0.0f, 4, 8);   // 32 temps
+            // 8 noires + 16 croches + 32 doubles + 64 triples croches
+            expectEquals ((int) roll.size(), 8 + 16 + 32 + 64);
+            expectWithinAbsoluteError (roll.back().startBeats, 32.0 - 0.125, 1e-9);
+            expect (roll.front().velocity < 50 && roll.back().velocity > 120);
+            for (size_t i = 1; i < roll.size(); ++i)
+            {
+                expect (roll[i].velocity >= roll[i - 1].velocity);
+                expect (roll[i].startBeats > roll[i - 1].startBeats);
+            }
+
+            LaneExport kick;
+            kick.category = catKick;
+            kick.steps = defaultPattern()[0];
+            const auto cut = buildUpNotes (kick, BuildUpRole::cut, 0.0f, 4, 8);
+            const auto kept = buildUpNotes (kick, BuildUpRole::keep, 0.0f, 4, 8);
+            expectEquals ((int) kept.size(), 32);                 // la boucle de 4 mesures jouee 2 fois
+            expectEquals ((int) cut.size(), 28);                  // silence sur la derniere mesure
+            for (const auto& n : cut)
+                expect (n.startBeats < 28.0);
+            const auto shortCut = buildUpNotes (kick, BuildUpRole::cut, 0.0f, 4, 4);
+            expectEquals ((int) shortCut.size(), 14);             // 4 mesures : seulement 2 temps de silence
+
+            expectEquals (buildUpBarsForChoice (0), 4);
+            expectEquals (buildUpBarsForChoice (1), 8);
+            expectEquals (buildUpBarsForChoice (2), 16);
+        }
+
+        beginTest ("build-up : demande pour Ableton");
+        {
+            ExportRequest up = req;
+            up.exportRoot = dir.getChildFile ("ExportsBuildUp");
+            up.lanes[2].muted = false;
+            for (int l = 0; l < numLanes; ++l)
+                up.lanes[(size_t) l].category = defaultLaneCategory (l);
+            // une caisse claire sans aucun coup : elle sert quand meme au roulement
+            up.lanes[4].name = "Snare";
+            up.lanes[4].sample = req.lanes[0].sample;
+            up.buildupBars = 16;
+            expectEquals (pickRollLane (up), 4);
+
+            const auto res = exportBeat (up);
+            expect (res.ok, res.error);
+            expect (res.folder.getFileName().startsWith ("Build-up "));
+            expect (res.folder.getFileName().contains ("16 mesures"));
+            expectEquals (res.numTracks, 4);
+            expectEquals (res.loopFiles.size(), 0);
+            expect (res.midiFiles[0].getFileName().contains ("(build-up)"));
+
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals ((double) job["lengthBeats"], 64.0);
+            expectEquals ((int) job["buildup"]["bars"], 16);
+            expectEquals (job["buildup"]["effects"].size(), 4);
+            juce::StringArray roles;
+            for (int i = 0; i < job["tracks"].size(); ++i)
+                roles.add (job["tracks"][i]["name"].toString() + "=" + job["tracks"][i]["buildupRole"].toString());
+            expectEquals (roles.joinIntoString (","), juce::String ("Kick=cut,Clap=keep,Hat=keep,Snare=roll"));
+            expectEquals (job["tracks"][3]["notes"].size(), 16 + 32 + 64 + 128);
+
+            // sans caisse claire, le clap fait le roulement
+            ExportRequest noSnare = up;
+            noSnare.lanes[4].sample = nullptr;
+            expectEquals (pickRollLane (noSnare), 1);
+            expect (buildUpRole (noSnare, 1) == BuildUpRole::roll);
+            expect (buildUpRole (noSnare, 0) == BuildUpRole::cut);
+            expect (buildUpRole (noSnare, 2) == BuildUpRole::keep);
+        }
+
         beginTest ("rien a exporter");
         ExportRequest empty;
         empty.exportRoot = dir.getChildFile ("Exports2");

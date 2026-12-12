@@ -25,6 +25,7 @@ namespace dovaky
         bool muted = false;
         ShapeSettings shape;                    // debut, duree, fondu (editeur de forme)
         float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, applique au sample exporte)
+        int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
 
         bool hasHits (int bars = numBars) const;
         /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */
@@ -39,6 +40,7 @@ namespace dovaky
         float swing = 0.0f;                     // 0..1
         int bars = numBars;                     // longueur du motif : 1, 2 ou 4 mesures
         juce::String target = "session";        // "session" ou "arrangement"
+        int buildupBars = 0;                    // > 0 : build-up de 4 / 8 / 16 mesures au lieu du beat
         juce::File exportRoot;                  // dossier parent des exports
         juce::File jobsDir;                     // dossier surveille par le script Ableton (vide = pas de job)
     };
@@ -56,6 +58,15 @@ namespace dovaky
 
     /** Notes MIDI d'une piste ("bars" mesures), swing compris. Hauteur : C3 (60) + transposition. */
     std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing, int bars = numBars);
+
+    /** Build-up : chaque piste garde son motif ("keep"), se coupe avant le drop ("cut", kick / 808 / basse)
+        ou devient un roulement qui accelere ("roll", la snare ou a defaut le clap). */
+    enum class BuildUpRole { keep, cut, roll };
+    int pickRollLane (const ExportRequest& request);          // -1 si ni snare ni clap
+    BuildUpRole buildUpRole (const ExportRequest& request, int lane);
+    std::vector<NoteEvent> buildUpNotes (const LaneExport& lane, BuildUpRole role, float swing, int loopBars, int buildupBars);
+    constexpr int numBuildUpChoices = 3;
+    inline int buildUpBarsForChoice (int choice) { return choice <= 0 ? 4 : (choice == 1 ? 8 : 16); }
 
     bool writeMidiFile (const juce::File& file, const std::vector<NoteEvent>& notes, double bpm, const juce::String& trackName,
                         double lengthBeats = patternBeats);

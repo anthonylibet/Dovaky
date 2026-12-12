@@ -461,9 +461,10 @@ namespace dovaky
         database->getSettings().saveIfNeeded();
     }
 
-    ExportResult DovakyBeatProcessor::exportToAbleton()
+    ExportResult DovakyBeatProcessor::exportToAbleton (int buildupBars)
     {
         ExportRequest request;
+        request.buildupBars = buildupBars;
         request.bpm = hostBpm.load();
         request.sampleRate = currentSampleRate;
         request.swing = swingParam->load() / 100.0f;
@@ -498,6 +499,7 @@ namespace dovaky
             out.muted = muteParams[(size_t) l]->load() > 0.5f;
             out.shape = getShapeSettings (l);
             out.tuneSemitones = tuneShifts[(size_t) l].load();
+            out.category = lane.category;
         }
 
         // On abandonne une demande precedente restee sans reponse.
@@ -515,7 +517,10 @@ namespace dovaky
         pendingJob = lastExport.jobFile;
         jobPickedUp = false;
         pendingDeadline = juce::Time::getCurrentTime() + juce::RelativeTime::seconds (8.0);
-        setStatus (fr ("Fichiers prêts (") + juce::String (lastExport.numTracks) + fr (" pistes). En attente d'Ableton…"));
+        setStatus (buildupBars > 0
+                       ? fr ("Build-up de ") + juce::String (buildupBars) + fr (" mesures prêt (") + juce::String (lastExport.numTracks)
+                             + fr (" pistes). En attente d'Ableton…")
+                       : fr ("Fichiers prêts (") + juce::String (lastExport.numTracks) + fr (" pistes). En attente d'Ableton…"));
         return lastExport;
     }
 

@@ -113,7 +113,8 @@ namespace dovaky
         int getPlayStep() const { return playStep.load(); }
 
         //== Export vers Ableton ==================================================
-        ExportResult exportToAbleton();
+        /** buildupBars > 0 : build-up de 4 / 8 / 16 mesures (roulement, filtre, reverb, pitch) au lieu du beat. */
+        ExportResult exportToAbleton (int buildupBars = 0);
         juce::String getExportStatus() const { return exportStatus; }
         bool isWaitingForAbleton() const { return pendingJob != juce::File(); }
         const ExportResult& getLastExport() const { return lastExport; }

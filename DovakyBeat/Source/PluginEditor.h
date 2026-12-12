@@ -81,6 +81,8 @@ namespace dovaky
 
         juce::TextButton exportButton;
         juce::ComboBox target;
+        juce::TextButton buildUpButton;
+        juce::ComboBox buildUpBars;
         juce::Label status, bridgeStatus;
         int bridgeState = -1, bridgeCheckCountdown = 0;
         DragChip midiChip, audioChip;

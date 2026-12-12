@@ -12,14 +12,78 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "Ableton", "Dov
 import jobs  # noqa: E402
 
 
+class FakeEnvelope(object):
+    def __init__(self):
+        self.steps = []
+
+    def insert_step(self, time, length, value):
+        self.steps.append((time, length, value))
+
+    def value_at(self, time):
+        value = None
+        for start, length, v in self.steps:   # la derniere marche posee l'emporte
+            if start <= time < start + length:
+                value = v
+        return value
+
+
 class FakeClip(object):
     def __init__(self, length):
         self.length = length
         self.name = ""
         self.notes = None
+        self.envelopes = {}
 
     def set_notes(self, notes):
         self.notes = list(notes)
+
+    def automation_envelope(self, param):
+        return self.envelopes.get(id(param))
+
+    def create_automation_envelope(self, param):
+        self.envelopes[id(param)] = FakeEnvelope()
+        return self.envelopes[id(param)]
+
+    def envelope_for(self, param):
+        return self.envelopes.get(id(param))
+
+
+class FakeLiveParam(object):
+    def __init__(self, name, low, high, value, items=None, display=None):
+        self.name = name
+        self.min, self.max, self.value = low, high, value
+        self.value_items = items or []
+        self._display = display or (lambda v: "%.2f" % v)
+
+    def str_for_value(self, v):
+        return self._display(v)
+
+
+def hz_display(v):
+    # 0..1 en echelle log de 20 Hz a 20 kHz, comme un bouton de frequence
+    hz = 20.0 * (1000.0 ** v)
+    return "%.2f kHz" % (hz / 1000.0) if hz >= 1000.0 else "%d Hz" % int(round(hz))
+
+
+def seconds_display(v):
+    s = 0.2 * (300.0 ** v)   # 200 ms .. 60 s
+    return "%d ms" % int(round(s * 1000)) if s < 1.0 else "%.2f s" % s
+
+
+class FakeEffect(object):
+    def __init__(self, browser_name):
+        self.name = browser_name
+        if browser_name == "Auto Filter":
+            self.class_name = "AutoFilter"
+            self.parameters = [FakeLiveParam("Device On", 0, 1, 1),
+                               FakeLiveParam("Filter Type", 0, 3, 0, ["Lowpass", "Highpass", "Bandpass", "Notch"]),
+                               FakeLiveParam("Frequency", 0.0, 1.0, 0.8, display=hz_display),
+                               FakeLiveParam("Resonance", 0.0, 1.0, 0.2)]
+        else:
+            self.class_name = "Reverb"
+            self.parameters = [FakeLiveParam("Device On", 0, 1, 1),
+                               FakeLiveParam("Decay Time", 0.0, 1.0, 0.5, display=seconds_display),
+                               FakeLiveParam("Dry/Wet", 0.0, 1.0, 0.5)]
 
 
 class FakeSlot(object):
@@ -40,8 +104,10 @@ class FakeSlot(object):
 class FakeDevice(object):
     def __init__(self, sample):
         self.class_name = "OriginalSimpler"
+        self.name = "Simpler"
         self.sample = sample
         self.playback_mode = 0
+        self.parameters = [FakeLiveParam("Device On", 0, 1, 1), FakeLiveParam("Transpose", -48.0, 48.0, 0.0)]
 
 
 class FakeParam(object):
@@ -61,17 +127,35 @@ class FakeTrack(object):
         self.mixer_device = types.SimpleNamespace(volume=FakeParam())
 
 
+class FakeTrack12(FakeTrack):
+    """Live 12.1 et plus : insertion directe des devices."""
+
+    def insert_device(self, name):
+        device = FakeDevice(None) if name == "Simpler" else FakeEffect(name)
+        if name == "Simpler":
+            device.replace_sample = lambda path: setattr(device, "sample", path)
+        self.devices.append(device)
+        return device
+
+
 class FakeSong(object):
-    def __init__(self):
-        self.tracks = [FakeTrack("Dovaky Beat"), FakeTrack("Bass")]
-        self.scenes = ["s0", "s1", "s2"]
-        self.view = types.SimpleNamespace(selected_track=self.tracks[0], selected_scene="s1")
+    def __init__(self, track_class=FakeTrack):
+        self.track_class = track_class
+        self.tracks = [track_class("Dovaky Beat"), track_class("Bass")]
+        self.scenes = [types.SimpleNamespace(name="s%d" % i) for i in range(3)]
+        self.view = types.SimpleNamespace(selected_track=self.tracks[0], selected_scene=self.scenes[1])
         self.signature_numerator = 4
         self.signature_denominator = 4
         self.current_song_time = 0.0
 
     def create_midi_track(self, index):
-        self.tracks.insert(index, FakeTrack())
+        self.tracks.insert(index, self.track_class())
+
+    def create_scene(self, index):
+        self.scenes.insert(index, types.SimpleNamespace(name=""))
+        for track in self.tracks:
+            track.clip_slots.insert(index, FakeSlot())
+        return self.scenes[index]
 
 
 class FakeItem(object):
@@ -112,8 +196,20 @@ class FakeBrowser(object):
             return FakeItem("User Library", None, [])
         return FakeItem("User Library", None, self._scan(self.library_dir))
 
+    @property
+    def audio_effects(self):
+        # Live 12 range les effets par familles
+        return FakeItem("Audio Effects", None, [
+            FakeItem("Dynamics", None, [FakeItem("Compressor", "effect:Compressor")]),
+            FakeItem("EQ & Filters", None, [FakeItem("Auto Filter", "effect:Auto Filter")]),
+            FakeItem("Reverb & Delay", None, [FakeItem("Reverb", "effect:Reverb")])])
+
     def load_item(self, item):
-        self.song.view.selected_track.devices.append(FakeDevice(item.path))
+        track = self.song.view.selected_track
+        if item.path.startswith("effect:"):
+            track.devices.append(FakeEffect(item.path[len("effect:"):]))
+        else:
+            track.devices.append(FakeDevice(item.path))
 
 
 class BridgeTests(unittest.TestCase):
@@ -128,26 +224,32 @@ class BridgeTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def _write_job(self, target="session"):
+    def _write_job(self, target="session", buildup=None, job_id="123-abc", folder="Beat 1", names=("Kick", "Clap", "Hat")):
         tracks = []
-        for name, volume in (("Kick", 0.0), ("Clap", -6.0), ("Hat", 0.0)):
+        for name, volume in ((n, -6.0 if n == "Clap" else 0.0) for n in names):
             sample = os.path.join(self.export, "%s - test.wav" % name)
             with open(sample, "wb") as handle:
                 handle.write(b"RIFF")
-            tracks.append({"name": name, "color": 0xff5a36, "sample": sample, "sampleName": os.path.basename(sample),
-                           "volumeDb": volume, "notes": [[60, 0.0, 0.25, 127], [60, 1.0, 0.25, 100]]})
-        job = {"version": 1, "id": "123-abc", "folderName": "Beat 1", "bpm": 128, "lengthBeats": 16.0,
-               "target": target, "tracks": tracks}
-        with open(os.path.join(self.jobs_dir, "123-abc.json"), "w") as handle:
+            spec = {"name": name, "color": 0xff5a36, "sample": sample, "sampleName": os.path.basename(sample),
+                    "volumeDb": volume, "notes": [[60, 0.0, 0.25, 127], [60, 1.0, 0.25, 100]]}
+            if buildup:
+                spec["buildupRole"] = {"Kick": "cut", "Snare": "roll"}.get(name, "keep")
+            tracks.append(spec)
+        job = {"version": 1, "id": job_id, "folderName": folder, "bpm": 128,
+               "lengthBeats": buildup * 4.0 if buildup else 16.0, "target": target, "tracks": tracks}
+        if buildup:
+            job["buildup"] = {"bars": buildup, "effects": ["filter", "reverb", "pitch", "roll"]}
+        with open(os.path.join(self.jobs_dir, "%s.json" % job_id), "w") as handle:
             json.dump(job, handle)
 
-    def _run(self, delay_calls=5, target="session"):
-        self._write_job(target)
+    def _run(self, delay_calls=5, target="session", song=None, **job):
+        self._write_job(target, **job)
+        job_id = job.get("job_id", "123-abc")
         data, working = jobs.pick_next_job(self.jobs_dir)
         self.assertTrue(working.endswith(".working"))
-        self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "123-abc.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "%s.json" % job_id)))
 
-        song = FakeSong()
+        song = song or FakeSong()
         app = types.SimpleNamespace(browser=FakeBrowser(self.library, delay_calls, song))
         live = types.SimpleNamespace(Clip=types.SimpleNamespace())  # pas de MidiNoteSpecification -> set_notes
         runner = jobs.JobRunner(song, app, live, data, working, self.library, log=lambda m: None)
@@ -191,6 +293,91 @@ class BridgeTests(unittest.TestCase):
         song, runner = self._run(target="arrangement")
         self.assertIsNotNone(song.tracks[1].clip_slots[1].clip)
         self.assertTrue(any("Arrangement" in w for w in runner.warnings))
+
+    def _beat_then_buildup(self, track_class, bars=8):
+        song = FakeSong(track_class)
+        self._run(song=song)                                   # le beat : Kick, Clap, Hat
+        song, runner = self._run(song=song, buildup=bars, job_id="456-def", folder="Build-up 1",
+                                 names=("Kick", "Snare", "Hat"))
+        return song, runner
+
+    def _check_buildup(self, song, runner, bars):
+        length = bars * 4.0
+        names = [t.name for t in song.tracks]
+        # Kick et Hat sont repris, la caisse claire (pas dans le beat) est creee apres la piste selectionnee
+        self.assertEqual(names, ["Dovaky Beat", "Kick", "Snare", "Clap", "Hat", "Bass"])
+        self.assertEqual(len(runner.reused), 2)
+        self.assertEqual(len(runner.created), 1)
+
+        # nouvelle scene juste apres la scene selectionnee ; les clips du beat sont intacts
+        self.assertEqual(song.scenes[2].name, "Build-up %d mesures" % bars)
+        kick = song.tracks[1]
+        self.assertIsNotNone(kick.clip_slots[1].clip)
+        clip = kick.clip_slots[2].clip
+        self.assertEqual(clip.length, length)
+        self.assertIn("build-up", clip.name)
+
+        # Kick : filtre seulement (pas de reverb sur ce qui se coupe avant le drop)
+        self.assertEqual([d.name for d in kick.devices], ["Simpler", jobs.FILTER_DEVICE])
+        auto_filter = kick.devices[1]
+        kind, freq = auto_filter.parameters[1], auto_filter.parameters[2]
+        self.assertEqual(kind.value, 1)                        # Highpass
+        self.assertEqual(freq.value, freq.min)                 # transparent hors du build-up
+        envelope = clip.envelope_for(freq)
+        self.assertIsNotNone(envelope)
+        start, peak, end = envelope.value_at(0.0), envelope.value_at(length - 0.2), envelope.value_at(length - 0.01)
+        self.assertLess(start, 0.1)
+        self.assertIn("kHz", freq.str_for_value(peak))
+        self.assertAlmostEqual(jobs._parse_hz(freq.str_for_value(peak)), jobs.FILTER_PEAK_HZ, delta=150)
+        self.assertEqual(end, freq.min)                        # tout revient au neutre pour le drop
+
+        # Hat : filtre + reverb qui grossit
+        hat = song.tracks[4]
+        self.assertEqual([d.name for d in hat.devices], ["Simpler", jobs.FILTER_DEVICE, jobs.REVERB_DEVICE])
+        reverb = hat.devices[2]
+        decay, wet = reverb.parameters[1], reverb.parameters[2]
+        self.assertEqual(wet.value, wet.min)
+        hat_clip = hat.clip_slots[2].clip
+        wet_env = hat_clip.envelope_for(wet)
+        values = [wet_env.value_at(t) for t in (0.0, length / 2, length - 0.2)]
+        self.assertTrue(values[0] < values[1] < values[2])
+        self.assertAlmostEqual(values[2], jobs.REVERB_WET_PEAK, delta=0.05)
+        decay_env = hat_clip.envelope_for(decay)
+        self.assertAlmostEqual(jobs._parse_seconds(decay.str_for_value(decay_env.value_at(0.0))), 2.0, delta=0.3)
+        self.assertGreater(jobs._parse_seconds(decay.str_for_value(decay_env.value_at(length - 0.2))), 6.0)
+
+        # Snare : roulement dont le pitch monte d'une octave (seconde moitie sur 8 / 16 mesures)
+        snare = song.tracks[2]
+        transpose = snare.devices[0].parameters[1]
+        pitch = snare.clip_slots[2].clip.envelope_for(transpose)
+        if bars >= 8:
+            self.assertEqual(pitch.value_at(length / 2 - 1.0), 0.0)
+        else:
+            self.assertLess(pitch.value_at(1.0), 1.5)
+        self.assertAlmostEqual(pitch.value_at(length - 0.2), 12.0, delta=0.5)
+        self.assertEqual(pitch.value_at(length - 0.01), 0.0)
+
+        self.assertEqual(runner.buildup_tracks, 3)
+        self.assertIn("Build-up %d mesures" % bars, runner.summary())
+        self.assertEqual(runner.warnings, [])
+
+    def test_buildup_with_browser_effects(self):
+        song, runner = self._beat_then_buildup(FakeTrack, bars=8)
+        self._check_buildup(song, runner, 8)
+
+    def test_buildup_with_insert_device(self):
+        song, runner = self._beat_then_buildup(FakeTrack12, bars=4)
+        self._check_buildup(song, runner, 4)
+
+    def test_second_buildup_reuses_effects(self):
+        song, _ = self._beat_then_buildup(FakeTrack12, bars=16)
+        song.view.selected_scene = song.scenes[2]
+        song, runner = self._run(song=song, buildup=16, job_id="789-ghi", folder="Build-up 2",
+                                 names=("Kick", "Snare", "Hat"))
+        self.assertEqual(len(runner.created), 0)
+        self.assertEqual(song.scenes[3].name, "Build-up 16 mesures")
+        hat = song.tracks[4]
+        self.assertEqual([d.name for d in hat.devices], ["Simpler", jobs.FILTER_DEVICE, jobs.REVERB_DEVICE])
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))

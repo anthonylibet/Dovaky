@@ -54,6 +54,64 @@ namespace dovaky
         return out;
     }
 
+    int pickRollLane (const ExportRequest& request)
+    {
+        for (int wanted : { (int) catSnare, (int) catClap })
+            for (int l = 0; l < numLanes; ++l)
+            {
+                const auto& lane = request.lanes[(size_t) l];
+                if (lane.category == wanted && ! lane.muted && lane.sample != nullptr)
+                    return l;
+            }
+        return -1;
+    }
+
+    BuildUpRole buildUpRole (const ExportRequest& request, int lane)
+    {
+        if (lane == pickRollLane (request))
+            return BuildUpRole::roll;
+        const int c = request.lanes[(size_t) lane].category;
+        return (c == catKick || c == cat808 || c == catBass) ? BuildUpRole::cut : BuildUpRole::keep;
+    }
+
+    std::vector<NoteEvent> buildUpNotes (const LaneExport& lane, BuildUpRole role, float swing, int loopBars, int buildupBars)
+    {
+        std::vector<NoteEvent> notes;
+        const double total = buildupBars * stepsPerBar * beatsPerStep;
+
+        if (role == BuildUpRole::roll)
+        {
+            // Noires, croches, doubles, triples croches : un quart du build-up chacune, de plus en plus fort.
+            const double divisions[] = { 1.0, 0.5, 0.25, 0.125 };
+            const double segment = total / 4.0;
+            for (int s = 0; s < 4; ++s)
+                for (double t = s * segment; t < (s + 1) * segment - 1.0e-9; t += divisions[s])
+                {
+                    NoteEvent n;
+                    n.pitch = simplerRootNote + lane.pitchSemitones;
+                    n.startBeats = t;
+                    n.durationBeats = divisions[s] * 0.5;
+                    n.velocity = juce::jlimit (1, 127, juce::roundToInt (45.0 + 82.0 * std::pow (t / total, 1.3)));
+                    notes.push_back (n);
+                }
+            return notes;
+        }
+
+        const auto base = buildNotes (lane.steps, lane.pitchSemitones, swing, loopBars);
+        const double loopBeats = beatsForBars (loopBars);
+        const double cutFrom = total - (buildupBars >= 8 ? 4.0 : 2.0);   // kick / basse se taisent juste avant le drop
+        for (double offset = 0.0; offset < total - 1.0e-9; offset += loopBeats)
+            for (auto n : base)
+            {
+                n.startBeats += offset;
+                if (n.startBeats >= total - 1.0e-9 || (role == BuildUpRole::cut && n.startBeats >= cutFrom - 1.0e-9))
+                    continue;
+                n.durationBeats = juce::jmin (n.durationBeats, total - n.startBeats);
+                notes.push_back (n);
+            }
+        return notes;
+    }
+
     LaneExport applyTuning (const LaneExport& lane)
     {
         LaneExport out = lane;
@@ -231,7 +289,11 @@ namespace dovaky
 
         const auto now = juce::Time::getCurrentTime();
         const auto bpmText = juce::String (request.bpm, std::abs (request.bpm - std::round (request.bpm)) < 0.01 ? 0 : 1);
-        const auto folderName = "Beat " + now.formatted ("%Y-%m-%d %Hh%Mm%S") + " - " + bpmText + " BPM";
+        const bool buildup = request.buildupBars > 0;
+        const auto folderName = (buildup ? "Build-up " : "Beat ") + now.formatted ("%Y-%m-%d %Hh%Mm%S") + " - "
+                              + (buildup ? juce::String (request.buildupBars) + " mesures - " : juce::String()) + bpmText + " BPM";
+        const double clipBeats = buildup ? request.buildupBars * stepsPerBar * beatsPerStep : beatsForBars (request.bars);
+        const int rollLane = buildup ? pickRollLane (request) : -1;
 
         result.folder = request.exportRoot.getChildFile (safeFileName (folderName));
         if (! result.folder.createDirectory())
@@ -242,15 +304,18 @@ namespace dovaky
 
         juce::Array<juce::var> tracks;
 
-        for (const auto& original : request.lanes)
+        for (int laneIndex = 0; laneIndex < numLanes; ++laneIndex)
         {
-            if (original.muted || ! original.hasHits (request.bars))
+            const auto& original = request.lanes[(size_t) laneIndex];
+            if (original.muted || (! original.hasHits (request.bars) && laneIndex != rollLane))
                 continue;
+            const auto role = buildup ? buildUpRole (request, laneIndex) : BuildUpRole::keep;
 
             const bool tuned = original.sample != nullptr && std::abs (original.tuneSemitones) >= 0.005f;
             const auto lane = applyTuning (original);
 
-            const auto notes = buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars);
+            const auto notes = buildup ? buildUpNotes (lane, role, request.swing, request.bars, request.buildupBars)
+                                       : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars);
 
             juce::File sampleCopy;
             if (lane.sample != nullptr && lane.sample->file.existsAsFile())
@@ -279,7 +344,10 @@ namespace dovaky
                     }
                 }
                 result.sampleFiles.add (sampleCopy);
+            }
 
+            if (lane.sample != nullptr && lane.sample->file.existsAsFile() && ! buildup)
+            {
                 const auto loopFile = result.folder.getChildFile (safeFileName (lane.name + " (boucle " + bpmText + " BPM).wav"));
                 if (! writeWav (loopFile, renderLoop (lane, request.swing, request.bpm, request.sampleRate, request.bars), request.sampleRate))
                 {
@@ -289,8 +357,8 @@ namespace dovaky
                 result.loopFiles.add (loopFile);
             }
 
-            const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + ".mid"));
-            if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, beatsForBars (request.bars)))
+            const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
+            if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, clipBeats))
             {
                 result.error = fr ("Écriture impossible : ") + midiFile.getFullPathName();
                 return result;
@@ -304,6 +372,8 @@ namespace dovaky
             t->setProperty ("sampleName", sampleCopy.getFileName());
             t->setProperty ("volumeDb", lane.volumeDb);
             t->setProperty ("notes", notesToVar (notes));
+            if (buildup)
+                t->setProperty ("buildupRole", role == BuildUpRole::roll ? "roll" : (role == BuildUpRole::cut ? "cut" : "keep"));
             tracks.add (juce::var (t));
         }
 
@@ -325,7 +395,14 @@ namespace dovaky
             job->setProperty ("name", folderName);
             job->setProperty ("folderName", result.folder.getFileName());
             job->setProperty ("bpm", request.bpm);
-            job->setProperty ("lengthBeats", beatsForBars (request.bars));
+            job->setProperty ("lengthBeats", clipBeats);
+            if (buildup)
+            {
+                auto* b = new juce::DynamicObject();
+                b->setProperty ("bars", request.buildupBars);
+                b->setProperty ("effects", juce::Array<juce::var> { "filter", "reverb", "pitch", "roll" });
+                job->setProperty ("buildup", juce::var (b));
+            }
             job->setProperty ("target", request.target);
             job->setProperty ("tracks", tracks);
 
