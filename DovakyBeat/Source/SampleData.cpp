@@ -1,4 +1,5 @@
 #include "SampleData.h"
+#include "Tuning.h"
 
 namespace dovaky
 {
@@ -25,6 +26,14 @@ namespace dovaky
             return nullptr;
 
         return data;
+    }
+
+    float SampleData::detectedPitch (bool bass)
+    {
+        auto& cached = bass ? bassPitch : voicePitch;
+        if (cached.load() < -1.5f)
+            cached = dovaky::detectPitch (buffer, sampleRate, bass);
+        return cached.load();
     }
 
     VoiceShape makeVoiceShape (const ShapeSettings& settings, double bpm, double outputSampleRate,

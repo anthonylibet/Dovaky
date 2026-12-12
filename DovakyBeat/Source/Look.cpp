@@ -155,6 +155,37 @@ namespace dovaky
                 break;
             }
 
+            case Icon::filter:
+            {
+                // entonnoir
+                p.startNewSubPath (box.getX(), box.getY() + s * 0.08f);
+                p.lineTo (box.getRight(), box.getY() + s * 0.08f);
+                p.lineTo (box.getCentreX() + s * 0.12f, box.getCentreY() + s * 0.05f);
+                p.lineTo (box.getCentreX() + s * 0.12f, box.getBottom());
+                p.lineTo (box.getCentreX() - s * 0.12f, box.getBottom() - s * 0.14f);
+                p.lineTo (box.getCentreX() - s * 0.12f, box.getCentreY() + s * 0.05f);
+                p.closeSubPath();
+                g.fillPath (p);
+                break;
+            }
+
+            case Icon::tune:
+            {
+                // une croche : tete, hampe, crochet
+                const float headW = s * 0.46f, headH = s * 0.34f;
+                const auto head = juce::Rectangle<float> (headW, headH).withCentre ({ box.getX() + s * 0.32f, box.getBottom() - headH * 0.5f });
+                p.addEllipse (head);
+                p.applyTransform (juce::AffineTransform::rotation (-0.35f, head.getCentreX(), head.getCentreY()));
+                g.fillPath (p);
+                const float stemX = head.getRight() - s * 0.04f;
+                g.drawLine (stemX, head.getCentreY() - s * 0.02f, stemX, box.getY(), 1.7f);
+                juce::Path flag;
+                flag.startNewSubPath (stemX, box.getY());
+                flag.quadraticTo (stemX + s * 0.05f, box.getY() + s * 0.3f, box.getRight(), box.getY() + s * 0.48f);
+                g.strokePath (flag, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                break;
+            }
+
             case Icon::folder:
             {
                 p.addRoundedRectangle (box.withTrimmedTop (s * 0.2f), 2.0f);

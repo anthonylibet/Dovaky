@@ -7,7 +7,7 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 2;
+        constexpr int cacheVersion = 3;   // 3 : tonalite Splice
 
         double maxSecondsFor (int category, bool spliceOneShot)
         {
@@ -405,6 +405,9 @@ namespace dovaky
         if (e.styles.isEmpty())
             e.styles = detectStyles (file.getParentDirectory().getRelativePathFrom (root));
 
+        if (info != nullptr)
+            e.key = info->key;
+
         // Tags : ceux de Splice + mots descriptifs du nom
         if (info != nullptr)
             for (auto& t : info->tags)
@@ -583,6 +586,8 @@ namespace dovaky
                     o->setProperty ("tg", toVar (c.entry.tags));
                     o->setProperty ("src", c.entry.source);
                     o->setProperty ("d", c.entry.seconds);
+                    if (c.entry.key.isNotEmpty())
+                        o->setProperty ("k", c.entry.key);
                 }
                 files.add (juce::var (o));
             }
@@ -620,6 +625,7 @@ namespace dovaky
                 c.entry.tags = fromVar (f.getProperty ("tg", {}));
                 c.entry.source = f.getProperty ("src", "nom").toString();
                 c.entry.seconds = (float) (double) f.getProperty ("d", 0.0);
+                c.entry.key = f.getProperty ("k", "").toString();
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }

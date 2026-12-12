@@ -5,6 +5,7 @@
 #include "SampleData.h"
 #include "SampleDatabase.h"
 #include "BeatExporter.h"
+#include "Tuning.h"
 
 namespace dovaky
 {
@@ -83,6 +84,27 @@ namespace dovaky
 
         SampleDatabase& getDatabase() { return *database; }
 
+        //== Accordage sur la tonalite du projet ====================================
+        struct TuningInfo
+        {
+            bool available = false;   // piste accordable (kick, 808, tom, voix avec un son)
+            bool enabled = false;     // bouton allume
+            bool ok = false;          // on a pu calculer un decalage
+            float shift = 0.0f;       // demi-tons
+            juce::String description; // infobulle
+        };
+        bool isTuned (int lane) const { return tuneParams[(size_t) lane]->load() > 0.5f; }
+        void setTuned (int lane, bool on);
+        TuningInfo getTuningInfo (int lane) const { return tuningInfos[(size_t) lane]; }
+        float getTuneShift (int lane) const { return tuneShifts[(size_t) lane].load(); }
+        /** Tonalite utilisee : reglee dans le plugin, ou lue dans Ableton (Auto). */
+        MusicalKey getProjectKey (bool& fromAbleton) const;
+        MusicalKey getAbletonKey() const;
+        /** Lit la tonalite que le script Ableton ecrit dans son fichier temoin. */
+        void readAbletonKey (const juce::File& jobsDir);
+        /** Recalcule les decalages d'accordage (thread message ; appele par le timer). */
+        void refreshTuning();
+
         //== Transport ============================================================
         double getHostBpm() const { return hostBpm.load(); }
         /** Longueur du motif joue et exporte : 1, 2 ou 4 mesures. */
@@ -136,6 +158,12 @@ namespace dovaky
                                                    lenMsParams {}, startParams {}, curveParams {};
         std::atomic<float>* swingParam = nullptr;
         std::atomic<float>* lengthParam = nullptr;
+        std::atomic<float>* keyParam = nullptr;
+        std::array<std::atomic<float>*, numLanes> tuneParams {};
+        std::array<std::atomic<float>, numLanes> tuneShifts {};    // lu par le thread audio
+        std::array<TuningInfo, numLanes> tuningInfos;              // thread message
+        std::atomic<int> abletonKeyCode { -1 };                    // note + 12 si mineur, -1 = inconnue
+        int timerTicks = 0;
 
         double currentSampleRate = 44100.0;
         std::atomic<double> hostBpm { 120.0 };

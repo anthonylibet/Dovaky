@@ -13,7 +13,7 @@ class DovakyBeatBridge(ControlSurface):
     """Control Surface sans materiel : sert uniquement a executer les demandes du plugin."""
 
     POLL_EVERY_TICKS = 3        # update_display est appele ~10 fois par seconde
-    HEARTBEAT_EVERY_TICKS = 20  # ~2 s
+    HEARTBEAT_EVERY_TICKS = 10  # ~1 s
 
     def __init__(self, c_instance):
         ControlSurface.__init__(self, c_instance)
@@ -24,7 +24,7 @@ class DovakyBeatBridge(ControlSurface):
         self._user_library = jobs.user_library_directory(__file__)
         jobs.ensure_directory(self._jobs_dir)
         self._live_version = self._version_text()
-        jobs.write_heartbeat(self._jobs_dir, self._live_version)
+        self._heartbeat()
         self.log_message("Dovaky Beat: surveille %s (User Library : %s)" % (self._jobs_dir, self._user_library))
         self.show_message("Dovaky Beat : pont actif")
 
@@ -33,6 +33,10 @@ class DovakyBeatBridge(ControlSurface):
         self._job = None
         jobs.remove_heartbeat(self._jobs_dir)
         ControlSurface.disconnect(self)
+
+    def _heartbeat(self):
+        root, scale = jobs.song_key(self.song())
+        jobs.write_heartbeat(self._jobs_dir, self._live_version, root, scale)
 
     @staticmethod
     def _version_text():
@@ -46,7 +50,7 @@ class DovakyBeatBridge(ControlSurface):
         ControlSurface.update_display(self)
         self._ticks += 1
         if self._ticks % self.HEARTBEAT_EVERY_TICKS == 0:
-            jobs.write_heartbeat(self._jobs_dir, self._live_version)
+            self._heartbeat()
         try:
             if self._steps is None:
                 if self._ticks % self.POLL_EVERY_TICKS == 0:

@@ -850,6 +850,204 @@ public:
 
 static SamePackTests samePackTests;
 
+//==============================================================================
+class TuningTests : public juce::UnitTest
+{
+public:
+    TuningTests() : juce::UnitTest ("Accordage sur la tonalite du projet") {}
+
+    /** Sinus (avec harmoniques si voice) qui s'eteint lentement. */
+    static juce::AudioBuffer<float> tone (double hz, double seconds, double rate, bool harmonics, double decay = 3.0)
+    {
+        const int length = (int) (seconds * rate);
+        juce::AudioBuffer<float> b (1, length);
+        for (int i = 0; i < length; ++i)
+        {
+            const double t = i / rate, w = juce::MathConstants<double>::twoPi * hz * t;
+            double v = std::sin (w);
+            if (harmonics)
+                v = 0.6 * v + 0.3 * std::sin (2 * w) + 0.15 * std::sin (3 * w);
+            b.setSample (0, i, (float) (0.8 * v * std::exp (-t * decay) * juce::jmin (1.0, t * 1000.0)));
+        }
+        return b;
+    }
+
+    static juce::File writeWav (const juce::File& file, const juce::AudioBuffer<float>& b, double rate)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (file), rate, 1, 24, {}, 0));
+        if (w != nullptr)
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        return file;
+    }
+
+    /** Frequence par comptage des passages a zero (montants) sur [from, to[. */
+    static double zeroCrossingHz (const juce::AudioBuffer<float>& b, int from, int to, double rate)
+    {
+        int first = -1, last = -1, count = 0;
+        for (int i = from + 1; i < to; ++i)
+            if (b.getSample (0, i - 1) < 0.0f && b.getSample (0, i) >= 0.0f)
+            {
+                if (first < 0) first = i; else ++count;
+                last = i;
+            }
+        return count > 0 ? count * rate / (last - first) : 0.0;
+    }
+
+    void runTest() override
+    {
+        beginTest ("lire une tonalite (Splice, nom de fichier, Live)");
+        expectEquals (parseKey ("c#").pitchClass, 1);
+        expect (parseKey ("A min").minor);
+        expectEquals (parseKey ("Bb minor").pitchClass, 10);
+        expect (! parseKey ("C").modeKnown);
+        auto k = keyFromFileName ("Vox_Hey_Am_120.wav");
+        expect (k.valid() && k.pitchClass == 9 && k.minor);
+        expectEquals (keyFromFileName ("808 Bass - F#.wav").pitchClass, 6);
+        k = keyFromFileName ("Bass in G minor.wav");
+        expect (k.pitchClass == 7 && k.minor);
+        k = keyFromFileName ("Synth_Bb_min.wav");
+        expect (k.pitchClass == 10 && k.minor);
+        expectEquals (keyFromFileName ("Em_Vocal_Chop.wav").pitchClass, 4);
+        expect (! keyFromFileName ("Kick_B_02.wav").valid(), "une lettre seule = variante, pas une tonalite");
+        expect (! keyFromFileName ("FM_Kick.wav").valid());
+        expect (! keyFromFileName ("Clap_Tight.wav").valid());
+        expect (! keyFromFileName ("Ebow_Lead.wav").valid());
+        k = keyFromLive (2, "Dorian");
+        expect (k.pitchClass == 2 && k.minor);
+        expect (! keyFromLive (0, "Major").minor);
+        expectEquals (keyChoiceNames().size(), numKeyChoices);
+        expect (keyForChoice (20).pitchClass == 9 && keyForChoice (20).minor);   // "A mineur"
+        expect (! keyForChoice (0).valid());
+        expect (isTunableCategory (catKick) && isTunableCategory (catVocal) && ! isTunableCategory (catHat));
+
+        beginTest ("detection de hauteur");
+        expectWithinAbsoluteError (detectPitch (tone (55.0, 0.8, 44100.0, false), 44100.0, true), 33.0f, 0.15f);     // A1
+        expectWithinAbsoluteError (detectPitch (tone (220.0, 1.0, 48000.0, true), 48000.0, false), 57.0f, 0.15f);    // A3
+        expectWithinAbsoluteError (detectPitch (tone (311.13, 1.0, 44100.0, true), 44100.0, false), 63.0f, 0.15f);   // D#4
+        {
+            juce::AudioBuffer<float> noise (1, 44100);
+            juce::Random r (3);
+            for (int i = 0; i < noise.getNumSamples(); ++i)
+                noise.setSample (0, i, (r.nextFloat() * 2.0f - 1.0f) * std::exp (-i / 8000.0f));
+            expect (detectPitch (noise, 44100.0, false) < 0.0f, "un bruit n'a pas de note");
+        }
+
+        beginTest ("decalage calcule");
+        {
+            bool ok = false;
+            juce::String why;
+            SamplePitchInfo kick;
+            kick.detectedMidi = 33.0f;                          // A
+            expectWithinAbsoluteError (tuningShift (kick, catKick, keyForChoice (2), ok, why), 3.0f, 1e-4f);   // C mineur : +3
+            expect (ok);
+            expectWithinAbsoluteError (tuningShift (kick, catKick, keyForChoice (15), ok, why), -2.0f, 1e-4f); // G majeur : -2
+            kick.detectedMidi = 33.3f;
+            expectWithinAbsoluteError (tuningShift (kick, catKick, keyForChoice (19), ok, why), -0.3f, 1e-4f); // A : corrige les cents
+
+            SamplePitchInfo vox;
+            vox.key = parseKey ("Am");
+            expectWithinAbsoluteError (tuningShift (vox, catVocal, keyForChoice (1), ok, why), 0.0f, 1e-4f);   // relative de C majeur
+            expectWithinAbsoluteError (tuningShift (vox, catVocal, keyForChoice (6), ok, why), 5.0f, 1e-4f);   // D mineur : +5
+            vox = {};
+            vox.detectedMidi = 61.3f;                           // C# +30 cents, projet C majeur -> D (+0,7)
+            expectWithinAbsoluteError (tuningShift (vox, catVocal, keyForChoice (1), ok, why), 0.7f, 1e-4f);
+
+            tuningShift (kick, catHat, keyForChoice (1), ok, why);
+            expect (! ok);
+            tuningShift (kick, catKick, MusicalKey {}, ok, why);
+            expect (! ok, "tonalite inconnue");
+        }
+
+        const auto dir = juce::File::createTempFile ("dovaky-tune");
+        dir.createDirectory();
+
+        beginTest ("le kick joue vraiment a la bonne hauteur");
+        {
+            DovakyBeatProcessor proc;
+            FakeHead head;
+            head.playing = false;
+            proc.setPlayHead (&head);
+            proc.prepareToPlay (48000.0, 512);
+            expect (proc.loadSample (0, writeWav (dir.getChildFile ("Kick_Sub.wav"), tone (55.0, 1.0, 48000.0, false, 1.0), 48000.0)));
+            auto setParam = [&] (const juce::String& id, float value)
+            {
+                auto* param = proc.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (value));
+            };
+            setParam ("key", 2.0f);                             // C mineur
+            proc.refreshTuning();
+            expect (proc.getTuningInfo (0).available);
+            expect (! proc.getTuningInfo (0).enabled);
+            expectEquals (proc.getTuneShift (0), 0.0f, "bouton eteint : pas de changement");
+            proc.setTuned (0, true);
+            expectWithinAbsoluteError (proc.getTuneShift (0), 3.0f, 0.1f);
+            expect (! proc.getTuningInfo (1).available, "piste Clap : pas d'accordage");
+
+            juce::AudioBuffer<float> out (2, 24000);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, firstLaneMidiNote, (juce::uint8) 127), 0);
+            proc.processBlock (out, midi);
+            expectWithinAbsoluteError (zeroCrossingHz (out, 2000, 24000, 48000.0), 55.0 * std::pow (2.0, 3.0 / 12.0), 0.8);
+
+            beginTest ("tonalite lue dans Ableton (fichier temoin du script)");
+            const auto jobs = dir.getChildFile ("Jobs");
+            jobs.createDirectory();
+            jobs.getChildFile ("bridge.alive").replaceWithText ("{\"time\": 1, \"live\": \"12.1\", \"root_note\": 2, \"scale_name\": \"Dorian\"}");
+            setParam ("key", 0.0f);                             // Auto
+            proc.readAbletonKey (jobs);
+            bool fromAbleton = false;
+            const auto key = proc.getProjectKey (fromAbleton);
+            expect (fromAbleton);
+            expect (key.pitchClass == 2 && key.minor);
+            proc.refreshTuning();
+            expectWithinAbsoluteError (proc.getTuneShift (0), 5.0f, 0.1f);   // A -> D
+            jobs.getChildFile ("bridge.alive").setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::minutes (5));
+            proc.readAbletonKey (jobs);
+            proc.refreshTuning();
+            expect (! proc.getProjectKey (fromAbleton).valid(), "script arrete : tonalite inconnue");
+            expectEquals (proc.getTuneShift (0), 0.0f);
+        }
+
+        beginTest ("export : sample accorde");
+        {
+            LaneExport lane;
+            SampleData::Ptr data = new SampleData();
+            data->sampleRate = 48000.0;
+            data->buffer = tone (100.0, 1.0, 48000.0, false, 0.5);
+            lane.sample = data;
+            lane.tuneSemitones = 12.0f;
+            lane.shape.startMs = 100.0;
+            const auto tuned = applyTuning (lane);
+            expectEquals (tuned.sample->buffer.getNumSamples(), 24000);
+            expectWithinAbsoluteError (tuned.shape.startMs, 50.0, 1e-6);
+            expectWithinAbsoluteError (zeroCrossingHz (tuned.sample->buffer, 0, 20000, 48000.0), 200.0, 1.0);
+            expect (applyTuning (LaneExport {}).sample == nullptr);
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            ExportRequest req;
+            req.bpm = 120.0;
+            req.sampleRate = 48000.0;
+            req.bars = 1;
+            req.exportRoot = dir.getChildFile ("Exports");
+            auto& kick = req.lanes[0];
+            kick.name = "Kick";
+            kick.sample = SampleData::load (writeWav (dir.getChildFile ("Kick_A.wav"), tone (55.0, 0.5, 48000.0, false), 48000.0), formats);
+            kick.tuneSemitones = 3.0f;
+            kick.steps[0] = stepOn;
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            if (res.sampleFiles.size() == 1)
+                expect (res.sampleFiles[0].getFileName().contains (fr ("(accordé)")), res.sampleFiles[0].getFileName());
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static TuningTests tuningTests;
+
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
 /** Sons synthetiques (kick = sinus qui descend, autres = bruit qui s'eteint) pour des formes d'onde credibles. */
@@ -896,8 +1094,11 @@ static int snapshot (const juce::File& png, SnapshotView view)
     proc.setPattern (pattern);
     proc.setLocked (2, true);
     proc.setSamePack (0, true);
+    proc.setTuned (0, true);
+    proc.setFilter (1, "punchy");
     for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "length", 1.0f },
-                              { "l1_start", 8.0f }, { "l1_curve", (float) curveFast } })
+                              { "l1_start", 8.0f }, { "l1_curve", (float) curveFast },
+                              { "key", 20.0f } })
     {
         auto* param = proc.apvts.getParameter (id);
         param->setValueNotifyingHost (param->convertTo0to1 (value));

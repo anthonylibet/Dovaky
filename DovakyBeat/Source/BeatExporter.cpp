@@ -54,6 +54,37 @@ namespace dovaky
         return out;
     }
 
+    LaneExport applyTuning (const LaneExport& lane)
+    {
+        LaneExport out = lane;
+        out.tuneSemitones = 0.0f;
+        if (lane.sample == nullptr || std::abs (lane.tuneSemitones) < 0.005f)
+            return out;
+
+        const double ratio = pitchToRatio (lane.tuneSemitones);   // > 1 : plus aigu, donc plus court
+        const auto& src = lane.sample->buffer;
+        const int length = juce::jmax (1, (int) std::ceil (src.getNumSamples() / ratio));
+        SampleData::Ptr tuned = new SampleData();
+        tuned->file = lane.sample->file;
+        tuned->sampleRate = lane.sample->sampleRate;
+        tuned->buffer.setSize (src.getNumChannels(), length);
+        tuned->buffer.clear();
+
+        // On ajoute quelques zeros a la fin pour que l'interpolateur ne lise pas hors du sample.
+        juce::AudioBuffer<float> padded (src.getNumChannels(), src.getNumSamples() + 8);
+        padded.clear();
+        for (int ch = 0; ch < src.getNumChannels(); ++ch)
+        {
+            padded.copyFrom (ch, 0, src, ch, 0, src.getNumSamples());
+            juce::LagrangeInterpolator interpolator;
+            interpolator.process (ratio, padded.getReadPointer (ch), tuned->buffer.getWritePointer (ch), length);
+        }
+
+        out.sample = tuned;
+        out.shape.startMs /= ratio;   // le debut etait en temps du sample d'origine
+        return out;
+    }
+
     std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing, int bars)
     {
         std::vector<NoteEvent> notes;
@@ -211,10 +242,13 @@ namespace dovaky
 
         juce::Array<juce::var> tracks;
 
-        for (const auto& lane : request.lanes)
+        for (const auto& original : request.lanes)
         {
-            if (lane.muted || ! lane.hasHits (request.bars))
+            if (original.muted || ! original.hasHits (request.bars))
                 continue;
+
+            const bool tuned = original.sample != nullptr && std::abs (original.tuneSemitones) >= 0.005f;
+            const auto lane = applyTuning (original);
 
             const auto notes = buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars);
 
@@ -222,10 +256,12 @@ namespace dovaky
             if (lane.sample != nullptr && lane.sample->file.existsAsFile())
             {
                 const auto& src = lane.sample->file;
-                if (lane.isShaped (request.bpm))
+                const bool shaped = lane.isShaped (request.bpm);
+                if (shaped || tuned)
                 {
-                    // Son raccourci / avec fondu : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
-                    const auto suffix = juce::String (" (forme).wav");
+                    // Son faconne et/ou accorde : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
+                    const auto suffix = shaped && tuned ? fr (" (forme, accordé).wav")
+                                                        : (tuned ? fr (" (accordé).wav") : juce::String (" (forme).wav"));
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
                     if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
                     {

@@ -16,6 +16,10 @@ namespace dovaky
 
         double lengthSeconds() const { return sampleRate > 0 ? buffer.getNumSamples() / sampleRate : 0.0; }
 
+        /** Hauteur detectee (note MIDI, -1 = rien trouve), calculee a la premiere demande (thread message). */
+        float detectedPitch (bool bass);
+        std::atomic<float> bassPitch { -2.0f }, voicePitch { -2.0f };   // -2 = pas encore calcule
+
         /** Charge un fichier audio (20 s max). Renvoie nullptr en cas d'echec. */
         static Ptr load (const juce::File& file, juce::AudioFormatManager& formats);
     };

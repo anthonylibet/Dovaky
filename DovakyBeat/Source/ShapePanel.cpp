@@ -33,7 +33,7 @@ namespace dovaky
         g.length = g.sample->buffer.getNumSamples();
         g.bpm = juce::jmax (1.0, processor.getHostBpm());
         if (auto* pitch = processor.apvts.getRawParameterValue (DovakyBeatProcessor::paramId (lane, "pitch")))
-            g.ratio = pitchToRatio (pitch->load());
+            g.ratio = pitchToRatio (pitch->load() + processor.getTuneShift (lane));
 
         // Forme calculee a la frequence du sample : un echantillon "de sortie" = "ratio" echantillons sources.
         const auto settings = processor.getShapeSettings (lane);

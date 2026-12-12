@@ -120,6 +120,22 @@ namespace dovaky
         lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "length", lengthBox);
         addAndMakeVisible (lengthBox);
 
+        keyLabel.setText (fr ("TONALITÉ"), juce::dontSendNotification);
+        keyLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        keyLabel.setColour (juce::Label::textColourId, colours::textDim);
+        addAndMakeVisible (keyLabel);
+
+        keyBox.addItemList (keyChoiceNames(), 1);
+        keyBox.setTooltip (fr ("Tonalité du projet, pour le bouton « Accorder » (croche) des kicks, 808, toms et voix. "
+                               "Auto : celle réglée dans Ableton (Live 11 et plus, avec le script DovakyBeat)."));
+        keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "key", keyBox);
+        keyBox.onChange = [this] { processor.refreshTuning(); updateKeyStatus(); };
+        addAndMakeVisible (keyBox);
+
+        keyStatus.setFont (juce::Font (juce::FontOptions (12.0f)));
+        keyStatus.setMinimumHorizontalScale (0.75f);
+        addAndMakeVisible (keyStatus);
+
         barLabel.setText ("MESURE", juce::dontSendNotification);
         barLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
         barLabel.setColour (juce::Label::textColourId, colours::textDim);
@@ -197,6 +213,7 @@ namespace dovaky
 
         setSize (1320, 760);
         updateBridgeStatus();
+        updateKeyStatus();
         shownBars = -1;
         updateLoopLength();
         refreshAll();
@@ -271,9 +288,31 @@ namespace dovaky
         updateExportChips();
     }
 
+    void DovakyBeatEditor::updateKeyStatus()
+    {
+        bool fromAbleton = false;
+        const auto key = processor.getProjectKey (fromAbleton);
+        juce::String text;
+        if (! fromAbleton)
+            text = {};
+        else if (key.valid())
+            text = fr ("→ ") + key.name();
+        else
+            text = fr ("→ inconnue (script Ableton absent)");
+        if (keyStatus.getText() != text)
+        {
+            keyStatus.setText (text, juce::dontSendNotification);
+            keyStatus.setColour (juce::Label::textColourId, key.valid() ? colours::text : colours::textDim);
+            keyStatus.setTooltip (key.valid() ? fr ("Tonalité réglée dans Ableton (sélecteur Scale / Gamme de Live)")
+                                              : fr ("Ableton n'a pas donné de tonalité : choisis-la dans la liste, "
+                                                    "ou installe le script DovakyBeat (Live 11 et plus)."));
+        }
+    }
+
     void DovakyBeatEditor::timerCallback()
     {
         updateLoopLength();
+        updateKeyStatus();
         for (auto* laneComponent : laneComponents)
             laneComponent->updateShapeIndicator();
 
@@ -385,6 +424,12 @@ namespace dovaky
         copyBarButton.setBounds (bars.removeFromLeft (200));
         bars.removeFromLeft (8);
         clearButton.setBounds (bars.removeFromLeft (90));
+
+        keyStatus.setBounds (bars.removeFromRight (190));
+        bars.removeFromRight (6);
+        keyBox.setBounds (bars.removeFromRight (150));
+        bars.removeFromRight (6);
+        keyLabel.setBounds (bars.removeFromRight (74));
 
         r.removeFromTop (12);
         auto footer = r.removeFromBottom (86);

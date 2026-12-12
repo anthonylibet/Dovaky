@@ -212,6 +212,27 @@ class HeartbeatTests(unittest.TestCase):
         finally:
             shutil.rmtree(folder)
 
+    def test_heartbeat_carries_song_key(self):
+        class Song(object):
+            root_note = 9
+            scale_name = "Minor"
+
+        class OldSong(object):
+            pass
+
+        self.assertEqual(jobs.song_key(Song()), (9, "Minor"))
+        self.assertEqual(jobs.song_key(OldSong()), (None, None))
+        folder = tempfile.mkdtemp()
+        try:
+            self.assertTrue(jobs.write_heartbeat(folder, "12.1.0", 9, "Minor"))
+            self.assertTrue(jobs.write_heartbeat(folder, "12.1.0", 9, "Minor"))   # remplace le fichier existant
+            with open(os.path.join(folder, jobs.HEARTBEAT_FILE)) as handle:
+                data = json.loads(handle.read())
+            self.assertEqual(data["root_note"], 9)
+            self.assertEqual(data["scale_name"], "Minor")
+        finally:
+            shutil.rmtree(folder)
+
 
 if __name__ == "__main__":
     unittest.main()

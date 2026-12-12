@@ -52,6 +52,8 @@ namespace dovaky
 
     private:
         void rebuildStyles();
+        void openFilter();
+        void updateTuneButton();
 
         DovakyBeatProcessor& processor;
         const int lane;
@@ -65,9 +67,10 @@ namespace dovaky
                    dice { IconButton::Icon::dice,     fr ("Sample au hasard (dans ce style)") },
                    play { IconButton::Icon::play,     fr ("Écouter") },
                    lock { IconButton::Icon::lock,     fr ("Verrouiller : le kit au hasard ne change pas ce son") },
-                   samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") };
+                   samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") },
+                   filterButton { IconButton::Icon::filter, fr ("Filtre par mots") },
+                   tune { IconButton::Icon::tune, fr ("Accorder sur la tonalité du projet") };
         juce::TextButton mute { "M" };
-        juce::TextEditor filter;
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel, shapeLabel;
         WaveThumbnail thumbnail;

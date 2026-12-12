@@ -19,6 +19,7 @@ namespace dovaky
         juce::StringArray tags;      // tags Splice + mots descriptifs du nom
         juce::String source;         // "splice" si les tags viennent de l'app Splice, sinon "nom"
         float seconds = 0.0f;
+        juce::String key;            // tonalite donnee par Splice ("C#", "Am"...), vide sinon
     };
 
     /** Statistiques affichees dans le panneau Bibliotheque. */

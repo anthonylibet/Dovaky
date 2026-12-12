@@ -34,7 +34,10 @@ namespace dovaky
             lenMsParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "lenms"));
             startParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "start"));
             curveParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "curve"));
+            tuneParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "tune"));
+            tuneShifts[(size_t) l] = 0.0f;
         }
+        keyParam = apvts.getRawParameterValue ("key");
         swingParam = apvts.getRawParameterValue ("swing");
         lengthParam = apvts.getRawParameterValue ("length");
 
@@ -88,7 +91,12 @@ namespace dovaky
                 curves.add (juce::String::fromUTF8 (fadeCurveName (c)));
             layout.add (std::make_unique<juce::AudioParameterChoice> (
                 juce::ParameterID { paramId (l, "curve"), 3 }, name + " Courbe du fondu", curves, curveLinear));
+            layout.add (std::make_unique<juce::AudioParameterBool> (
+                juce::ParameterID { paramId (l, "tune"), 4 }, name + " Accorder", false));
         }
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { "key", 4 }, fr ("Tonalité"), keyChoiceNames(), 0));
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { "length", 2 }, "Longueur du motif",
@@ -139,7 +147,7 @@ namespace dovaky
             }
             if (samples[(size_t) l] != nullptr)
                 increments[(size_t) l] = samples[(size_t) l]->sampleRate / currentSampleRate
-                                         * pitchToRatio (pitchParams[(size_t) l]->load());
+                                         * pitchToRatio (pitchParams[(size_t) l]->load() + tuneShifts[(size_t) l].load());
             if (samples[(size_t) l] != nullptr)
                 shapes[(size_t) l] = makeVoiceShape (getShapeSettings (l), blockBpm, currentSampleRate,
                                                      samples[(size_t) l]->sampleRate,
@@ -306,6 +314,7 @@ namespace dovaky
         l.category = category;
         l.style.clear();
         randomSample (lane);
+        refreshTuning();
         sendChangeMessage();
     }
 
@@ -327,6 +336,7 @@ namespace dovaky
         }
         l.file = file;
         autoKitDone = true;
+        refreshTuning();
         sendChangeMessage();
         return true;
     }
@@ -487,6 +497,7 @@ namespace dovaky
             out.volumeDb = volumeParams[(size_t) l]->load();
             out.muted = muteParams[(size_t) l]->load() > 0.5f;
             out.shape = getShapeSettings (l);
+            out.tuneSemitones = tuneShifts[(size_t) l].load();
         }
 
         // On abandonne une demande precedente restee sans reponse.
@@ -514,8 +525,103 @@ namespace dovaky
         sendChangeMessage();
     }
 
+    void DovakyBeatProcessor::setTuned (int lane, bool on)
+    {
+        if (auto* param = apvts.getParameter (paramId (lane, "tune")))
+            param->setValueNotifyingHost (on ? 1.0f : 0.0f);
+        refreshTuning();
+    }
+
+    MusicalKey DovakyBeatProcessor::getAbletonKey() const
+    {
+        const int code = abletonKeyCode.load();
+        MusicalKey k;
+        if (code >= 0)
+        {
+            k.pitchClass = code % 12;
+            k.minor = code >= 12;
+            k.modeKnown = true;
+        }
+        return k;
+    }
+
+    MusicalKey DovakyBeatProcessor::getProjectKey (bool& fromAbleton) const
+    {
+        const int choice = (int) std::round (keyParam->load());
+        fromAbleton = choice == 0;
+        return fromAbleton ? getAbletonKey() : keyForChoice (choice);
+    }
+
+    void DovakyBeatProcessor::readAbletonKey (const juce::File& jobsDir)
+    {
+        int code = -1;
+        if (isAbletonBridgeAlive (jobsDir))
+        {
+            const auto json = juce::JSON::parse (jobsDir.getChildFile ("bridge.alive").loadFileAsString());
+            if (json.hasProperty ("root_note"))
+            {
+                const auto key = keyFromLive ((int) json["root_note"], json["scale_name"].toString());
+                if (key.valid())
+                    code = key.pitchClass + (key.minor ? 12 : 0);
+            }
+        }
+        abletonKeyCode = code;
+    }
+
+    void DovakyBeatProcessor::refreshTuning()
+    {
+        bool fromAbleton = false;
+        const auto project = getProjectKey (fromAbleton);
+        const auto keyText = project.valid() ? project.name() + (fromAbleton ? fr (", lue dans Ableton") : juce::String())
+                                             : fr ("inconnue");
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            TuningInfo info;
+            info.enabled = isTuned (l);
+            const auto sample = getSample (l);
+            const int category = lanes[(size_t) l].category;
+
+            if (sample == nullptr || ! isTunableCategory (category))
+            {
+                info.description = fr ("Accorder sur la tonalité du projet : pour les kicks, 808, toms et voix");
+            }
+            else
+            {
+                info.available = true;
+                SamplePitchInfo pitch;
+                SampleEntry entry;
+                if (database->getEntry (lanes[(size_t) l].file, entry) && entry.key.isNotEmpty())
+                    pitch.key = parseKey (entry.key);
+                if (! pitch.key.valid())
+                    pitch.key = keyFromFileName (lanes[(size_t) l].file.getFileName());
+                if (! pitch.key.valid())
+                    pitch.detectedMidi = sample->detectedPitch (isBassTuningCategory (category));
+
+                juce::String reason;
+                info.shift = tuningShift (pitch, category, project, info.ok, reason);
+                const auto shiftText = (info.shift >= 0.0f ? "+" : "") + juce::String (info.shift, 1).replaceCharacter ('.', ',')
+                                     + fr (" demi-ton");
+                if (! info.ok)
+                    info.description = fr ("Accorder : impossible pour ce son (") + reason + ")";
+                else if (info.enabled)
+                    info.description = fr ("Accordé sur ") + keyText + " : " + shiftText + "\n" + reason;
+                else
+                    info.description = fr ("Accorder sur la tonalité du projet (") + keyText + fr (") : ") + shiftText + "\n" + reason;
+            }
+
+            tuneShifts[(size_t) l] = info.enabled && info.ok ? info.shift : 0.0f;
+            tuningInfos[(size_t) l] = info;
+        }
+    }
+
     void DovakyBeatProcessor::timerCallback()
     {
+        // Tonalite d'Ableton (fichier temoin du script) chaque seconde, accordage a chaque tick.
+        if (timerTicks++ % 4 == 0)
+            readAbletonKey (jobsDirectory());
+        refreshTuning();
+
         // Libere les samples qui ne sont plus utilises par personne (ni piste, ni voix).
         for (int i = pool.size(); --i >= 0;)
             if (pool.getObjectPointerUnchecked (i)->getReferenceCount() == 1)

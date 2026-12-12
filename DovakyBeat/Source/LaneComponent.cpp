@@ -87,6 +87,88 @@ namespace dovaky
     }
 
     //==============================================================================
+    namespace
+    {
+        /** Petite fenetre du filtre par mots (ouverte par le bouton entonnoir). */
+        class FilterPopup : public juce::Component
+        {
+        public:
+            FilterPopup (const juce::String& text, juce::Colour colour)
+            {
+                title.setText (fr ("Filtre par mots"), juce::dontSendNotification);
+                title.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+                title.setColour (juce::Label::textColourId, colour);
+                addAndMakeVisible (title);
+
+                help.setText (fr ("Ne garde que les sons dont les tags ou le chemin contiennent tous ces mots "
+                                  "(ex. punchy 909). Entrée : un son au hasard."), juce::dontSendNotification);
+                help.setFont (juce::Font (juce::FontOptions (12.0f)));
+                help.setColour (juce::Label::textColourId, colours::textDim);
+                help.setJustificationType (juce::Justification::topLeft);
+                addAndMakeVisible (help);
+
+                editor.setText (text, juce::dontSendNotification);
+                editor.setTextToShowWhenEmpty (fr ("punchy, 909, analog…"), colours::textDim);
+                editor.setFont (juce::Font (juce::FontOptions (14.0f)));
+                editor.onTextChange = [this] { if (onChange) onChange (editor.getText()); };
+                editor.onReturnKey = [this] { if (onReturn) onReturn(); dismiss(); };
+                editor.onEscapeKey = [this] { dismiss(); };
+                addAndMakeVisible (editor);
+
+                clear.setButtonText (fr ("Effacer"));
+                clear.onClick = [this] { editor.setText ({}, juce::sendNotification); editor.grabKeyboardFocus(); };
+                addAndMakeVisible (clear);
+                setSize (330, 128);
+            }
+
+            std::function<void (const juce::String&)> onChange;
+            std::function<void()> onReturn;
+
+            void visibilityChanged() override
+            {
+                if (isShowing())
+                    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::TextEditor> (&editor)]
+                                                     { if (safe != nullptr) safe->grabKeyboardFocus(); });
+            }
+
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (4);
+                title.setBounds (r.removeFromTop (20));
+                r.removeFromTop (4);
+                auto row = r.removeFromTop (30);
+                clear.setBounds (row.removeFromRight (74));
+                row.removeFromRight (6);
+                editor.setBounds (row);
+                r.removeFromTop (6);
+                help.setBounds (r);
+            }
+
+        private:
+            void dismiss()
+            {
+                if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
+                    box->dismiss();
+            }
+
+            juce::Label title, help;
+            juce::TextEditor editor;
+            juce::TextButton clear;
+        };
+    }
+
+    void LaneComponent::openFilter()
+    {
+        auto popup = std::make_unique<FilterPopup> (processor.getFilter (lane), colour);
+        juce::Component::SafePointer<LaneComponent> safe (this);
+        popup->onChange = [safe] (const juce::String& text)
+        {
+            if (safe != nullptr) { safe->processor.setFilter (safe->lane, text); safe->refresh(); }
+        };
+        popup->onReturn = [safe] { if (safe != nullptr) { safe->processor.randomSample (safe->lane); safe->refresh(); } };
+        juce::CallOutBox::launchAsynchronously (std::move (popup), filterButton.getScreenBounds(), nullptr);
+    }
+
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
         : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), thumbnail (p, laneIndex), grid (p, laneIndex)
     {
@@ -137,18 +219,19 @@ namespace dovaky
         for (auto* b : { &prev, &next, &dice, &play, &lock })
             addAndMakeVisible (*b);
 
+        filterButton.onClick = [this] { openFilter(); };
+        addAndMakeVisible (filterButton);
+
+        tune.setIconColour (colour);
+        tune.setClickingTogglesState (true);
+        tune.onClick = [this] { processor.setTuned (lane, tune.getToggleState()); updateTuneButton(); };
+        addAndMakeVisible (tune);
+
         mute.setClickingTogglesState (true);
         mute.setTooltip ("Mute");
         mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff4d6d));
         addAndMakeVisible (mute);
 
-        filter.setTextToShowWhenEmpty (fr ("filtre : punchy, 909…"), colours::textDim);
-        filter.setFont (juce::Font (juce::FontOptions (12.5f)));
-        filter.setText (processor.getFilter (lane), juce::dontSendNotification);
-        filter.setTooltip (fr ("Ne garder que les sons dont les tags ou le chemin contiennent tous ces mots"));
-        filter.onTextChange = [this] { processor.setFilter (lane, filter.getText()); refresh(); };
-        filter.onReturnKey = [this] { processor.randomSample (lane); };
-        addAndMakeVisible (filter);
 
         for (auto* s : { &volume, &pitch })
         {
@@ -265,13 +348,26 @@ namespace dovaky
             ? fr ("Rester dans le même pack (son hors bibliothèque : pack inconnu)")
             : fr ("Rester dans le pack « ") + pack + fr (" » : ◀ ▶ et 🎲 ne choisissent que dans ce pack")
               + (processor.isSamePack (lane) && total > 0 ? fr (" (") + juce::String (total) + fr (" sons)") : juce::String()));
-        if (filter.getText() != processor.getFilter (lane) && ! filter.hasKeyboardFocus (true))
-            filter.setText (processor.getFilter (lane), juce::dontSendNotification);
+        const auto words = processor.getFilter (lane).trim();
+        filterButton.setToggleState (words.isNotEmpty(), juce::dontSendNotification);
+        filterButton.setTooltip (words.isEmpty() ? fr ("Filtre par mots (ex. punchy, 909)")
+                                                 : fr ("Filtre : « ") + words + fr (" » (clic pour modifier)"));
+        updateTuneButton();
+    }
+
+    void LaneComponent::updateTuneButton()
+    {
+        const auto info = processor.getTuningInfo (lane);
+        tune.setEnabled (info.available || info.enabled);
+        if (tune.getToggleState() != info.enabled)
+            tune.setToggleState (info.enabled, juce::dontSendNotification);
+        tune.setTooltip (info.description);
     }
 
     void LaneComponent::updateShapeIndicator()
     {
         thumbnail.refreshIfChanged();
+        updateTuneButton();
     }
 
     void LaneComponent::paint (juce::Graphics& g)
@@ -327,21 +423,21 @@ namespace dovaky
         top.removeFromRight (6);
         position.setBounds (top.removeFromRight (56));
         top.removeFromRight (4);
-        samePack.setBounds (top.removeFromRight (28));
+        tune.setBounds (top.removeFromRight (28));
         top.removeFromRight (6);
         sampleName.setBounds (top);
 
         left.removeFromTop (6);
         auto bottom = left.removeFromTop (rowH);
-        for (auto* b : { &prev, &next, &dice, &play, &lock })
+        for (juce::Component* b : { &prev, &next, &dice, &samePack, &play, &lock })
         {
             b->setBounds (bottom.removeFromLeft (30));
             bottom.removeFromLeft (4);
         }
         bottom.removeFromLeft (4);
-        style.setBounds (bottom.removeFromLeft (128));
-        bottom.removeFromLeft (6);
-        filter.setBounds (bottom);
+        filterButton.setBounds (bottom.removeFromRight (30));
+        bottom.removeFromRight (6);
+        style.setBounds (bottom);
     }
 
     bool LaneComponent::isInterestedInFileDrag (const juce::StringArray& files)

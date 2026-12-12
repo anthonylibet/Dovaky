@@ -87,12 +87,38 @@ def write_result(jobs_dir, job_id, ok, message, warnings):
 HEARTBEAT_FILE = "bridge.alive"
 
 
-def write_heartbeat(jobs_dir, live_version=""):
-    """Fichier temoin mis a jour toutes les 2 s : le plugin affiche alors "Ableton connecte"."""
+def song_key(song):
+    """Tonalite du projet Live (Live 11 et plus) : (note de base 0-11, nom de la gamme), ou (None, None)."""
+    try:
+        root = int(song.root_note)
+        scale = str(song.scale_name)
+        if 0 <= root <= 11:
+            return root, scale
+    except Exception:
+        pass
+    return None, None
+
+
+def write_heartbeat(jobs_dir, live_version="", root_note=None, scale_name=None):
+    """Fichier temoin mis a jour chaque seconde : le plugin affiche alors "Ableton connecte"
+    et lit la tonalite du projet (pour accorder kicks et voix)."""
     try:
         ensure_directory(jobs_dir)
-        with open(os.path.join(jobs_dir, HEARTBEAT_FILE), "w") as handle:
-            handle.write(json.dumps({"time": time.time(), "live": live_version}))
+        data = {"time": time.time(), "live": live_version}
+        if root_note is not None:
+            data["root_note"] = root_note
+            data["scale_name"] = scale_name or ""
+        path = os.path.join(jobs_dir, HEARTBEAT_FILE)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as handle:
+            handle.write(json.dumps(data))
+        replace = getattr(os, "replace", None)   # Python 3 : remplacement atomique, meme sous Windows
+        if replace is not None:
+            replace(tmp, path)
+        else:
+            if os.path.exists(path):
+                os.remove(path)
+            os.rename(tmp, path)
         return True
     except Exception:
         return False

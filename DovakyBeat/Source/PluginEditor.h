@@ -49,6 +49,7 @@ namespace dovaky
         void refreshAll();
         void updateExportChips();
         void updateBridgeStatus();
+        void updateKeyStatus();
         void updateLoopLength();
 
         DovakyBeatProcessor& processor;
@@ -70,6 +71,10 @@ namespace dovaky
         juce::Label barLabel;
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
+
+        juce::Label keyLabel, keyStatus;
+        juce::ComboBox keyBox;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment;
         int currentBar = 0;
 
         juce::OwnedArray<LaneComponent> laneComponents;

@@ -24,6 +24,7 @@ namespace dovaky
         float volumeDb = 0.0f;
         bool muted = false;
         ShapeSettings shape;                    // debut, duree, fondu (editeur de forme)
+        float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, applique au sample exporte)
 
         bool hasHits (int bars = numBars) const;
         /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */
@@ -64,6 +65,8 @@ namespace dovaky
 
     /** Le sample de la piste avec sa duree et son fondu appliques (a sa frequence d'origine). */
     juce::AudioBuffer<float> renderShapedSample (const LaneExport& lane, double bpm);
+    /** Copie de la piste avec un sample re-echantillonne a la bonne hauteur (accordage), forme ajustee. */
+    LaneExport applyTuning (const LaneExport& lane);
 
     /** Rendu audio de "bars" mesures exactement ; la queue des sons qui depasse est rebouclee au debut. */
     juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars = numBars);
