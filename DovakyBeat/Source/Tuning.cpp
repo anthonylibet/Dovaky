@@ -198,7 +198,7 @@ namespace dovaky
             mono.push_back (sum / (float) (decimation * buffer.getNumChannels()));
         }
 
-        const double minHz = bass ? 28.0 : 70.0, maxHz = bass ? 220.0 : 1000.0;
+        const double minHz = bass ? 28.0 : 70.0, maxHz = bass ? 300.0 : 1000.0;
         const int maxTau = (int) (rate / minHz), minTau = juce::jmax (2, (int) (rate / maxHz));
         const int window = juce::jmax (maxTau * 2, (int) (rate * (bass ? 0.09 : 0.04)));
         const int hop = juce::jmax (1, window / 4);
@@ -286,7 +286,7 @@ namespace dovaky
         ok = false;
         if (! isTunableCategory (category))
         {
-            reason = fr ("seulement pour les kicks, 808, toms et voix");
+            reason = fr ("seulement pour les kicks, 808, toms, basses et voix");
             return 0.0f;
         }
         if (! project.valid())

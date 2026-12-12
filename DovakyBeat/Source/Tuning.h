@@ -36,13 +36,13 @@ namespace dovaky
     /** Pistes qu'on peut accorder : sons avec une vraie hauteur. */
     inline bool isTunableCategory (int category)
     {
-        return category == catKick || category == cat808 || category == catTom || category == catVocal;
+        return category == catKick || category == cat808 || category == catTom || category == catBass || category == catVocal;
     }
-    /** Kick / 808 / tom : on cherche la fondamentale grave et on l'accorde sur la tonique. */
-    inline bool isBassTuningCategory (int category) { return category == catKick || category == cat808 || category == catTom; }
+    /** Kick / 808 / tom / basse : on cherche la fondamentale grave et on l'accorde sur la tonique. */
+    inline bool isBassTuningCategory (int category) { return category == catKick || category == cat808 || category == catTom || category == catBass; }
 
     /** Hauteur dominante d'un son, en note MIDI (fractionnaire), ou -1 si on ne trouve rien de stable.
-        bass = vrai : 28..220 Hz, apres l'attaque (kick, 808, tom) ; sinon 70..1000 Hz (voix). */
+        bass = vrai : 28..300 Hz, apres l'attaque (kick, 808, tom, basse) ; sinon 70..1000 Hz (voix). */
     float detectPitch (const juce::AudioBuffer<float>& buffer, double sampleRate, bool bass);
 
     /** Ce qu'on sait de la hauteur d'un sample. */

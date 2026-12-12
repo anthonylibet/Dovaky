@@ -6,7 +6,7 @@ namespace dovaky
 {
     namespace
     {
-        /** C1 (36) = piste 1, C#1 = piste 2... F1 (41) = piste 6. */
+        /** C1 (36) = piste 1, C#1 = piste 2... F#1 (42) = piste 7. */
         int laneForMidiNote (int note)
         {
             const int lane = note - firstLaneMidiNote;
@@ -584,7 +584,7 @@ namespace dovaky
 
             if (sample == nullptr || ! isTunableCategory (category))
             {
-                info.description = fr ("Accorder sur la tonalité du projet : pour les kicks, 808, toms et voix");
+                info.description = fr ("Accorder sur la tonalité du projet : pour les kicks, 808, toms, basses et voix");
             }
             else
             {

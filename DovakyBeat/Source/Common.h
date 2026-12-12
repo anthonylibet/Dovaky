@@ -10,7 +10,7 @@ namespace dovaky
     /** Texte UTF-8 (accents) -> juce::String. */
     inline juce::String fr (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 
-    constexpr int numLanes     = 6;                       // 3 pistes Kick / Clap / Hat + 3 libres
+    constexpr int numLanes     = 7;                       // 3 pistes Kick / Clap / Hat + 3 libres + Basse
     constexpr int stepsPerBar  = 16;
     constexpr int numBars      = 4;
     constexpr int numSteps     = stepsPerBar * numBars;   // 64 pas = 4 mesures de 4/4 (longueur maximale)
@@ -82,13 +82,14 @@ namespace dovaky
 
     using Pattern = std::array<std::array<uint8_t, numSteps>, numLanes>;
 
-    /** Types de one-shots de batterie reconnus par la bibliotheque. */
+    /** Types de one-shots reconnus par la bibliotheque (batterie, 808, basse, voix, FX). */
     enum Category
     {
         catKick = 0, catClap, catSnare, catRim, catHat, catOpenHat,
         catHats,          // regroupement : hats fermes + ouverts (jamais attribue a un son)
         catShaker,
         catPerc, catTom, catCymbal, cat808, catFx, catVocal,
+        catBass,          // one-shots de basse (synthe, reese, sub...) hors 808
         numCategories
     };
 
@@ -107,7 +108,7 @@ namespace dovaky
             { "hats", "Hats", "Hats (tous)" },
             { "shaker", "Shaker", "Shaker" }, { "perc", "Perc", "Perc" },
             { "tom", "Tom", "Tom" }, { "cymbal", "Cymbale", "Cymbale" }, { "808", "808", "808" }, { "fx", "FX", "FX" },
-            { "vocal", "Voix", "Voix" },
+            { "vocal", "Voix", "Voix" }, { "bass", "Basse", "Basse" },
         };
         return infos[juce::jlimit (0, numCategories - 1, category)];
     }
@@ -131,13 +132,13 @@ namespace dovaky
     /** Categorie par defaut de chaque piste. */
     inline int defaultLaneCategory (int lane)
     {
-        static const int defaults[numLanes] = { catKick, catClap, catHat, catOpenHat, catSnare, catPerc };
+        static const int defaults[numLanes] = { catKick, catClap, catHat, catOpenHat, catSnare, catPerc, catBass };
         return defaults[juce::jlimit (0, numLanes - 1, lane)];
     }
 
     inline juce::Colour laneColour (int lane)
     {
-        static const juce::uint32 colours[numLanes] = { 0xffff5a36, 0xffffc23d, 0xff3dd6ff, 0xff7be38a, 0xffc77dff, 0xffff7eb6 };
+        static const juce::uint32 colours[numLanes] = { 0xffff5a36, 0xffffc23d, 0xff3dd6ff, 0xff7be38a, 0xffc77dff, 0xffff7eb6, 0xff5b8cff };
         return juce::Colour (colours[juce::jlimit (0, numLanes - 1, lane)]);
     }
 

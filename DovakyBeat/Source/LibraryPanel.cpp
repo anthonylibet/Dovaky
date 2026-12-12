@@ -18,7 +18,7 @@ namespace dovaky
         styleLabel (title, 20.0f, colours::text, true);
         addAndMakeVisible (title);
 
-        help.setText (fr ("Le plugin analyse tes dossiers (Splice par défaut) et trie les one-shots de batterie : kick, clap, snare, "
+        help.setText (fr ("Le plugin analyse tes dossiers (Splice par défaut) et trie les one-shots (batterie, basses, voix) : kick, clap, snare, "
                           "hats, percs, 808… Les boucles sont ignorées. Pour les sons téléchargés avec l'app Splice, il reprend "
                           "les tags et le genre de Splice ; sinon il déduit le style du nom de la banque. Rescan automatique "
                           "toutes les 30 s : un son téléchargé dans Splice apparaît tout seul."),

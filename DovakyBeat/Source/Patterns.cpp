@@ -95,6 +95,25 @@ namespace dovaky
                 bar[0] = stepOn;
                 break;
 
+            case catBass:
+                if (chance (0.5f))
+                {
+                    // basse a contretemps (electro / house) : entre les coups de kick
+                    for (int s = 2; s < stepsPerBar; s += 4)
+                        bar[(size_t) s] = s == 2 ? stepAccent : stepOn;
+                    if (chance (0.5f)) bar[3] = stepOn;
+                    if (chance (0.4f)) bar[11] = stepOn;
+                }
+                else
+                {
+                    // basse syncopee : un coup fort sur le 1, puis des croches decalees
+                    bar[0] = stepAccent;
+                    for (int s = 3; s < stepsPerBar; ++s)
+                        if (chance (s % 4 == 3 ? 0.5f : (s % 2 == 0 ? 0.25f : 0.1f)))
+                            bar[(size_t) s] = stepOn;
+                }
+                break;
+
             default: // rim, perc, tom, 808, voix : quelques coups bien places
                 for (int s = 0; s < stepsPerBar; ++s)
                     if (chance (s % 2 == 1 ? 0.18f : 0.1f)) bar[(size_t) s] = stepOn;

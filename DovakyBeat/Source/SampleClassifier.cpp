@@ -56,6 +56,30 @@ namespace dovaky
             return false;
         }
 
+        /** Un mot "basse" qui n'est pas un morceau de nom de style ("future bass", "bass house", "drum and bass"). */
+        bool hasBassWord (const juce::StringArray& t)
+        {
+            if (has (t, { "loop", "loops", "bassline", "basslines", "bassdrum" }))
+                return false;
+            if (has (t, { "synthbass", "subbass", "reese", "bassshot", "basse" }))
+                return true;
+            for (int i = 0; i < t.size(); ++i)
+            {
+                if (t[i] != "bass" && t[i] != "basses")
+                    continue;
+                const auto previous = i > 0 ? t[i - 1] : juce::String();
+                const auto beforePrevious = i > 1 ? t[i - 2] : juce::String();
+                const auto next = i + 1 < t.size() ? t[i + 1] : juce::String();
+                const bool genre = previous == "future" || previous == "uk" || previous == "ghetto" || previous == "drum"
+                                || previous == "drums" || previous == "jungle"
+                                || ((previous == "and" || previous == "n") && (beforePrevious == "drum" || beforePrevious == "drums"))
+                                || next == "house" || next == "music" || next == "drum";
+                if (! genre)
+                    return true;
+            }
+            return false;
+        }
+
         int classifyTokens (const juce::StringArray& t)
         {
             const bool open = has (t, { "open", "opened", "oh", "ohh", "ohat", "openhat", "openhh", "openhihat" });
@@ -74,10 +98,14 @@ namespace dovaky
             if (has (t, { "perc", "percs", "percussion", "conga", "congas", "bongo", "bongos", "cowbell", "clave",
                           "claves", "woodblock", "block", "timbale", "timbales", "tabla", "guiro", "cabasa", "triangle",
                           "snap", "snaps", "fingersnap", "click", "tick", "knock", "zap" }))      return catPerc;
-            if (has (t, { "808", "808s", "sub" }) && ! has (t, { "loop" }))                   return cat808;
+            if (has (t, { "808", "808s" }) && ! has (t, { "loop" }))                         return cat808;
             if (has (t, { "fx", "sfx", "riser", "risers", "impact", "impacts", "sweep", "sweeps", "uplifter",
                           "downlifter", "whoosh", "noise", "reverse", "rev", "transition" }))  return catFx;
             if (has (t, { "vox", "vocal", "vocals", "chant", "chants", "shout", "shouts", "adlib", "adlibs", "voice" })) return catVocal;
+            // Basse : pas quand "bass" fait partie d'un nom de style (Future Bass, Bass House, Drum & Bass...)
+            if (hasBassWord (t))
+                return catBass;
+            if (has (t, { "sub", "subs" }) && ! has (t, { "loop" }))                         return cat808;
             return -1;
         }
 
@@ -198,7 +226,8 @@ namespace dovaky
     {
         juce::StringArray t;
         for (auto& tag : tags)
-            t.addArray (tokens (tag));
+            if (canonicalStyle (tag).isEmpty() || ! tag.containsIgnoreCase ("bass"))   // "future bass", "bass house" : un style, pas une basse
+                t.addArray (tokens (tag));
 
         // "percussion" et "drums" sont generiques : on cherche d'abord un tag precis.
         auto precise = t;

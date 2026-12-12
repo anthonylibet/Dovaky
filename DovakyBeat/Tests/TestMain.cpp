@@ -76,6 +76,19 @@ public:
         expectEquals (classifySamplePath ("C:\\Users\\a\\Documents\\Splice\\sounds\\packs\\Y\\HandClap_Tight.wav"), (int) catClap);
         expectEquals (classifySamplePath ("/x/p/Z/ClosedHat_04.aif"), (int) catHat);
         expectEquals (classifySamplePath ("/x/p/Z/KSHMR_HH_Closed_12.wav"), (int) catHat);
+        // Basse : one-shots de basse, mais pas les noms de style
+        expectEquals (classifySamplePath ("/x/p/Z/Reese_Bass_F.wav"), (int) catBass);
+        expectEquals (classifySamplePath ("/x/p/Z/DnB_Bass_Shot_01.wav"), (int) catBass);
+        expectEquals (classifySamplePath ("/x/p/Bass House Essentials/One Shots/Bass/Growl_03.wav"), (int) catBass);
+        expectEquals (classifySamplePath ("/x/p/Future Bass Pack/Synth/Pluck_C.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Z/Drum_and_Bass_Snare_02.wav"), (int) catSnare);
+        expectEquals (classifySamplePath ("/x/p/Z/Bass_Loop_124_Am.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Z/808_Bass_Long_C.wav"), (int) cat808);
+        expectEquals (classifySamplePath ("/x/p/Z/Sub_Hit_A.wav"), (int) cat808);
+        expectEquals (categoryFromTags ({ "bass", "synth" }), (int) catBass);
+        expectEquals (categoryFromTags ({ "future bass", "synth" }), -1);
+        expectEquals (categoryFromId ("bass"), (int) catBass);
+        expectEquals (defaultLaneCategory (numLanes - 1), (int) catBass);
         expectEquals (classifySamplePath ("/x/p/Z/hi_hat_open.wav"), (int) catOpenHat);
         expectEquals (classifySamplePath ("/x/p/Z/OpenHat_Long.wav"), (int) catOpenHat);
         expectEquals (classifySamplePath ("/x/p/Z/BD_909.wav"), (int) catKick);
@@ -94,7 +107,7 @@ public:
         expectEquals (classifySamplePath ("/x/p/Z/Kick_Loop_120bpm.wav"), -1);
         expectEquals (classifySamplePath ("/x/p/Z/Drum Loops/hat groove.wav"), -1);
         expectEquals (classifySamplePath ("/x/p/Z/hat_120_bpm.wav"), -1);
-        expectEquals (classifySamplePath ("/x/p/Z/what_the_bass.wav"), -1);
+        expectEquals (classifySamplePath ("/x/p/Z/what_the_synth.wav"), -1);   // "what" n'est pas un hat
         expectEquals (classifySamplePath ("/x/p/Beats Vol 2/Kick_01.wav"), (int) catKick);
 
         beginTest ("categorie d'apres les tags Splice");
@@ -1081,12 +1094,13 @@ static int snapshot (const juce::File& png, SnapshotView view)
     dir.createDirectory();
     DovakyBeatProcessor proc;
     const char* names[] = { "TE_Kick_Hard_01.wav", "HandClap_Tight_04.wav", "KSHMR_HH_Closed_12.wav",
-                            "OpenHat_Sizzle_03.wav", "Snare_Crack_07.wav", "Conga_Hi_02.wav" };
+                            "OpenHat_Sizzle_03.wav", "Snare_Crack_07.wav", "Conga_Hi_02.wav", "Reese_Bass_F.wav" };
+    static_assert (numLanes == 7, "un nom de son par piste");
     for (int l = 0; l < numLanes; ++l)
     {
-        const double decays[] = { 5.5, 18.0, 45.0, 7.0, 14.0, 22.0 };
-        const double lengths[] = { 0.6, 0.35, 0.12, 0.6, 0.4, 0.25 };
-        proc.loadSample (l, writeSyntheticHit (dir, names[l], l == 0, decays[l], lengths[l]));
+        const double decays[] = { 5.5, 18.0, 45.0, 7.0, 14.0, 22.0, 2.5 };
+        const double lengths[] = { 0.6, 0.35, 0.12, 0.6, 0.4, 0.25, 0.8 };
+        proc.loadSample (l, writeSyntheticHit (dir, names[l], l == 0 || l == numLanes - 1, decays[l], lengths[l]));
     }
     juce::Random r (7);
     auto pattern = defaultPattern();

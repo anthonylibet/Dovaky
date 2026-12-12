@@ -7,7 +7,7 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 3;   // 3 : tonalite Splice
+        constexpr int cacheVersion = 4;   // 3 : tonalite Splice, 4 : categorie Basse
 
         double maxSecondsFor (int category, bool spliceOneShot)
         {
@@ -15,7 +15,7 @@ namespace dovaky
                 return 10.0;
             switch (category)
             {
-                case cat808: case catFx: case catVocal: case catCymbal: return 8.0;
+                case cat808: case catBass: case catFx: case catVocal: case catCymbal: return 8.0;
                 default:                                                return 4.0;
             }
         }

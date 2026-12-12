@@ -126,7 +126,7 @@ namespace dovaky
         addAndMakeVisible (keyLabel);
 
         keyBox.addItemList (keyChoiceNames(), 1);
-        keyBox.setTooltip (fr ("Tonalité du projet, pour le bouton « Accorder » (croche) des kicks, 808, toms et voix. "
+        keyBox.setTooltip (fr ("Tonalité du projet, pour le bouton « Accorder » (croche) des kicks, 808, toms, basses et voix. "
                                "Auto : celle réglée dans Ableton (Live 11 et plus, avec le script DovakyBeat)."));
         keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "key", keyBox);
         keyBox.onChange = [this] { processor.refreshTuning(); updateKeyStatus(); };
@@ -211,7 +211,7 @@ namespace dovaky
         processor.addChangeListener (this);
         processor.getDatabase().addChangeListener (this);
 
-        setSize (1320, 760);
+        setSize (1320, 800);
         updateBridgeStatus();
         updateKeyStatus();
         shownBars = -1;
