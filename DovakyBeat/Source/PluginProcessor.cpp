@@ -1,0 +1,507 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Patterns.h"
+
+namespace dovaky
+{
+    namespace
+    {
+        int laneForMidiNote (int note)
+        {
+            switch (note)
+            {
+                case 35: case 36:                   return 0;   // kicks GM
+                case 37: case 38: case 39: case 40: return 1;   // clap / snares GM
+                case 42: case 44: case 46:          return 2;   // hats GM
+                default:                            return -1;
+            }
+        }
+
+        long long floorDiv (double value, double step) { return (long long) std::floor (value / step); }
+
+        int wrapStep (long long k) { return (int) (((k % numSteps) + numSteps) % numSteps); }
+    }
+
+    DovakyBeatProcessor::DovakyBeatProcessor()
+        : juce::AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+          apvts (*this, nullptr, "PARAMS", createLayout())
+    {
+        formats.registerBasicFormats();
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            volumeParams[(size_t) l] = apvts.getRawParameterValue (paramId (l, "vol"));
+            pitchParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "pitch"));
+            muteParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "mute"));
+        }
+        swingParam = apvts.getRawParameterValue ("swing");
+
+        setPattern (patternFromPreset (patternPresets().front()));
+        startTimer (250);
+    }
+
+    DovakyBeatProcessor::~DovakyBeatProcessor()
+    {
+        stopTimer();
+    }
+
+    juce::AudioProcessorValueTreeState::ParameterLayout DovakyBeatProcessor::createLayout()
+    {
+        juce::AudioProcessorValueTreeState::ParameterLayout layout;
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            const juce::String name (laneInfo (l).name);
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { paramId (l, "vol"), 1 }, name + " Volume",
+                juce::NormalisableRange<float> (-48.0f, 6.0f, 0.1f, 2.0f), 0.0f,
+                juce::AudioParameterFloatAttributes().withLabel ("dB")));
+            layout.add (std::make_unique<juce::AudioParameterInt> (
+                juce::ParameterID { paramId (l, "pitch"), 1 }, name + " Pitch", -12, 12, 0,
+                juce::AudioParameterIntAttributes().withLabel ("st")));
+            layout.add (std::make_unique<juce::AudioParameterBool> (
+                juce::ParameterID { paramId (l, "mute"), 1 }, name + " Mute", false));
+        }
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "swing", 1 }, "Swing",
+            juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+        return layout;
+    }
+
+    void DovakyBeatProcessor::prepareToPlay (double sampleRate, int)
+    {
+        currentSampleRate = sampleRate;
+        for (auto& lane : lanes)
+            lane.engine.reset();
+        lastTriggeredStep = std::numeric_limits<long long>::min();
+    }
+
+    bool DovakyBeatProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+    {
+        const auto out = layouts.getMainOutputChannelSet();
+        return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+    }
+
+    void DovakyBeatProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+    {
+        juce::ScopedNoDenormals noDenormals;
+        buffer.clear();
+        const int numSamples = buffer.getNumSamples();
+
+        // --- Etat des pistes pour ce bloc
+        std::array<SampleData::Ptr, numLanes> samples;
+        std::array<double, numLanes> increments {};
+        std::array<float, numLanes> gains {};
+        std::array<bool, numLanes> muted {};
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            auto& lane = lanes[(size_t) l];
+            {
+                const juce::SpinLock::ScopedLockType sl (lane.lock);
+                samples[(size_t) l] = lane.current;
+            }
+            if (samples[(size_t) l] != nullptr)
+                increments[(size_t) l] = samples[(size_t) l]->sampleRate / currentSampleRate
+                                         * pitchToRatio (pitchParams[(size_t) l]->load());
+            gains[(size_t) l] = decibelsToGain (volumeParams[(size_t) l]->load());
+            muted[(size_t) l] = muteParams[(size_t) l]->load() > 0.5f;
+        }
+
+        // --- Evenements du bloc : (position, piste, velocite)
+        struct Event { int offset; int lane; float velocity; };
+        std::array<Event, 512> events;
+        int numEvents = 0;
+        auto addEvent = [&] (int offset, int lane, float velocity)
+        {
+            if (numEvents < (int) events.size())
+                events[(size_t) numEvents++] = { juce::jlimit (0, juce::jmax (0, numSamples - 1), offset), lane, velocity };
+        };
+
+        for (const auto metadata : midi)
+        {
+            const auto msg = metadata.getMessage();
+            if (msg.isNoteOn())
+                if (const auto lane = laneForMidiNote (msg.getNoteNumber()); lane >= 0)
+                    addEvent (metadata.samplePosition, lane, msg.getFloatVelocity());
+        }
+        midi.clear();
+
+        for (int l = 0; l < numLanes; ++l)
+            if (lanes[(size_t) l].previewRequest.exchange (false))
+                addEvent (0, l, (float) normalVelocity / 127.0f);
+
+        // --- Sequenceur cale sur la tete de lecture de l'hote
+        bool playing = false;
+        double ppq = 0.0, bpm = hostBpm.load();
+        if (auto* head = getPlayHead())
+        {
+            if (const auto pos = head->getPosition())
+            {
+                if (const auto b = pos->getBpm())
+                    bpm = *b;
+                if (const auto p = pos->getPpqPosition())
+                {
+                    ppq = *p;
+                    playing = pos->getIsPlaying();
+                }
+            }
+        }
+        hostBpm = bpm;
+        hostPlaying = playing;
+
+        if (playing && bpm > 0.0 && numSamples > 0)
+        {
+            const double samplesPerBeat = currentSampleRate * 60.0 / bpm;
+            const double ppqEnd = ppq + numSamples / samplesPerBeat;
+            const double swing = swingParam->load() / 100.0;
+            constexpr double tolerance = 1.0e-4;
+
+            for (long long k = floorDiv (ppq, beatsPerStep) - 1; k <= floorDiv (ppqEnd, beatsPerStep) + 1; ++k)
+            {
+                const double t = stepStartBeats (k, swing);
+                if (t < ppq - tolerance || t >= ppqEnd - tolerance || k == lastTriggeredStep)
+                    continue;
+
+                lastTriggeredStep = k;
+                const int offset = (int) std::round (juce::jmax (0.0, t - ppq) * samplesPerBeat);
+                const int step = wrapStep (k);
+
+                for (int l = 0; l < numLanes; ++l)
+                {
+                    const auto s = steps[(size_t) l][(size_t) step].load();
+                    if (s != stepOff)
+                        addEvent (offset, l, (float) velocityForStep (s) / 127.0f);
+                }
+            }
+
+            playStep = wrapStep (floorDiv (ppq, beatsPerStep));
+        }
+        else
+        {
+            playStep = -1;
+            lastTriggeredStep = std::numeric_limits<long long>::min();
+        }
+
+        // --- Rendu, decoupe aux positions des evenements
+        std::sort (events.begin(), events.begin() + numEvents,
+                   [] (const Event& a, const Event& b) { return a.offset < b.offset; });
+
+        int cursor = 0;
+        for (int e = 0; e < numEvents; ++e)
+        {
+            const auto& ev = events[(size_t) e];
+            for (auto& lane : lanes)
+                lane.engine.render (buffer, cursor, ev.offset - cursor);
+            cursor = ev.offset;
+
+            const auto l = (size_t) ev.lane;
+            if (! muted[l] && samples[l] != nullptr)
+                lanes[l].engine.trigger (samples[l], increments[l], gains[l] * ev.velocity, currentSampleRate);
+        }
+        for (auto& lane : lanes)
+            lane.engine.render (buffer, cursor, numSamples - cursor);
+    }
+
+    //==============================================================================
+    void DovakyBeatProcessor::setStep (int lane, int step, uint8_t value)
+    {
+        if (lane >= 0 && lane < numLanes && step >= 0 && step < numSteps)
+            steps[(size_t) lane][(size_t) step] = value;
+    }
+
+    Pattern DovakyBeatProcessor::getPattern() const
+    {
+        Pattern p {};
+        for (int l = 0; l < numLanes; ++l)
+            for (int s = 0; s < numSteps; ++s)
+                p[(size_t) l][(size_t) s] = getStep (l, s);
+        return p;
+    }
+
+    void DovakyBeatProcessor::setPattern (const Pattern& p)
+    {
+        for (int l = 0; l < numLanes; ++l)
+            for (int s = 0; s < numSteps; ++s)
+                setStep (l, s, p[(size_t) l][(size_t) s]);
+    }
+
+    void DovakyBeatProcessor::copyBarToAll (int sourceBar)
+    {
+        sourceBar = juce::jlimit (0, numBars - 1, sourceBar);
+        for (int l = 0; l < numLanes; ++l)
+            for (int bar = 0; bar < numBars; ++bar)
+                if (bar != sourceBar)
+                    for (int s = 0; s < stepsPerBar; ++s)
+                        setStep (l, bar * stepsPerBar + s, getStep (l, sourceBar * stepsPerBar + s));
+    }
+
+    void DovakyBeatProcessor::clearPattern()
+    {
+        setPattern (Pattern {});
+    }
+
+    //==============================================================================
+    bool DovakyBeatProcessor::loadSample (int lane, const juce::File& file)
+    {
+        if (lane < 0 || lane >= numLanes)
+            return false;
+
+        auto data = SampleData::load (file, formats);
+        if (data == nullptr)
+            return false;
+
+        pool.add (data);
+        auto& l = lanes[(size_t) lane];
+        {
+            const juce::SpinLock::ScopedLockType sl (l.lock);
+            l.current = data;
+        }
+        l.file = file;
+        autoKitDone = true;
+        sendChangeMessage();
+        return true;
+    }
+
+    int DovakyBeatProcessor::getLibraryPosition (int lane, int& total) const
+    {
+        const auto list = library->getFiles (lane, lanes[(size_t) lane].filter);
+        total = list.size();
+        return list.indexOf (lanes[(size_t) lane].file);
+    }
+
+    void DovakyBeatProcessor::stepSample (int lane, int delta)
+    {
+        const auto list = library->getFiles (lane, lanes[(size_t) lane].filter);
+        if (list.isEmpty())
+        {
+            setStatus (fr ("Aucun ") + juce::String (laneInfo (lane).name).toLowerCase() + fr (" trouvé. Ajoute ton dossier Splice dans « Bibliothèque » (ou vide le filtre)."));
+            return;
+        }
+
+        int index = list.indexOf (lanes[(size_t) lane].file);
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            index = index < 0 ? (delta >= 0 ? 0 : list.size() - 1)
+                              : (index + delta + list.size()) % list.size();
+            if (loadSample (lane, list[index]))
+                return;
+        }
+    }
+
+    void DovakyBeatProcessor::randomSample (int lane)
+    {
+        const auto list = library->getFiles (lane, lanes[(size_t) lane].filter);
+        if (list.isEmpty())
+        {
+            setStatus (fr ("Aucun ") + juce::String (laneInfo (lane).name).toLowerCase() + fr (" trouvé. Ajoute ton dossier Splice dans « Bibliothèque » (ou vide le filtre)."));
+            return;
+        }
+
+        const int current = list.indexOf (lanes[(size_t) lane].file);
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            int index = random.nextInt (list.size());
+            if (index == current && list.size() > 1)
+                index = (index + 1) % list.size();
+            if (loadSample (lane, list[index]))
+                return;
+        }
+    }
+
+    void DovakyBeatProcessor::randomKit()
+    {
+        for (int l = 0; l < numLanes; ++l)
+            if (! lanes[(size_t) l].locked)
+                randomSample (l);
+    }
+
+    //==============================================================================
+    juce::String DovakyBeatProcessor::getExportTarget()
+    {
+        return library->getSettings().getValue ("target", "session");
+    }
+
+    void DovakyBeatProcessor::setExportTarget (const juce::String& target)
+    {
+        library->getSettings().setValue ("target", target);
+        library->getSettings().saveIfNeeded();
+    }
+
+    ExportResult DovakyBeatProcessor::exportToAbleton()
+    {
+        ExportRequest request;
+        request.bpm = hostBpm.load();
+        request.sampleRate = currentSampleRate;
+        request.swing = swingParam->load() / 100.0f;
+        request.target = getExportTarget();
+        request.exportRoot = defaultExportRoot();
+        request.jobsDir = jobsDirectory();
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            auto& out = request.lanes[(size_t) l];
+            auto& lane = lanes[(size_t) l];
+            out.name = laneInfo (l).name;
+            out.colour = laneInfo (l).colour;
+            {
+                const juce::SpinLock::ScopedLockType sl (lane.lock);
+                out.sample = lane.current;
+            }
+            for (int s = 0; s < numSteps; ++s)
+                out.steps[(size_t) s] = getStep (l, s);
+            out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
+            out.volumeDb = volumeParams[(size_t) l]->load();
+            out.muted = muteParams[(size_t) l]->load() > 0.5f;
+        }
+
+        // On abandonne une demande precedente restee sans reponse.
+        if (pendingJob != juce::File())
+            pendingJob.deleteFile();
+        pendingJob = juce::File();
+
+        lastExport = exportBeat (request);
+        if (! lastExport.ok)
+        {
+            setStatus (lastExport.error);
+            return lastExport;
+        }
+
+        pendingJob = lastExport.jobFile;
+        jobPickedUp = false;
+        pendingDeadline = juce::Time::getCurrentTime() + juce::RelativeTime::seconds (8.0);
+        setStatus (fr ("Fichiers prêts (") + juce::String (lastExport.numTracks) + fr (" pistes). En attente d'Ableton…"));
+        return lastExport;
+    }
+
+    void DovakyBeatProcessor::setStatus (const juce::String& s)
+    {
+        exportStatus = s;
+        sendChangeMessage();
+    }
+
+    void DovakyBeatProcessor::timerCallback()
+    {
+        // Libere les samples qui ne sont plus utilises par personne (ni piste, ni voix).
+        for (int i = pool.size(); --i >= 0;)
+            if (pool.getObjectPointerUnchecked (i)->getReferenceCount() == 1)
+                pool.remove (i);
+
+        // Premier lancement : on pioche un kit des que la bibliotheque est prete.
+        if (! autoKitDone && ! library->isScanning()
+            && library->getCount (0) + library->getCount (1) + library->getCount (2) > 0)
+        {
+            autoKitDone = true;
+            randomKit();
+        }
+
+        // Reponse du script Ableton ?
+        if (pendingJob != juce::File())
+        {
+            const auto resultFile = pendingJob.getSiblingFile (pendingJob.getFileNameWithoutExtension() + ".result.json");
+            if (resultFile.existsAsFile())
+            {
+                const auto result = juce::JSON::parse (resultFile.loadFileAsString());
+                const bool ok = result.getProperty ("ok", false);
+                const auto message = result.getProperty ("message", "").toString();
+                resultFile.deleteFile();
+                pendingJob = juce::File();
+                setStatus (ok ? fr ("✓ Pistes créées dans Ableton. ") + message
+                              : fr ("Ableton a signalé un problème : ") + message);
+            }
+            else if (! jobPickedUp && ! pendingJob.existsAsFile())
+            {
+                // Le script a pris la demande (il la renomme en .working) : on lui laisse le temps.
+                jobPickedUp = true;
+                pendingDeadline = juce::Time::getCurrentTime() + juce::RelativeTime::seconds (90.0);
+                setStatus (fr ("Ableton a reçu le beat, création des pistes…"));
+            }
+            else if (juce::Time::getCurrentTime() > pendingDeadline)
+            {
+                pendingJob.deleteFile();   // sans effet si le script l'a deja prise
+                const bool neverPickedUp = ! jobPickedUp;
+                pendingJob = juce::File();
+                setStatus (neverPickedUp
+                    ? fr ("Ableton n'a pas répondu : le script « DovakyBeat » est-il choisi comme Control Surface "
+                          "(Préférences > Link, Tempo & MIDI) ? En attendant, glisse les fichiers MIDI ou Audio.")
+                    : fr ("Ableton ne confirme pas la fin de la création des pistes (voir Log.txt d'Ableton)."));
+            }
+        }
+    }
+
+    //==============================================================================
+    void DovakyBeatProcessor::getStateInformation (juce::MemoryBlock& destData)
+    {
+        juce::XmlElement root ("DovakyBeat");
+        root.setAttribute ("version", 1);
+
+        if (auto params = apvts.copyState().createXml())
+            root.addChildElement (params.release());
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            auto* e = root.createNewChildElement ("Lane");
+            e->setAttribute ("index", l);
+            e->setAttribute ("file", lanes[(size_t) l].file.getFullPathName());
+            e->setAttribute ("filter", lanes[(size_t) l].filter);
+            e->setAttribute ("locked", lanes[(size_t) l].locked);
+            std::array<uint8_t, numSteps> laneSteps {};
+            for (int s = 0; s < numSteps; ++s)
+                laneSteps[(size_t) s] = getStep (l, s);
+            e->setAttribute ("steps", laneToString (laneSteps));
+        }
+
+        copyXmlToBinary (root, destData);
+    }
+
+    void DovakyBeatProcessor::setStateInformation (const void* data, int sizeInBytes)
+    {
+        auto xml = getXmlFromBinary (data, sizeInBytes);
+        if (xml == nullptr || ! xml->hasTagName ("DovakyBeat"))
+            return;
+
+        if (auto* params = xml->getChildByName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*params));
+
+        autoKitDone = true;
+        juce::Array<juce::File> files;
+        files.resize (numLanes);
+
+        for (auto* e : xml->getChildWithTagNameIterator ("Lane"))
+        {
+            const int l = e->getIntAttribute ("index", -1);
+            if (l < 0 || l >= numLanes)
+                continue;
+
+            std::array<uint8_t, numSteps> laneSteps {};
+            laneFromString (e->getStringAttribute ("steps"), laneSteps);
+            for (int s = 0; s < numSteps; ++s)
+                setStep (l, s, laneSteps[(size_t) s]);
+
+            files.set (l, juce::File (e->getStringAttribute ("file")));
+            lanes[(size_t) l].filter = e->getStringAttribute ("filter");
+            lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
+        }
+
+        auto loadAll = [this, files]
+        {
+            for (int l = 0; l < numLanes; ++l)
+                if (files[l] != juce::File())
+                    loadSample (l, files[l]);
+            sendChangeMessage();
+        };
+
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+            loadAll();
+        else
+            juce::MessageManager::callAsync (loadAll);
+    }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new dovaky::DovakyBeatProcessor();
+}

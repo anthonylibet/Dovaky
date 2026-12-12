@@ -163,3 +163,9 @@ la voie prévue pour une CI.
   `mergetool` Git (voir la doc Unity « Smart merge »).
 - Git LFS n'est pas activé ; les règles binaires sont dans `.gitattributes` et peuvent être
   converties en `filter=lfs` si le projet accumule des assets lourds.
+
+## Dovaky Beat (plugin audio)
+
+Le dossier [`DovakyBeat/`](DovakyBeat/README.md) contient un plugin VST3 / AU indépendant du jeu :
+un séquenceur kick / clap / hat alimenté par les sons Splice, qui crée les pistes dans Ableton.
+Unity ne l'importe pas (il est hors de `Assets/`).

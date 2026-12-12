@@ -1,0 +1,161 @@
+#include "Look.h"
+
+namespace dovaky
+{
+    DovakyLook::DovakyLook()
+    {
+        setColour (juce::ResizableWindow::backgroundColourId, colours::background);
+        setColour (juce::TextButton::buttonColourId, colours::panelLight);
+        setColour (juce::TextButton::buttonOnColourId, colours::accent);
+        setColour (juce::TextButton::textColourOffId, colours::text);
+        setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        setColour (juce::ComboBox::backgroundColourId, colours::panelLight);
+        setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+        setColour (juce::ComboBox::textColourId, colours::text);
+        setColour (juce::ComboBox::arrowColourId, colours::textDim);
+        setColour (juce::PopupMenu::backgroundColourId, colours::panel);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, colours::accent.withAlpha (0.35f));
+        setColour (juce::PopupMenu::textColourId, colours::text);
+        setColour (juce::Label::textColourId, colours::text);
+        setColour (juce::TextEditor::backgroundColourId, colours::background);
+        setColour (juce::TextEditor::outlineColourId, colours::panelLight);
+        setColour (juce::TextEditor::focusedOutlineColourId, colours::accent);
+        setColour (juce::TextEditor::textColourId, colours::text);
+        setColour (juce::CaretComponent::caretColourId, colours::accent);
+        setColour (juce::Slider::textBoxTextColourId, colours::textDim);
+        setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        setColour (juce::Slider::rotarySliderFillColourId, colours::accent);
+        setColour (juce::Slider::rotarySliderOutlineColourId, colours::cellOff);
+        setColour (juce::Slider::thumbColourId, colours::text);
+        setColour (juce::TooltipWindow::backgroundColourId, colours::panel);
+        setColour (juce::TooltipWindow::textColourId, colours::text);
+        setColour (juce::TooltipWindow::outlineColourId, colours::panelLight);
+        setColour (juce::ScrollBar::thumbColourId, colours::panelLight);
+    }
+
+    void DovakyLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                                       float startAngle, float endAngle, juce::Slider& slider)
+    {
+        const auto bounds = juce::Rectangle<int> (x, y, w, h).toFloat().reduced (3.0f);
+        const auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) / 2.0f;
+        const auto centre = bounds.getCentre();
+        const auto lineW = juce::jmax (2.5f, radius * 0.18f);
+        const auto arcR = radius - lineW * 0.5f;
+        const auto angle = startAngle + pos * (endAngle - startAngle);
+
+        juce::Path track;
+        track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
+        g.setColour (slider.findColour (juce::Slider::rotarySliderOutlineColourId));
+        g.strokePath (track, juce::PathStrokeType (lineW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // Arc colore depuis le centre pour les reglages bipolaires (pitch), depuis le debut sinon.
+        const bool bipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0 && ! slider.getName().contains ("vol");
+        const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
+        juce::Path value;
+        value.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
+        g.setColour (slider.findColour (juce::Slider::rotarySliderFillColourId));
+        g.strokePath (value, juce::PathStrokeType (lineW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        const auto tip = centre.getPointOnCircumference (arcR - lineW * 1.2f, angle);
+        g.setColour (slider.findColour (juce::Slider::thumbColourId));
+        g.drawLine ({ centre.getPointOnCircumference (arcR * 0.25f, angle), tip }, 2.0f);
+    }
+
+    void DovakyLook::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& background,
+                                           bool highlighted, bool down)
+    {
+        auto c = b.getToggleState() ? b.findColour (juce::TextButton::buttonOnColourId) : background;
+        if (! b.isEnabled())       c = c.withMultipliedAlpha (0.4f);
+        else if (down)             c = c.brighter (0.25f);
+        else if (highlighted)      c = c.brighter (0.12f);
+
+        g.setColour (c);
+        g.fillRoundedRectangle (b.getLocalBounds().toFloat().reduced (0.5f), 5.0f);
+    }
+
+    juce::Font DovakyLook::getTextButtonFont (juce::TextButton&, int buttonHeight)
+    {
+        return juce::Font (juce::FontOptions (juce::jmin (14.0f, buttonHeight * 0.52f), juce::Font::bold));
+    }
+
+    juce::Font DovakyLook::getComboBoxFont (juce::ComboBox&) { return juce::Font (juce::FontOptions (13.5f)); }
+    juce::Font DovakyLook::getLabelFont (juce::Label& l)       { return l.getFont(); }
+    juce::Font DovakyLook::getPopupMenuFont()                  { return juce::Font (juce::FontOptions (14.0f)); }
+
+    //==============================================================================
+    IconButton::IconButton (Icon i, const juce::String& tooltip) : juce::Button (tooltip), icon (i)
+    {
+        setTooltip (tooltip);
+    }
+
+    void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        auto bg = getToggleState() ? colours::accent.withAlpha (0.35f) : colours::panelLight;
+        if (down)             bg = bg.brighter (0.25f);
+        else if (highlighted) bg = bg.brighter (0.12f);
+        g.setColour (bg);
+        g.fillRoundedRectangle (r, 5.0f);
+
+        const auto s = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
+        const auto box = juce::Rectangle<float> (s, s).withCentre (r.getCentre());
+        g.setColour (isEnabled() ? colour : colour.withAlpha (0.35f));
+
+        juce::Path p;
+        switch (icon)
+        {
+            case Icon::previous:
+                p.addTriangle (box.getRight(), box.getY(), box.getRight(), box.getBottom(), box.getX() + s * 0.15f, box.getCentreY());
+                g.fillPath (p);
+                break;
+
+            case Icon::next:
+            case Icon::play:
+                p.addTriangle (box.getX(), box.getY(), box.getX(), box.getBottom(), box.getRight() - s * 0.15f, box.getCentreY());
+                g.fillPath (p);
+                break;
+
+            case Icon::dice:
+            {
+                g.drawRoundedRectangle (box.expanded (s * 0.1f), s * 0.2f, 1.6f);
+                const auto d = s * 0.17f;
+                for (auto pt : { box.getTopLeft() + juce::Point<float> (s * 0.2f, s * 0.2f),
+                                 box.getCentre(),
+                                 box.getBottomRight() - juce::Point<float> (s * 0.2f, s * 0.2f) })
+                    g.fillEllipse (juce::Rectangle<float> (d, d).withCentre (pt));
+                break;
+            }
+
+            case Icon::lock:
+            {
+                const auto body = box.withTrimmedTop (s * 0.42f);
+                g.fillRoundedRectangle (body, 2.0f);
+                juce::Path shackle;
+                const auto w = s * 0.56f;
+                const auto top = box.getY() + s * 0.05f;
+                const auto openOffset = getToggleState() ? 0.0f : s * 0.22f;
+                shackle.startNewSubPath (box.getCentreX() - w / 2, body.getY());
+                shackle.lineTo (box.getCentreX() - w / 2, top + w / 2 - openOffset);
+                shackle.addCentredArc (box.getCentreX(), top + w / 2 - openOffset, w / 2, w / 2, 0.0f,
+                                       -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi);
+                if (getToggleState())
+                    shackle.lineTo (box.getCentreX() + w / 2, body.getY());
+                g.strokePath (shackle, juce::PathStrokeType (1.8f));
+                break;
+            }
+
+            case Icon::folder:
+            {
+                p.addRoundedRectangle (box.withTrimmedTop (s * 0.2f), 2.0f);
+                p.addRoundedRectangle (box.withHeight (s * 0.35f).withWidth (s * 0.5f), 2.0f);
+                g.fillPath (p);
+                break;
+            }
+
+            case Icon::close:
+                g.drawLine ({ box.getTopLeft(), box.getBottomRight() }, 2.0f);
+                g.drawLine ({ box.getTopRight(), box.getBottomLeft() }, 2.0f);
+                break;
+        }
+    }
+}

@@ -1,0 +1,51 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "Common.h"
+
+namespace dovaky
+{
+    namespace colours
+    {
+        const juce::Colour background { 0xff111217 };
+        const juce::Colour panel      { 0xff1a1c23 };
+        const juce::Colour panelLight { 0xff252832 };
+        const juce::Colour cellOff    { 0xff2b2e39 };
+        const juce::Colour cellOffAlt { 0xff343846 };
+        const juce::Colour text       { 0xffe9eaf0 };
+        const juce::Colour textDim    { 0xff8a8ea0 };
+        const juce::Colour accent     { 0xff9b87ff };
+    }
+
+    class DovakyLook : public juce::LookAndFeel_V4
+    {
+    public:
+        DovakyLook();
+
+        void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos,
+                               float startAngle, float endAngle, juce::Slider&) override;
+        void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour& background,
+                                   bool highlighted, bool down) override;
+        juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
+        juce::Font getComboBoxFont (juce::ComboBox&) override;
+        juce::Font getLabelFont (juce::Label&) override;
+        juce::Font getPopupMenuFont() override;
+    };
+
+    /** Petit bouton dessine (pas de police d'icones : rendu identique sur Mac et Windows). */
+    class IconButton : public juce::Button
+    {
+    public:
+        enum class Icon { previous, next, dice, play, lock, folder, close };
+
+        IconButton (Icon icon, const juce::String& tooltip);
+        void setIcon (Icon i) { icon = i; repaint(); }
+        void setIconColour (juce::Colour c) { colour = c; repaint(); }
+
+        void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+
+    private:
+        Icon icon;
+        juce::Colour colour = colours::text;
+    };
+}

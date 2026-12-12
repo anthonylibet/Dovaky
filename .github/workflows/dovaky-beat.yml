@@ -1,0 +1,75 @@
+name: Dovaky Beat (VST3 / AU)
+
+on:
+  push:
+    paths:
+      - "DovakyBeat/**"
+      - ".github/workflows/dovaky-beat.yml"
+  pull_request:
+    paths:
+      - "DovakyBeat/**"
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: macOS (VST3 + AU, Intel + Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurer
+        run: cmake -S DovakyBeat -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Compiler
+        run: cmake --build build --config Release --target DovakyBeat_VST3 DovakyBeat_AU DovakyBeatTests -j 4
+
+      - name: Tests
+        run: |
+          ./build/DovakyBeatTests_artefacts/Release/DovakyBeatTests
+          python3 -B DovakyBeat/Tests/test_bridge.py
+
+      - name: Signature ad hoc et paquet
+        run: |
+          mkdir -p "dist/Dovaky Beat (macOS)"
+          cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "dist/Dovaky Beat (macOS)/"
+          cp -R "build/DovakyBeat_artefacts/Release/AU/Dovaky Beat.component" "dist/Dovaky Beat (macOS)/"
+          codesign --force --deep -s - "dist/Dovaky Beat (macOS)/Dovaky Beat.vst3"
+          codesign --force --deep -s - "dist/Dovaky Beat (macOS)/Dovaky Beat.component"
+          cp -R DovakyBeat/Ableton/DovakyBeat "dist/Dovaky Beat (macOS)/DovakyBeat (script Ableton)"
+          cp DovakyBeat/README.md "dist/Dovaky Beat (macOS)/LISEZMOI.md"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DovakyBeat-macOS
+          path: dist
+
+  windows:
+    name: Windows (VST3)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurer
+        run: cmake -S DovakyBeat -B build -A x64
+
+      - name: Compiler
+        run: cmake --build build --config Release --target DovakyBeat_VST3 DovakyBeatTests -j 4
+
+      - name: Tests
+        shell: bash
+        run: |
+          ./build/DovakyBeatTests_artefacts/Release/DovakyBeatTests.exe
+          python -B DovakyBeat/Tests/test_bridge.py
+
+      - name: Paquet
+        shell: bash
+        run: |
+          mkdir -p "dist/Dovaky Beat (Windows)"
+          cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "dist/Dovaky Beat (Windows)/"
+          cp -R DovakyBeat/Ableton/DovakyBeat "dist/Dovaky Beat (Windows)/DovakyBeat (script Ableton)"
+          cp DovakyBeat/README.md "dist/Dovaky Beat (Windows)/LISEZMOI.md"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DovakyBeat-Windows
+          path: dist

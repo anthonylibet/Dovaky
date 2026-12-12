@@ -1,0 +1,269 @@
+#include "BeatExporter.h"
+
+namespace dovaky
+{
+    bool LaneExport::hasHits() const
+    {
+        for (auto s : steps)
+            if (s != stepOff)
+                return true;
+        return false;
+    }
+
+    std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing)
+    {
+        std::vector<NoteEvent> notes;
+        for (int i = 0; i < numSteps; ++i)
+        {
+            const auto s = steps[(size_t) i];
+            if (s == stepOff)
+                continue;
+
+            NoteEvent n;
+            n.pitch = juce::jlimit (0, 127, simplerRootNote + pitchSemitones);
+            n.startBeats = stepStartBeats (i, swing);
+            n.durationBeats = beatsPerStep;
+            n.velocity = velocityForStep (s);
+            notes.push_back (n);
+        }
+        return notes;
+    }
+
+    bool writeMidiFile (const juce::File& file, const std::vector<NoteEvent>& notes, double bpm, const juce::String& trackName)
+    {
+        constexpr int ticksPerBeat = 960;
+        juce::MidiMessageSequence seq;
+
+        auto name = juce::MidiMessage::textMetaEvent (3, trackName);
+        name.setTimeStamp (0);
+        seq.addEvent (name);
+
+        auto tempo = juce::MidiMessage::tempoMetaEvent ((int) std::round (60000000.0 / juce::jmax (1.0, bpm)));
+        tempo.setTimeStamp (0);
+        seq.addEvent (tempo);
+
+        auto timeSig = juce::MidiMessage::timeSignatureMetaEvent (4, 4);
+        timeSig.setTimeStamp (0);
+        seq.addEvent (timeSig);
+
+        for (const auto& n : notes)
+        {
+            const auto on  = std::round (n.startBeats * ticksPerBeat);
+            const auto off = std::round ((n.startBeats + n.durationBeats) * ticksPerBeat) - 1.0;
+            seq.addEvent (juce::MidiMessage::noteOn (1, n.pitch, (juce::uint8) n.velocity), on);
+            seq.addEvent (juce::MidiMessage::noteOff (1, n.pitch), off);
+        }
+
+        auto end = juce::MidiMessage::endOfTrack();
+        end.setTimeStamp (patternBeats * ticksPerBeat);
+        seq.addEvent (end);
+        seq.sort();
+        seq.updateMatchedPairs();
+
+        juce::MidiFile midi;
+        midi.setTicksPerQuarterNote (ticksPerBeat);
+        midi.addTrack (seq);
+
+        file.deleteFile();
+        juce::FileOutputStream out (file);
+        if (! out.openedOk())
+            return false;
+        return midi.writeTo (out, 1);
+    }
+
+    juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate)
+    {
+        const double samplesPerBeat = sampleRate * 60.0 / juce::jmax (1.0, bpm);
+        const int loopLength = (int) std::round (patternBeats * samplesPerBeat);
+
+        juce::AudioBuffer<float> loop (2, juce::jmax (1, loopLength));
+        loop.clear();
+
+        if (lane.sample == nullptr || ! lane.hasHits())
+            return loop;
+
+        const double increment = lane.sample->sampleRate / sampleRate * pitchToRatio ((float) lane.pitchSemitones);
+        const int tail = (int) std::ceil (lane.sample->buffer.getNumSamples() / increment) + 16;
+
+        juce::AudioBuffer<float> work (2, loopLength + tail);
+        work.clear();
+
+        LaneEngine engine;
+        int cursor = 0;
+        for (const auto& n : buildNotes (lane.steps, lane.pitchSemitones, swing))
+        {
+            const int at = juce::jlimit (0, loopLength - 1, (int) std::round (n.startBeats * samplesPerBeat));
+            engine.render (work, cursor, at - cursor);
+            cursor = at;
+            const float gain = decibelsToGain (lane.volumeDb) * (float) n.velocity / 127.0f;
+            engine.trigger (lane.sample, increment, gain, sampleRate);
+        }
+        engine.render (work, cursor, work.getNumSamples() - cursor);
+
+        // Boucle sans coupure : ce qui depasse la fin revient au debut.
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            loop.copyFrom (ch, 0, work, ch, 0, loopLength);
+            for (int offset = loopLength; offset < work.getNumSamples(); offset += loopLength)
+            {
+                const int n = juce::jmin (loopLength, work.getNumSamples() - offset);
+                loop.addFrom (ch, 0, work, ch, offset, n);
+            }
+        }
+        return loop;
+    }
+
+    bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer, double sampleRate)
+    {
+        file.deleteFile();
+        auto stream = std::make_unique<juce::FileOutputStream> (file);
+        if (! stream->openedOk())
+            return false;
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), sampleRate,
+                                                                              (unsigned int) buffer.getNumChannels(),
+                                                                              24, {}, 0));
+        if (writer == nullptr)
+            return false;
+        stream.release(); // le writer possede maintenant le flux
+
+        return writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
+    }
+
+    namespace
+    {
+        juce::String safeFileName (const juce::String& s)
+        {
+            return juce::File::createLegalFileName (s).trim();
+        }
+
+        juce::var notesToVar (const std::vector<NoteEvent>& notes)
+        {
+            juce::Array<juce::var> arr;
+            for (const auto& n : notes)
+                arr.add (juce::Array<juce::var> { n.pitch, n.startBeats, n.durationBeats, n.velocity });
+            return arr;
+        }
+    }
+
+    ExportResult exportBeat (const ExportRequest& request)
+    {
+        ExportResult result;
+
+        const auto now = juce::Time::getCurrentTime();
+        const auto bpmText = juce::String (request.bpm, std::abs (request.bpm - std::round (request.bpm)) < 0.01 ? 0 : 1);
+        const auto folderName = "Beat " + now.formatted ("%Y-%m-%d %Hh%Mm%S") + " - " + bpmText + " BPM";
+
+        result.folder = request.exportRoot.getChildFile (safeFileName (folderName));
+        if (! result.folder.createDirectory())
+        {
+            result.error = fr ("Impossible de créer le dossier ") + result.folder.getFullPathName();
+            return result;
+        }
+
+        juce::Array<juce::var> tracks;
+
+        for (const auto& lane : request.lanes)
+        {
+            if (lane.muted || ! lane.hasHits())
+                continue;
+
+            const auto notes = buildNotes (lane.steps, lane.pitchSemitones, request.swing);
+
+            juce::File sampleCopy;
+            if (lane.sample != nullptr && lane.sample->file.existsAsFile())
+            {
+                const auto& src = lane.sample->file;
+                sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileName()));
+                if (! src.copyFileTo (sampleCopy))
+                {
+                    result.error = fr ("Copie impossible : ") + src.getFullPathName();
+                    return result;
+                }
+                result.sampleFiles.add (sampleCopy);
+
+                const auto loopFile = result.folder.getChildFile (safeFileName (lane.name + " (boucle " + bpmText + " BPM).wav"));
+                if (! writeWav (loopFile, renderLoop (lane, request.swing, request.bpm, request.sampleRate), request.sampleRate))
+                {
+                    result.error = fr ("Écriture impossible : ") + loopFile.getFullPathName();
+                    return result;
+                }
+                result.loopFiles.add (loopFile);
+            }
+
+            const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + ".mid"));
+            if (! writeMidiFile (midiFile, notes, request.bpm, lane.name))
+            {
+                result.error = fr ("Écriture impossible : ") + midiFile.getFullPathName();
+                return result;
+            }
+            result.midiFiles.add (midiFile);
+
+            auto* t = new juce::DynamicObject();
+            t->setProperty ("name", lane.name);
+            t->setProperty ("color", (int) (lane.colour & 0x00ffffff));
+            t->setProperty ("sample", sampleCopy.getFullPathName());
+            t->setProperty ("sampleName", sampleCopy.getFileName());
+            t->setProperty ("volumeDb", lane.volumeDb);
+            t->setProperty ("notes", notesToVar (notes));
+            tracks.add (juce::var (t));
+        }
+
+        result.numTracks = tracks.size();
+        if (result.numTracks == 0)
+        {
+            result.folder.deleteRecursively();
+            result.error = fr ("Rien à exporter : ajoute des coups dans le séquenceur (et vérifie les mutes).");
+            return result;
+        }
+
+        if (request.jobsDir != juce::File())
+        {
+            result.jobId = juce::String (now.toMilliseconds()) + "-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt());
+
+            auto* job = new juce::DynamicObject();
+            job->setProperty ("version", 1);
+            job->setProperty ("id", result.jobId);
+            job->setProperty ("name", folderName);
+            job->setProperty ("folderName", result.folder.getFileName());
+            job->setProperty ("bpm", request.bpm);
+            job->setProperty ("lengthBeats", patternBeats);
+            job->setProperty ("target", request.target);
+            job->setProperty ("tracks", tracks);
+
+            if (! request.jobsDir.createDirectory())
+            {
+                result.error = fr ("Impossible de créer ") + request.jobsDir.getFullPathName();
+                return result;
+            }
+
+            // Ecriture atomique : le script Ableton ne lit que les .json complets.
+            const auto tmp = request.jobsDir.getChildFile (result.jobId + ".tmp");
+            result.jobFile = request.jobsDir.getChildFile (result.jobId + ".json");
+            if (! tmp.replaceWithText (juce::JSON::toString (juce::var (job))) || ! tmp.moveFileTo (result.jobFile))
+            {
+                result.error = fr ("Impossible d'écrire la demande pour Ableton dans ") + request.jobsDir.getFullPathName();
+                return result;
+            }
+        }
+
+        result.ok = true;
+        return result;
+    }
+
+    juce::File defaultExportRoot()
+    {
+        return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+            .getChildFile ("Dovaky Beat").getChildFile ("Exports");
+    }
+
+    juce::File jobsDirectory()
+    {
+        auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        base = base.getChildFile ("Application Support");   // ~/Library/Application Support
+       #endif
+        return base.getChildFile ("Dovaky Beat").getChildFile ("Jobs");
+    }
+}
