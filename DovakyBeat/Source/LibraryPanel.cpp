@@ -163,8 +163,8 @@ namespace dovaky
             text << parts.joinIntoString (", ");
             if (s.loops > 0)
                 text << fr ("  ·  ") << s.loops << " loops";
-            if (s.total > 0)
-                text << "\n" << s.withStyle * 100 / s.total << fr (" % with a style  ·  ") << s.fromSplice
+            if (s.total + s.loops > 0)
+                text << "\n" << s.withStyle * 100 / (s.total + s.loops) << fr (" % with a style  ·  ") << s.fromSplice
                      << fr (" tagged by Splice  ·  ") << s.packs << " packs";
             if (database.isScanning())
                 text << fr ("\nScanning…");

@@ -1,13 +1,16 @@
 #include "SampleDatabase.h"
 #include "SampleClassifier.h"
 #include "ClaudeStyles.h"
+#include "SoundFeatures.h"
+#include <cmath>
 
 namespace dovaky
 {
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 6;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops
+        constexpr int cacheVersion = 7;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte
+        constexpr double featureSecondsOneShot = 1.0, featureSecondsLoop = 2.0;
         constexpr double maxLoopSeconds = 40.0;
 
         double maxSecondsFor (int category, bool spliceOneShot)
@@ -319,10 +322,12 @@ namespace dovaky
             const auto& item = items[i];
             const auto path = item.file.getFullPathName();
             auto old = oldCache.find (path);
-            if (old != oldCache.end() && old->second.modified == item.modified && ! spliceChanged)
+            const bool sameFile = old != oldCache.end() && old->second.modified == item.modified;
+            if (sameFile && ! spliceChanged && ! old->second.needsFeatures)
                 newCache[path] = old->second;
-            else
-                newCache[path] = { item.modified, analyse (item.file, item.root, splice) };
+            else   // l'empreinte d'un fichier inchange est reprise telle quelle (seuls les tags Splice ont pu changer)
+                newCache[path] = { item.modified, analyse (item.file, item.root, splice,
+                                                           sameFile && ! old->second.needsFeatures ? &old->second.entry : nullptr) };
 
             progress = (float) (i + 1) / (float) items.size();
         }
@@ -343,7 +348,8 @@ namespace dovaky
         sendChangeMessage();
     }
 
-    SampleEntry SampleDatabase::analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice)
+    SampleEntry SampleDatabase::analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice,
+                                         const SampleEntry* previous)
     {
         SampleEntry e;
         e.file = file;
@@ -401,6 +407,26 @@ namespace dovaky
             e.category = -1;
             return e;
         }
+        // Date de telechargement : celle de Splice, sinon la creation du fichier
+        e.added = info != nullptr && info->addedMs > 0 ? info->addedMs : file.getCreationTime().toMilliseconds();
+        if (e.added <= 0)
+            e.added = file.getLastModificationTime().toMilliseconds();
+
+        // Empreinte sonore (sons similaires) : debut du son
+        if (previous != nullptr && previous->category >= 0)
+        {
+            e.features = previous->features;
+        }
+        else
+        {
+            const auto n = (int) juce::jmin ((juce::int64) (reader->sampleRate * (e.loop ? featureSecondsLoop : featureSecondsOneShot)),
+                                             reader->lengthInSamples);
+            juce::AudioBuffer<float> audio ((int) juce::jlimit (1u, 2u, reader->numChannels), juce::jmax (1, n));
+            audio.clear();
+            if (n > 0 && reader->read (&audio, 0, n, 0, true, audio.getNumChannels() > 1))
+                e.features = computeSoundFeatures (audio, n, reader->sampleRate, e.seconds);
+        }
+
         if (e.loop)
             e.bpm = (float) estimateLoopBpm (e.seconds, info != nullptr && info->bpm > 0.0 ? info->bpm
                                                                                            : tempoFromFileName (file.getFileName()));
@@ -474,6 +500,30 @@ namespace dovaky
             entries.push_back (std::move (e));
         }
 
+        // Ecart type de chaque caracteristique : met les distances a la meme echelle
+        featureScale.assign ((size_t) numSoundFeatures, 1.0f);
+        {
+            std::vector<double> sum ((size_t) numSoundFeatures, 0.0), sumSq ((size_t) numSoundFeatures, 0.0);
+            int n = 0;
+            for (auto& e : entries)
+            {
+                if (e.features.size() != (size_t) numSoundFeatures)
+                    continue;
+                ++n;
+                for (size_t i = 0; i < e.features.size(); ++i)
+                {
+                    sum[i] += e.features[i];
+                    sumSq[i] += (double) e.features[i] * e.features[i];
+                }
+            }
+            if (n >= 2)
+                for (size_t i = 0; i < featureScale.size(); ++i)
+                {
+                    const double mean = sum[i] / n;
+                    featureScale[i] = (float) std::sqrt (juce::jmax (1.0e-6, sumSq[i] / n - mean * mean));
+                }
+        }
+
         s.packs = (int) packHasStyle.size();
         for (auto& [pack, hasStyle] : packHasStyle)
             if (! hasStyle && packStyles.find (pack) == packStyles.end())
@@ -490,17 +540,19 @@ namespace dovaky
 
     //==============================================================================
     juce::Array<juce::File> SampleDatabase::getFiles (int category, const juce::String& style, const juce::String& filter,
-                                                      const juce::String& pack, bool loops) const
+                                                      const juce::String& pack, bool loops, juce::int64 addedAfter) const
     {
         juce::StringArray words;
         words.addTokens (filter.toLowerCase(), " ", "");
         words.removeEmptyStrings();
 
-        juce::Array<juce::File> result;
+        std::vector<const SampleEntry*> found;
         const juce::ScopedLock sl (lock);
         for (auto& e : entries)
         {
             if (e.loop != loops || ! categoryMatches (category, e.category))
+                continue;
+            if (addedAfter > 0 && e.added < addedAfter)
                 continue;
             if (pack.isNotEmpty() && e.pack != pack)
                 continue;
@@ -515,8 +567,44 @@ namespace dovaky
                 if (! ok)
                     continue;
             }
-            result.add (e.file);
+            found.push_back (&e);
         }
+
+        // Les plus recents d'abord (meme date : ordre alphabetique du chemin)
+        std::stable_sort (found.begin(), found.end(), [] (const SampleEntry* a, const SampleEntry* b) { return a->added > b->added; });
+        juce::Array<juce::File> result;
+        result.ensureStorageAllocated ((int) found.size());
+        for (auto* e : found)
+            result.add (e->file);
+        return result;
+    }
+
+    juce::Array<juce::File> SampleDatabase::getSimilar (const juce::File& reference, const juce::Array<juce::File>& candidates,
+                                                        int maxResults) const
+    {
+        const juce::ScopedLock sl (lock);
+        const auto ref = indexByPath.find (reference.getFullPathName());
+        if (ref == indexByPath.end() || entries[ref->second].features.empty())
+            return {};
+        const auto& refFeatures = entries[ref->second].features;
+
+        std::vector<std::pair<float, juce::File>> scored;
+        for (auto& f : candidates)
+        {
+            if (f == reference)
+                continue;
+            const auto it = indexByPath.find (f.getFullPathName());
+            if (it == indexByPath.end() || entries[it->second].features.empty())
+                continue;
+            scored.emplace_back (soundFeatureDistance (refFeatures, entries[it->second].features, featureScale), f);
+        }
+        const auto count = (size_t) juce::jmin ((int) scored.size(), juce::jmax (0, maxResults));
+        std::partial_sort (scored.begin(), scored.begin() + (std::ptrdiff_t) count, scored.end(),
+                           [] (const auto& a, const auto& b) { return a.first < b.first; });
+
+        juce::Array<juce::File> result;
+        for (size_t i = 0; i < count; ++i)
+            result.add (scored[i].second);
         return result;
     }
 
@@ -576,6 +664,16 @@ namespace dovaky
             return true;
         }
         return false;
+    }
+
+    std::vector<juce::int64> SampleDatabase::getAddedDates (const juce::Array<juce::File>& files) const
+    {
+        std::vector<juce::int64> dates ((size_t) files.size(), 0);
+        const juce::ScopedLock sl (lock);
+        for (int i = 0; i < files.size(); ++i)
+            if (auto it = indexByPath.find (files[i].getFullPathName()); it != indexByPath.end())
+                dates[(size_t) i] = entries[it->second].added;
+        return dates;
     }
 
     DatabaseStats SampleDatabase::getStats() const
@@ -644,6 +742,11 @@ namespace dovaky
                         o->setProperty ("lp", true);
                         o->setProperty ("bpm", c.entry.bpm);
                     }
+                    o->setProperty ("t", c.entry.added);
+                    juce::Array<juce::var> f;
+                    for (float x : c.entry.features)
+                        f.add (std::round (x * 1000.0f) / 1000.0f);
+                    o->setProperty ("f", f);
                 }
                 files.add (juce::var (o));
             }
@@ -663,8 +766,9 @@ namespace dovaky
     void SampleDatabase::loadCache()
     {
         const auto json = juce::JSON::parse (dataDirectory.getChildFile ("library.json"));
-        if ((int) json.getProperty ("version", 0) != cacheVersion)
-            return;
+        const int version = (int) json.getProperty ("version", 0);
+        if (version != cacheVersion && version != 6)
+            return;   // version 6 : tout est repris, il ne manque que la date et l'empreinte (relues au prochain scan)
 
         const juce::ScopedLock sl (lock);
         cacheSpliceStamp = json.getProperty ("spliceStamp", "").toString();
@@ -684,6 +788,11 @@ namespace dovaky
                 c.entry.key = f.getProperty ("k", "").toString();
                 c.entry.loop = (bool) f.getProperty ("lp", false);
                 c.entry.bpm = (float) (double) f.getProperty ("bpm", 0.0);
+                c.entry.added = (juce::int64) f.getProperty ("t", 0);
+                if (auto* fa = f.getProperty ("f", {}).getArray())
+                    for (auto& x : *fa)
+                        c.entry.features.push_back ((float) (double) x);
+                c.needsFeatures = version < 7 && c.entry.category >= 0;
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }

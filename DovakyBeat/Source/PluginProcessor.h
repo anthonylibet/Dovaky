@@ -85,6 +85,13 @@ namespace dovaky
         /** "Meme pack" : fleches et hasard ne choisissent que dans le pack du son en cours. */
         bool isSamePack (int lane) const { return lanes[(size_t) lane].samePack; }
         void setSamePack (int lane, bool b) { lanes[(size_t) lane].samePack = b; sendChangeMessage(); }
+        /** "Similaire" : fleches et hasard proposent les sons les plus proches du son en cours a l'activation. */
+        bool isSimilar (int lane) const { return lanes[(size_t) lane].similarRef != juce::File(); }
+        void setSimilar (int lane, bool on);
+        /** Son de reference du mode similaire (vide si le mode est coupe). */
+        juce::File getSimilarReference (int lane) const { return lanes[(size_t) lane].similarRef; }
+        /** Filtre "recent" : date de telechargement minimale (ms depuis 1970), 0 = tous les sons. */
+        juce::int64 getRecentCutoff() const;
         /** Pack du son en cours (vide si le son n'est pas dans la bibliotheque). */
         juce::String getLanePack (int lane) const;
         bool isLocked (int lane) const { return lanes[(size_t) lane].locked; }
@@ -168,6 +175,7 @@ namespace dovaky
             int category = catKick;
             bool locked = false;
             bool samePack = false;
+            juce::File similarRef;                 // mode similaire : son de reference (vide = coupe)
             std::array<juce::File, 2> modeFiles;   // dernier son one-shot / boucle (retrouve en changeant de mode)
         };
 
@@ -180,12 +188,13 @@ namespace dovaky
         juce::AudioFormatManager formats;
         juce::Random random;
 
-        std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {}, lenParams {}, fadeParams {},
+        std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {}, soloParams {}, lenParams {}, fadeParams {},
                                                    lenMsParams {}, startParams {}, curveParams {}, attackParams {};
         std::atomic<float>* swingParam = nullptr;
         std::atomic<float>* lengthParam = nullptr;
         std::atomic<float>* keyParam = nullptr;
         std::atomic<float>* normalizeParam = nullptr;
+        std::atomic<float>* recentParam = nullptr;
         std::array<std::atomic<float>*, numLanes> tuneParams {};
         std::array<std::atomic<float>, numLanes> tuneShifts {};    // lu par le thread audio
         std::array<TuningInfo, numLanes> tuningInfos;              // thread message

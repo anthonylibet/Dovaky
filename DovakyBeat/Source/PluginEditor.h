@@ -71,6 +71,9 @@ namespace dovaky
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
 
+        juce::ComboBox recentBox;   // sons telecharges depuis : tous / 7 jours / 30 jours / 6 mois
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> recentAttachment;
+
         juce::Label keyLabel, keyStatus;
         juce::ComboBox keyBox;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment;

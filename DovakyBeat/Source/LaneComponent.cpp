@@ -302,6 +302,9 @@ namespace dovaky
         samePack.setClickingTogglesState (true);
         samePack.onClick = [this] { processor.setSamePack (lane, samePack.getToggleState()); refresh(); };
         addAndMakeVisible (samePack);
+        similar.setClickingTogglesState (true);
+        similar.onClick = [this] { processor.setSimilar (lane, similar.getToggleState()); refresh(); };
+        addAndMakeVisible (similar);
         play.setIconColour (colour);
         for (auto* b : { &prev, &next, &dice, &play, &lock })
             addAndMakeVisible (*b);
@@ -334,6 +337,11 @@ namespace dovaky
         mute.setTooltip ("Mute");
         mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffff4d6d));
         addAndMakeVisible (mute);
+        solo.setClickingTogglesState (true);
+        solo.setTooltip ("Solo: only the solo tracks play (Ableton export ignores solo)");
+        solo.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffc23d));
+        solo.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        addAndMakeVisible (solo);
 
 
         for (auto* s : { &volume, &pitch })
@@ -365,6 +373,8 @@ namespace dovaky
             processor.apvts, DovakyBeatProcessor::paramId (lane, "pitch"), pitch);
         muteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             processor.apvts, DovakyBeatProcessor::paramId (lane, "mute"), mute);
+        soloAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            processor.apvts, DovakyBeatProcessor::paramId (lane, "solo"), solo);
         volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
         pitch.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
 
@@ -478,6 +488,13 @@ namespace dovaky
             ? fr ("Stay in the same pack (sound outside the library: unknown pack)")
             : fr ("Stay in the pack “") + pack + fr ("”: ◀ ▶ and 🎲 only pick from this pack")
               + (processor.isSamePack (lane) && total > 0 ? fr (" (") + juce::String (total) + fr (" sounds)") : juce::String()));
+        const auto reference = processor.getSimilarReference (lane);
+        similar.setToggleState (reference != juce::File(), juce::dontSendNotification);
+        similar.setEnabled (known || reference != juce::File());
+        similar.setTooltip (reference == juce::File()
+            ? fr ("Similar sounds: click to make ◀ ▶ and 🎲 pick the sounds that sound closest to this one")
+            : fr ("Similar to “") + reference.getFileNameWithoutExtension()
+              + fr ("”: ◀ ▶ go from the closest to the farthest, 🎲 picks one of the 12 closest. Click to turn off."));
         const auto words = processor.getFilter (lane).trim();
         filterButton.setToggleState (words.isNotEmpty(), juce::dontSendNotification);
         filterButton.setTooltip (words.isEmpty() ? fr ("Word filter (e.g. punchy, 909)")
@@ -534,6 +551,14 @@ namespace dovaky
         auto left = r.removeFromLeft (440);
         r.removeFromLeft (12);
 
+        // Mute et Solo empiles tout a droite
+        auto muteSolo = r.removeFromRight (26);
+        r.removeFromRight (10);
+        const int msH = juce::jmin (26, (muteSolo.getHeight() - 4) / 2);
+        muteSolo = muteSolo.withSizeKeepingCentre (muteSolo.getWidth(), msH * 2 + 4);
+        mute.setBounds (muteSolo.removeFromTop (msH));
+        solo.setBounds (muteSolo.removeFromBottom (msH));
+
         auto knobs = r.removeFromRight (102);
         r.removeFromRight (8);
         auto shapeArea = r.removeFromRight (124);
@@ -559,8 +584,6 @@ namespace dovaky
         top.removeFromLeft (6);
         loopButton.setBounds (top.removeFromLeft (46));
         top.removeFromLeft (8);
-        mute.setBounds (top.removeFromRight (28));
-        top.removeFromRight (6);
         position.setBounds (top.removeFromRight (56));
         top.removeFromRight (4);
         tune.setBounds (top.removeFromRight (28));
@@ -569,7 +592,7 @@ namespace dovaky
 
         left.removeFromTop (6);
         auto bottom = left.removeFromTop (rowH);
-        for (juce::Component* b : { &prev, &next, &dice, &samePack, &play, &lock })
+        for (juce::Component* b : { &prev, &next, &dice, &similar, &samePack, &play, &lock })
         {
             b->setBounds (bottom.removeFromLeft (30));
             bottom.removeFromLeft (4);

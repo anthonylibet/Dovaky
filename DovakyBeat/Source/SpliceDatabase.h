@@ -15,7 +15,12 @@ namespace dovaky
         juce::String pack;           // nom de la banque si la base le donne
         double bpm = 0.0;
         juce::String key;
+        juce::int64 addedMs = 0;     // date de telechargement (ms depuis 1970), 0 si inconnue
     };
+
+    /** Date lue dans sounds.db : nombre (secondes ou millisecondes depuis 1970) ou texte ISO 8601.
+        0 si illisible ou hors de 2005 .. maintenant + 1 jour. */
+    juce::int64 parseSpliceDate (const juce::String& value);
 
     /** Index des sons Splice, par chemin normalise et par nom de fichier. */
     class SpliceIndex

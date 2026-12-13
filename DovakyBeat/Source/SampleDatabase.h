@@ -22,13 +22,15 @@ namespace dovaky
         juce::String key;            // tonalite donnee par Splice ("C#", "Am"...), vide sinon
         bool loop = false;           // boucle (mode loop des pistes) plutot que one-shot
         float bpm = 0.0f;            // tempo d'origine d'une boucle
+        juce::int64 added = 0;       // date de telechargement (Splice), sinon de creation du fichier (ms)
+        std::vector<float> features; // empreinte sonore (SoundFeatures.h), vide si illisible
     };
 
     /** Statistiques affichees dans le panneau Bibliotheque. */
     struct DatabaseStats
     {
         std::array<int, numCategories> perCategory {};
-        int total = 0, fromSplice = 0, withStyle = 0, packs = 0, packsWithoutStyle = 0;
+        int total = 0, fromSplice = 0, withStyle = 0, packs = 0, packsWithoutStyle = 0;   // fromSplice / withStyle : one-shots + boucles
         int loops = 0;                                   // boucles (comptees a part des one-shots)
         juce::File spliceDatabase;
         int spliceEntries = 0;
@@ -70,14 +72,21 @@ namespace dovaky
         };
         std::vector<StyleFamilyCount> getStyleFamilies (int category, bool loops = false) const;
 
-        /** loops = true : boucles (mode loop) au lieu des one-shots. */
+        /** loops = true : boucles (mode loop) au lieu des one-shots.
+            Les plus recents d'abord ; addedAfter (ms depuis 1970, 0 = tous) ne garde que les sons telecharges apres. */
         juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {},
-                                          const juce::String& pack = {}, bool loops = false) const;
+                                          const juce::String& pack = {}, bool loops = false, juce::int64 addedAfter = 0) const;
+
+        /** Sons les plus proches de "reference" (le plus proche d'abord, sans la reference), parmi "candidates". */
+        juce::Array<juce::File> getSimilar (const juce::File& reference, const juce::Array<juce::File>& candidates,
+                                            int maxResults = 40) const;
 
         /** Styles presents pour une categorie, du plus frequent au moins frequent, avec leur nombre. */
         std::vector<std::pair<juce::String, int>> getStyles (int category, bool loops = false) const;
 
         bool getEntry (const juce::File& file, SampleEntry& out) const;
+        /** Date de telechargement de chaque fichier (0 si inconnu de la base). */
+        std::vector<juce::int64> getAddedDates (const juce::Array<juce::File>& files) const;
         DatabaseStats getStats() const;
 
         /** Banques sans style deduit (a proposer a Claude). */
@@ -106,11 +115,12 @@ namespace dovaky
         void loadCache();
         void saveCache() const;
         void rebuildIndex();
-        SampleEntry analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice);
+        SampleEntry analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice,
+                             const SampleEntry* previous);
         void applyPackStyles (SampleEntry& e) const;
         void setClaudeStatus (const juce::String& s);
 
-        struct CacheEntry { juce::int64 modified; SampleEntry entry; };
+        struct CacheEntry { juce::int64 modified; SampleEntry entry; bool needsFeatures = false; };
 
         juce::File dataDirectory;
         std::unique_ptr<juce::PropertiesFile> settings;
@@ -122,6 +132,7 @@ namespace dovaky
         std::map<juce::String, size_t> indexByPath;
         std::map<juce::String, juce::StringArray> packStyles;   // styles donnes par Claude
         DatabaseStats stats;
+        std::vector<float> featureScale;                        // ecart type de chaque caracteristique
 
         std::map<juce::String, CacheEntry> cache;               // tous les fichiers vus (y compris non retenus)
         juce::String cacheSpliceStamp;

@@ -74,9 +74,10 @@ namespace dovaky
                    play { IconButton::Icon::play,     "Listen" },
                    lock { IconButton::Icon::lock,     "Lock: Random kit keeps this sound" },
                    samePack { IconButton::Icon::pack, "Stay in the same pack" },
+                   similar { IconButton::Icon::similar, "Similar sounds" },
                    filterButton { IconButton::Icon::filter, "Word filter" },
                    tune { IconButton::Icon::tune, "Tune to the project key" };
-        juce::TextButton mute { "M" }, loopButton { "SHOT" };
+        juce::TextButton mute { "M" }, solo { "S" }, loopButton { "SHOT" };
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel, shapeLabel;
         WaveThumbnail thumbnail;
@@ -84,7 +85,7 @@ namespace dovaky
         juce::StringArray styleIds;   // index du menu -> style ("" = tous)
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment, soloAttachment;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LaneComponent)
     };

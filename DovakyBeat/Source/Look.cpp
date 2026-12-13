@@ -194,6 +194,19 @@ namespace dovaky
                 break;
             }
 
+            case Icon::similar:
+            {
+                // "≈" : deux vagues
+                for (float y : { box.getY() + s * 0.3f, box.getY() + s * 0.72f })
+                {
+                    juce::Path wave;
+                    wave.startNewSubPath (box.getX(), y + s * 0.06f);
+                    wave.cubicTo (box.getX() + s * 0.3f, y - s * 0.22f, box.getX() + s * 0.7f, y + s * 0.34f, box.getRight(), y + s * 0.06f - s * 0.12f);
+                    g.strokePath (wave, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
+                break;
+            }
+
             case Icon::folder:
             {
                 p.addRoundedRectangle (box.withTrimmedTop (s * 0.2f), 2.0f);

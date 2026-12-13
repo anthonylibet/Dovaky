@@ -3,7 +3,9 @@
 #include <juce_core/juce_core.h>
 #include <juce_graphics/juce_graphics.h>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace dovaky
 {
@@ -143,6 +145,50 @@ namespace dovaky
         static const float volumes[numLanes] = { -3.0f, -3.0f, -6.0f, -6.0f, 0.0f, 0.0f, 0.0f };
         return volumes[juce::jlimit (0, numLanes - 1, lane)];
     }
+
+    //== Sons recents et sons similaires ==========================================
+    /** Choix du filtre "recent" (parametre global) : sons telecharges depuis ... */
+    inline juce::StringArray recentChoiceNames() { return { "All", "7 days", "30 days", "6 months" }; }
+    inline int recentChoiceDays (int choice)
+    {
+        static const int days[] = { 0, 7, 30, 182 };
+        return days[juce::jlimit (0, 3, choice)];
+    }
+
+    /** Poids d'un son dans le tirage au hasard : 1 aujourd'hui, ~0.6 a 1 mois, ~0.3 a 6 mois, ~0.2 a 1 an. */
+    inline double recencyWeight (juce::int64 nowMs, juce::int64 addedMs)
+    {
+        if (addedMs <= 0)
+            return 0.15;
+        const double days = juce::jmax (0.0, (double) (nowMs - addedMs) / (24.0 * 3600.0 * 1000.0));
+        return std::pow (1.0 + days / 30.0, -0.6);
+    }
+
+    /** Index tire selon les poids (sans "exclude" s'il reste un autre choix), -1 si tous les poids sont nuls. */
+    inline int pickWeighted (const std::vector<double>& weights, int exclude, juce::Random& random)
+    {
+        double total = 0.0;
+        for (size_t i = 0; i < weights.size(); ++i)
+            if ((int) i != exclude)
+                total += weights[i];
+        if (total <= 0.0)
+            return -1;
+        double r = random.nextDouble() * total;
+        int last = -1;
+        for (size_t i = 0; i < weights.size(); ++i)
+        {
+            if ((int) i == exclude || weights[i] <= 0.0)
+                continue;
+            last = (int) i;
+            r -= weights[i];
+            if (r < 0.0)
+                return (int) i;
+        }
+        return last;
+    }
+
+    constexpr int similarListSize = 40;     // sons proposes par les fleches en mode similaire
+    constexpr int similarRandomPool = 12;   // le de choisit parmi les 12 plus proches
 
     /** Types qui n'existent qu'en boucle (caches en mode one-shot). */
     inline bool isLoopOnlyCategory (int category) { return category == catDrums || category == catTops; }

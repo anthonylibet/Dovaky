@@ -7,6 +7,7 @@
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
 #include "Patterns.h"
+#include "SoundFeatures.h"
 
 using namespace dovaky;
 
@@ -649,6 +650,14 @@ public:
         proc.prepareToPlay (48000.0, 512);
         expectEquals ((int) onsets (render (48000, 512)).size(), 0);
         proc.apvts.getParameter ("l1_mute")->setValueNotifyingHost (0.0f);
+
+        // Solo : une autre piste en solo coupe le kick ; le kick en solo joue
+        proc.apvts.getParameter ("l2_solo")->setValueNotifyingHost (1.0f);
+        expectEquals ((int) onsets (render (48000, 512)).size(), 0);
+        proc.apvts.getParameter ("l1_solo")->setValueNotifyingHost (1.0f);
+        expectEquals ((int) onsets (render (48000, 512)).size(), 2);
+        proc.apvts.getParameter ("l1_solo")->setValueNotifyingHost (0.0f);
+        proc.apvts.getParameter ("l2_solo")->setValueNotifyingHost (0.0f);
         head.playing = false;
         expectEquals ((int) onsets (render (48000, 512)).size(), 0);
         head.playing = true;
@@ -1074,6 +1083,214 @@ public:
 };
 
 static SamePackTests samePackTests;
+
+//==============================================================================
+class RecentAndSimilarTests : public juce::UnitTest
+{
+public:
+    RecentAndSimilarTests() : juce::UnitTest ("Sons recents et sons similaires") {}
+
+    static juce::AudioBuffer<float> sound (double freq, double seconds, double decaySeconds, bool noise, double sr = 48000.0)
+    {
+        juce::AudioBuffer<float> b (1, (int) (seconds * sr));
+        juce::Random r (7);
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            const double t = i / sr;
+            const double env = std::exp (-t / decaySeconds);
+            const double v = noise ? r.nextFloat() * 2.0 - 1.0 : std::sin (2.0 * juce::MathConstants<double>::pi * freq * t);
+            b.setSample (0, i, (float) (0.8 * env * v));
+        }
+        return b;
+    }
+
+    void runTest() override
+    {
+        beginTest ("date Splice : secondes, millisecondes, texte ISO, valeurs absurdes");
+        expectEquals (parseSpliceDate ("1700000000"), (juce::int64) 1700000000000);
+        expectEquals (parseSpliceDate ("1700000000000"), (juce::int64) 1700000000000);
+        expectEquals (parseSpliceDate ("2023-11-14T22:13:20Z"), (juce::int64) 1700000000000);
+        expect (parseSpliceDate ("2023-11-14") > 0);
+        expectEquals (parseSpliceDate (""), (juce::int64) 0);
+        expectEquals (parseSpliceDate ("100"), (juce::int64) 0);           // 1970
+        expectEquals (parseSpliceDate ("99999999999999"), (juce::int64) 0); // futur
+        expectEquals (parseSpliceDate ("hier"), (juce::int64) 0);
+
+        beginTest ("poids du hasard : un son recent sort plus souvent");
+        const auto now = juce::Time::currentTimeMillis();
+        const juce::int64 day = 24 * 3600 * 1000LL;
+        expectWithinAbsoluteError (recencyWeight (now, now), 1.0, 1e-6);
+        expect (recencyWeight (now, now - 30 * day) < 0.7 && recencyWeight (now, now - 30 * day) > 0.6);
+        expect (recencyWeight (now, now - 365 * day) < 0.25);
+        {
+            juce::Random r (1);
+            std::vector<double> w { 1.0, 0.25, 0.0 };
+            int counts[3] {};
+            for (int i = 0; i < 4000; ++i)
+                counts[pickWeighted (w, -1, r)]++;
+            expectEquals (counts[2], 0);
+            expect (counts[0] > counts[1] * 3 && counts[1] > 500, juce::String (counts[0]) + " / " + juce::String (counts[1]));
+            expectEquals (pickWeighted (w, 0, r), 1);            // le son en cours est exclu
+            expectEquals (pickWeighted ({ 0.0, 0.0 }, -1, r), -1);
+        }
+
+        beginTest ("empreinte : un son grave ressemble a un son grave, pas a un charley");
+        const double sr = 48000.0;
+        const auto kickA = computeSoundFeatures (sound (55.0, 0.5, 0.12, false), 24000, sr, 0.5);
+        const auto kickB = computeSoundFeatures (sound (62.0, 0.5, 0.15, false), 24000, sr, 0.5);
+        const auto hat = computeSoundFeatures (sound (0.0, 0.1, 0.02, true), 4800, sr, 0.1);
+        const auto tone = computeSoundFeatures (sound (3000.0, 0.5, 0.12, false), 24000, sr, 0.5);
+        expectEquals ((int) kickA.size(), numSoundFeatures);
+        const std::vector<float> unit ((size_t) numSoundFeatures, 1.0f);
+        expect (soundFeatureDistance (kickA, kickB, unit) < soundFeatureDistance (kickA, hat, unit));
+        expect (soundFeatureDistance (kickA, kickB, unit) < soundFeatureDistance (kickA, tone, unit));
+        expect (computeSoundFeatures (sound (55.0, 0.0001, 0.1, false), 4, sr, 0.0).empty());
+
+        // Bibliotheque : 3 kicks graves, 1 kick aigu, 1 kick bruite ; dates Splice differentes
+        const auto dir = juce::File::createTempFile ("dovaky-recent");
+        const auto lib = dir.getChildFile ("Splice/sounds/packs/Pack");
+        lib.createDirectory();
+        auto write = [&] (const juce::String& name, const juce::AudioBuffer<float>& b)
+        {
+            const auto f = lib.getChildFile (name);
+            writeWav (f, b, sr);
+            return f;
+        };
+        const auto low1 = write ("Kick_Low_1.wav", sound (50.0, 0.5, 0.12, false));
+        const auto low2 = write ("Kick_Low_2.wav", sound (56.0, 0.5, 0.14, false));
+        const auto low3 = write ("Kick_Low_3.wav", sound (60.0, 0.5, 0.10, false));
+        const auto high = write ("Kick_High.wav", sound (2500.0, 0.5, 0.05, false));
+        const auto noisy = write ("Kick_Noise.wav", sound (0.0, 0.3, 0.03, true));
+
+        const auto dbFile = dir.getChildFile ("sounds.db");
+        {
+            sqlite3* db = nullptr;
+            sqlite3_open (dbFile.getFullPathName().toRawUTF8(), &db);
+            auto exec = [db] (const juce::String& sql) { sqlite3_exec (db, sql.toRawUTF8(), nullptr, nullptr, nullptr); };
+            exec ("CREATE TABLE samples (local_path TEXT, filename TEXT, sample_type TEXT, tags TEXT, purchased_at INTEGER)");
+            const std::pair<juce::File, int> ages[] = { { low1, 2 }, { low2, 20 }, { low3, 400 }, { high, 1 }, { noisy, 100 } };
+            for (auto& [f, days] : ages)
+                exec ("INSERT INTO samples VALUES ('" + f.getFullPathName() + "', '" + f.getFileName() + "', 'oneshot', 'drums,kicks', "
+                      + juce::String ((now - days * day) / 1000) + ")");
+            sqlite3_close (db);
+        }
+
+        beginTest ("base : date de telechargement, les plus recents d'abord, filtre par periode");
+        {
+            SampleDatabase db (dir.getChildFile ("data"), false);
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.addFolder (dir.getChildFile ("Splice"));
+            db.setSpliceDatabase (dbFile);
+            db.scanNow();
+
+            SampleEntry e;
+            expect (db.getEntry (low2, e));
+            expect (std::abs (e.added - (now - 20 * day)) < 2000, "date lue dans sounds.db");
+            expectEquals ((int) e.features.size(), numSoundFeatures);
+
+            const auto all = db.getFiles (catKick);
+            expectEquals (all.size(), 5);
+            if (all.size() == 5)
+            {
+                expect (all[0] == high && all[1] == low1 && all[2] == low2 && all[3] == noisy && all[4] == low3, "du plus recent au plus ancien");
+            }
+            expectEquals (db.getFiles (catKick, {}, {}, {}, false, now - 7 * day).size(), 2);
+            expectEquals (db.getFiles (catKick, {}, {}, {}, false, now - 30 * day).size(), 3);
+
+            beginTest ("base : les plus proches d'abord");
+            const auto similar = db.getSimilar (low1, all);
+            expectEquals (similar.size(), 4);
+            expect (! similar.contains (low1));
+            if (similar.size() == 4)
+            {
+                expect (similar[0] == low2 || similar[0] == low3, similar[0].getFileName());
+                expect (similar[1] == low2 || similar[1] == low3, similar[1].getFileName());
+            }
+            db.getSettings().saveIfNeeded();
+        }
+
+        beginTest ("cache : date et empreinte gardees");
+        {
+            SampleDatabase db (dir.getChildFile ("data"), false);
+            SampleEntry e;
+            expect (db.getEntry (low2, e));
+            expect (std::abs (e.added - (now - 20 * day)) < 2000);
+            expectEquals ((int) e.features.size(), numSoundFeatures);
+            expectEquals (db.getSimilar (low1, db.getFiles (catKick)).size(), 4);
+        }
+
+        beginTest ("plugin : periode, bouton similaire, sauvegarde");
+        {
+            DovakyBeatProcessor proc;
+            auto& db = proc.getDatabase();
+            const auto previousSplice = db.getSpliceDatabaseSetting();
+            db.addFolder (dir.getChildFile ("Splice"));
+            db.setSpliceDatabase (dbFile);
+            db.scanNow();
+
+            auto* recent = proc.apvts.getParameter ("recent");
+            recent->setValueNotifyingHost (recent->convertTo0to1 (1.0f));   // 7 jours
+            expect (proc.getRecentCutoff() > now - 8 * day && proc.getRecentCutoff() < now - 6 * day);
+            bool onlyRecent = true;
+            for (int i = 0; i < 20; ++i)
+            {
+                proc.randomSample (0);
+                onlyRecent = onlyRecent && (proc.getSampleFile (0) == low1 || proc.getSampleFile (0) == high);
+            }
+            expect (onlyRecent, "7 jours : seulement les 2 sons recents");
+            int total = 0;
+            proc.getLibraryPosition (0, total);
+            expectEquals (total, 2);
+
+            // Aucun son recent dans un pack sans son de la periode : tous les sons
+            recent->setValueNotifyingHost (recent->convertTo0to1 (0.0f));
+            expect (proc.loadSample (0, low1));
+            proc.getLibraryPosition (0, total);
+            expect (total >= 5);
+
+            proc.setSimilar (0, true);
+            expect (proc.isSimilar (0));
+            expect (proc.getSimilarReference (0) == low1);
+            int index = proc.getLibraryPosition (0, total);
+            expectEquals (index, 0);
+            expect (total >= 5);
+            proc.stepSample (0, +1);
+            expect (proc.getSampleFile (0) == low2 || proc.getSampleFile (0) == low3, proc.getSampleFile (0).getFileName());
+            expect (proc.getSimilarReference (0) == low1, "la reference ne bouge pas");
+            for (int i = 0; i < 10; ++i)
+            {
+                proc.randomSample (0);
+                expect (proc.getSampleFile (0) != low1);
+            }
+
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            {
+                DovakyBeatProcessor other;
+                other.setStateInformation (state.getData(), (int) state.getSize());
+                expect (other.getSimilarReference (0) == low1);
+            }
+
+            proc.setCategory (0, catClap);
+            expect (! proc.isSimilar (0), "coupe au changement de type");
+            proc.setCategory (0, catKick);
+
+            const auto outside = dir.getChildFile ("outside.wav");
+            writeWav (outside, sound (50.0, 0.5, 0.12, false), sr);
+            expect (proc.loadSample (0, outside));
+            proc.setSimilar (0, true);
+            expect (! proc.isSimilar (0), "pas de reference sans son analyse");
+
+            db.removeFolder (dir.getChildFile ("Splice"));
+            db.setSpliceDatabase (previousSplice);
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static RecentAndSimilarTests recentAndSimilarTests;
 
 //==============================================================================
 class TuningTests : public juce::UnitTest

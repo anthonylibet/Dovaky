@@ -42,6 +42,7 @@ set(DOVAKY_SOURCES
     Source/BeatExporter.cpp
     Source/Patterns.cpp
     Source/SampleDatabase.cpp
+    Source/SoundFeatures.cpp
     Source/SpliceDatabase.cpp
     Source/ClaudeStyles.cpp
     Source/PluginProcessor.cpp

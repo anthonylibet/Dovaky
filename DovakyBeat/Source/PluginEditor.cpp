@@ -86,6 +86,14 @@ namespace dovaky
         lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "length", lengthBox);
         addAndMakeVisible (lengthBox);
 
+        recentBox.addItemList ({ "All sounds", "Last 7 days", "Last 30 days", "Last 6 months" }, 1);
+        recentBox.setTooltip (fr ("Recent sounds: ◀ ▶ and 🎲 only pick sounds downloaded in this period "
+                                  "(all sounds if none matches). ◀ ▶ always go from the newest to the oldest, "
+                                  "and 🎲 picks recent sounds more often."));
+        recentAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "recent", recentBox);
+        recentBox.onChange = [this] { for (auto* lane : laneComponents) lane->refresh(); };
+        addAndMakeVisible (recentBox);
+
         keyLabel.setText ("KEY", juce::dontSendNotification);
         keyLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
         keyLabel.setColour (juce::Label::textColourId, colours::textDim);
@@ -455,6 +463,8 @@ namespace dovaky
         keyLabel.setBounds (header.removeFromRight (36));
         header.removeFromRight (20);
         randomKitButton.setBounds (header.removeFromRight (136).reduced (0, 4));
+        header.removeFromRight (8);
+        recentBox.setBounds (header.removeFromRight (136).reduced (0, 4));
         header.removeFromRight (16);
         transport.setBounds (header);
 

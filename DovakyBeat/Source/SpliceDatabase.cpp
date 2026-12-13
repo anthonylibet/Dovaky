@@ -50,6 +50,45 @@ namespace dovaky
                     return n;
             return {};
         }
+
+        /** Colonne de la date de telechargement (le nom varie selon les versions de l'app Splice). */
+        juce::String dateColumn (const juce::StringArray& columns)
+        {
+            auto c = firstPresent (columns, { "downloaded_at", "download_date", "date_downloaded", "downloaded",
+                                              "purchased_at", "purchase_date", "date_purchased", "created_at",
+                                              "date_added", "added_at", "inserted_at" });
+            if (c.isEmpty())
+                for (auto& name : columns)
+                    if (name.contains ("download") && (name.contains ("date") || name.contains ("time") || name.endsWith ("_at")))
+                        return name;
+            return c;
+        }
+    }
+
+    juce::int64 parseSpliceDate (const juce::String& raw)
+    {
+        const auto value = raw.trim();
+        if (value.isEmpty())
+            return 0;
+
+        juce::int64 ms = 0;
+        if (value.containsOnly ("0123456789."))
+        {
+            const double n = value.getDoubleValue();
+            ms = (juce::int64) (n > 1.0e12 ? n : n * 1000.0);   // millisecondes ou secondes
+        }
+        else
+        {
+            // "2024-03-05T10:20:30Z" ou "2024-03-05 10:20:30"
+            auto iso = value.replaceCharacter (' ', 'T');
+            if (iso.length() == 10)
+                iso << "T00:00:00";
+            ms = juce::Time::fromISO8601 (iso).toMilliseconds();
+        }
+
+        const auto earliest = juce::Time (2005, 0, 1, 0, 0).toMilliseconds();
+        const auto latest = juce::Time::currentTimeMillis() + 24 * 3600 * 1000LL;
+        return ms >= earliest && ms <= latest ? ms : 0;
     }
 
     juce::String SpliceIndex::normalisePath (const juce::String& path)
@@ -138,6 +177,7 @@ namespace dovaky
             firstPresent (cols, { "bpm" }),
             firstPresent (cols, { "audio_key", "key" }),
             firstPresent (cols, { "pack_uuid" }),
+            dateColumn (cols),
         };
 
         juce::StringArray select;
@@ -181,7 +221,8 @@ namespace dovaky
             info.provider = text (st.handle, 5).trim();
             info.bpm = text (st.handle, 6).getDoubleValue();
             info.key = text (st.handle, 7).trim();
-            info.pack = text (st.handle, 9).trim();
+            info.pack = text (st.handle, 10).trim();
+            info.addedMs = parseSpliceDate (text (st.handle, 9));
 
             const auto key = normalisePath (path);
             byPath[key] = info;

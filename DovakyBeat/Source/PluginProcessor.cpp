@@ -30,6 +30,7 @@ namespace dovaky
             volumeParams[(size_t) l] = apvts.getRawParameterValue (paramId (l, "vol"));
             pitchParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "pitch"));
             muteParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "mute"));
+            soloParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "solo"));
             lenParams[(size_t) l]    = apvts.getRawParameterValue (paramId (l, "len"));
             fadeParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "fade"));
             lenMsParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "lenms"));
@@ -43,6 +44,7 @@ namespace dovaky
         }
         keyParam = apvts.getRawParameterValue ("key");
         normalizeParam = apvts.getRawParameterValue ("normalize");
+        recentParam = apvts.getRawParameterValue ("recent");
         swingParam = apvts.getRawParameterValue ("swing");
         lengthParam = apvts.getRawParameterValue ("length");
 
@@ -73,6 +75,8 @@ namespace dovaky
                 juce::AudioParameterIntAttributes().withLabel ("st")));
             layout.add (std::make_unique<juce::AudioParameterBool> (
                 juce::ParameterID { paramId (l, "mute"), 1 }, name + " Mute", false));
+            layout.add (std::make_unique<juce::AudioParameterBool> (
+                juce::ParameterID { paramId (l, "solo"), 7 }, name + " Solo", false));
 
             juce::StringArray lengths;
             for (int c = 0; c < numLengthChoices; ++c)
@@ -107,6 +111,9 @@ namespace dovaky
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { "normalize", 5 }, "Normalize", true));
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (
+            juce::ParameterID { "recent", 7 }, "Recent sounds", recentChoiceNames(), 0));
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { "length", 2 }, "Pattern length",
@@ -150,6 +157,9 @@ namespace dovaky
         const double blockBpm = hostBpm.load();
 
         const bool normalize = normalizeParam->load() > 0.5f;
+        bool anySolo = false;   // une piste en solo coupe toutes celles qui ne le sont pas
+        for (auto* p : soloParams)
+            anySolo = anySolo || p->load() > 0.5f;
         for (int l = 0; l < numLanes; ++l)
         {
             auto& lane = lanes[(size_t) l];
@@ -168,7 +178,7 @@ namespace dovaky
             gains[(size_t) l] = decibelsToGain (volumeParams[(size_t) l]->load());
             if (normalize && samples[(size_t) l] != nullptr)
                 gains[(size_t) l] *= std::pow (10.0f, samples[(size_t) l]->normalizeGainDb() / 20.0f);
-            muted[(size_t) l] = muteParams[(size_t) l]->load() > 0.5f;
+            muted[(size_t) l] = muteParams[(size_t) l]->load() > 0.5f || (anySolo && soloParams[(size_t) l]->load() < 0.5f);
         }
 
         // --- Evenements du bloc : (position, piste, velocite)
@@ -343,6 +353,7 @@ namespace dovaky
             return;
         l.modeFiles[l.loopMode.load() ? 1 : 0] = l.file;
         l.loopMode = loop;
+        l.similarRef = juce::File();   // la reference etait de l'autre mode
         if (! loop && isLoopOnlyCategory (l.category))
             l.category = defaultLaneCategory (lane);   // Drums / Tops n'existent qu'en boucle
         l.style = styleToKeep (l.style, l.category, loop);
@@ -410,6 +421,7 @@ namespace dovaky
         if (l.category == category)
             return;
         l.category = category;
+        l.similarRef = juce::File();
         l.style = styleToKeep (l.style, category, l.loopMode.load());
         randomSample (lane);
         refreshTuning();
@@ -479,23 +491,61 @@ namespace dovaky
         return file != juce::File() && database->getEntry (file, entry) ? entry.pack : juce::String();
     }
 
+    juce::int64 DovakyBeatProcessor::getRecentCutoff() const
+    {
+        const int days = recentChoiceDays (juce::roundToInt (recentParam->load()));
+        return days > 0 ? juce::Time::currentTimeMillis() - (juce::int64) days * 24 * 3600 * 1000 : 0;
+    }
+
     juce::Array<juce::File> DovakyBeatProcessor::candidatesFor (int lane, bool& restrictedToPack) const
     {
         const auto& lc = lanes[(size_t) lane];
         restrictedToPack = false;
-        if (lc.samePack)
+        const bool loops = lc.loopMode.load();
+
+        // Sons recents d'abord ; si aucun son recent ne correspond, tous les sons.
+        auto query = [&] (const juce::String& pack)
         {
+            if (const auto cutoff = getRecentCutoff(); cutoff > 0)
+                if (auto recent = database->getFiles (lc.category, lc.style, lc.filter, pack, loops, cutoff); ! recent.isEmpty())
+                    return recent;
+            return database->getFiles (lc.category, lc.style, lc.filter, pack, loops);
+        };
+
+        juce::Array<juce::File> list;
+        if (lc.samePack)
             if (const auto pack = getLanePack (lane); pack.isNotEmpty())
             {
-                auto list = database->getFiles (lc.category, lc.style, lc.filter, pack, lc.loopMode.load());
-                if (! list.isEmpty())
-                {
-                    restrictedToPack = true;
-                    return list;
-                }
+                list = query (pack);
+                restrictedToPack = ! list.isEmpty();
+            }
+        if (! restrictedToPack)
+            list = query ({});
+
+        // Mode similaire : la reference puis les sons les plus proches, du plus au moins ressemblant
+        if (lc.similarRef != juce::File())
+        {
+            auto similar = database->getSimilar (lc.similarRef, list, similarListSize);
+            if (! similar.isEmpty())
+            {
+                similar.insert (0, lc.similarRef);
+                return similar;
             }
         }
-        return database->getFiles (lc.category, lc.style, lc.filter, {}, lc.loopMode.load());
+        return list;
+    }
+
+    void DovakyBeatProcessor::setSimilar (int lane, bool on)
+    {
+        auto& l = lanes[(size_t) lane];
+        SampleEntry entry;
+        if (on && (l.file == juce::File() || ! database->getEntry (l.file, entry) || entry.features.empty()))
+        {
+            setStatus ("Similar: this sound is not analysed yet (it must be in the sample library).");
+            on = false;
+        }
+        l.similarRef = on ? l.file : juce::File();
+        sendChangeMessage();
     }
 
     int DovakyBeatProcessor::getLibraryPosition (int lane, int& total) const
@@ -539,13 +589,30 @@ namespace dovaky
         }
 
         const int current = list.indexOf (lanes[(size_t) lane].file);
+
+        // Mode similaire : un des plus proches. Sinon tirage pondere : un son recent sort plus souvent.
+        std::vector<double> weights ((size_t) list.size(), 1.0);
+        if (isSimilar (lane) && list[0] == lanes[(size_t) lane].similarRef)
+        {
+            for (int i = 0; i < list.size(); ++i)
+                weights[(size_t) i] = i >= 1 && i <= similarRandomPool ? 1.0 : 0.0;
+        }
+        else
+        {
+            const auto now = juce::Time::currentTimeMillis();
+            const auto dates = database->getAddedDates (list);
+            for (size_t i = 0; i < dates.size(); ++i)
+                weights[i] = recencyWeight (now, dates[i]);
+        }
+
         for (int attempt = 0; attempt < 8; ++attempt)
         {
-            int index = random.nextInt (list.size());
-            if (index == current && list.size() > 1)
-                index = (index + 1) % list.size();
+            int index = pickWeighted (weights, current, random);
+            if (index < 0)
+                index = random.nextInt (list.size());
             if (loadSample (lane, list[index]))
                 return;
+            weights[(size_t) index] = 0.0;   // illisible : on en tire un autre
         }
     }
 
@@ -861,6 +928,7 @@ namespace dovaky
             e->setAttribute ("style", lanes[(size_t) l].style);
             e->setAttribute ("locked", lanes[(size_t) l].locked);
             e->setAttribute ("samePack", lanes[(size_t) l].samePack);
+            e->setAttribute ("similarRef", lanes[(size_t) l].similarRef.getFullPathName());
             e->setAttribute ("linkTrack", links[(size_t) l].track);
             e->setAttribute ("linkSample", links[(size_t) l].sample);
             std::array<uint8_t, numSteps> laneSteps {};
@@ -910,6 +978,8 @@ namespace dovaky
                 lanes[(size_t) l].category = c;
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
             lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
+            const auto similarRef = e->getStringAttribute ("similarRef");
+            lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
             links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
             lanes[(size_t) l].loopMode = e->getBoolAttribute ("loop");
             const auto mask = e->getStringAttribute ("loopSteps");
