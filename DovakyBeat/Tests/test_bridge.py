@@ -331,10 +331,12 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(len(track.devices), 1)
             self.assertEqual(track.devices[0].playback_mode, jobs.SIMPLER_ONE_SHOT)
             self.assertTrue(track.devices[0].sample.file_path.startswith(os.path.join(self.library, "Dovaky Beat", "Beat 1")))
-            self.assertAlmostEqual(track.devices[0].param("Volume").value, 0.0, places=1)   # gain unite, pas -12 dB
+            # Le fader reste a 0 dB : le volume du plugin est dans le Simpler (gain unite a 0 dB, pas -12 dB)
+            self.assertAlmostEqual(jobs._parse_db(track.mixer_device.volume.str_for_value(
+                track.mixer_device.volume.value)), 0.0, places=1)
 
-        self.assertAlmostEqual(jobs._parse_db(song.tracks[2].mixer_device.volume.str_for_value(
-            song.tracks[2].mixer_device.volume.value)), -6.0, places=1)
+        self.assertAlmostEqual(song.tracks[1].devices[0].param("Volume").value, 0.0, places=1)
+        self.assertAlmostEqual(song.tracks[2].devices[0].param("Volume").value, -6.0, places=1)
         self.assertEqual(runner.instruments_loaded, 3)
 
         with open(os.path.join(self.jobs_dir, "123-abc.result.json")) as handle:
@@ -342,13 +344,16 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "123-abc.working")))
 
-    def test_levels_go_to_the_fader_simpler_stays_at_0_db(self):
+    def test_volume_and_normalization_go_to_the_simpler(self):
+        """Meme volume que le plugin : volume de la piste + normalisation dans le Simpler, le fader a 0 dB
+        (il ne prend que ce qui depasse le maximum du Simpler, +6 dB)."""
         self._write_job()
         path = os.path.join(self.jobs_dir, "123-abc.json")
         with open(path) as handle:
             job = json.load(handle)
-        job["tracks"][0]["gainDb"] = -9.0     # Kick : -9 sur le fader
-        job["tracks"][2]["gainDb"] = 10.0     # Hat : +6 sur le fader (maximum), +4 dans le Simpler
+        job["tracks"][0]["gainDb"] = -9.0     # Kick : 0 dB - 9 dB de normalisation
+        job["tracks"][1]["gainDb"] = 4.0      # Clap : -6 dB + 4 dB
+        job["tracks"][2]["gainDb"] = 10.0     # Hat : +10 dB -> +6 dans le Simpler (maximum), +4 sur le fader
         with open(path, "w") as handle:
             json.dump(job, handle)
         data, working = jobs.pick_next_job(self.jobs_dir)
@@ -360,13 +365,69 @@ class BridgeTests(unittest.TestCase):
             pass
         kick, clap, hat = song.tracks[1:4]
         fader = lambda t: jobs._parse_db(t.mixer_device.volume.str_for_value(t.mixer_device.volume.value))
-        self.assertAlmostEqual(fader(kick), -9.0, places=1)
-        self.assertAlmostEqual(kick.devices[0].param("Volume").value, 0.0, places=1)
-        self.assertAlmostEqual(fader(clap), -6.0, places=1)
-        self.assertAlmostEqual(clap.devices[0].param("Volume").value, 0.0, places=1)
-        self.assertAlmostEqual(fader(hat), 6.0, delta=0.6)
-        self.assertAlmostEqual(hat.devices[0].param("Volume").value + fader(hat), 10.0, delta=0.6)
+        self.assertAlmostEqual(kick.devices[0].param("Volume").value, -9.0, places=1)
+        self.assertAlmostEqual(fader(kick), 0.0, places=1)
+        self.assertAlmostEqual(clap.devices[0].param("Volume").value, -2.0, places=1)
+        self.assertAlmostEqual(fader(clap), 0.0, places=1)
+        self.assertAlmostEqual(hat.devices[0].param("Volume").value, 6.0, places=1)
+        self.assertAlmostEqual(fader(hat), 4.0, delta=0.6)
         self.assertEqual(runner.warnings, [])
+
+    def test_an_error_on_one_track_does_not_stop_the_others(self):
+        """Live refuse un reglage du Simpler du kick : les autres pistes ont quand meme leur Simpler et leur volume."""
+        class Refusing(object):
+            def __init__(self, inner):
+                object.__setattr__(self, "_inner", inner)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name, value):
+                if name == "playback_mode":
+                    raise RuntimeError("boom")
+                setattr(self._inner, name, value)
+
+        class Track12Faulty(FakeTrack12):
+            def insert_device(self, name):
+                device = FakeTrack12.insert_device(self, name)
+                if self.name == "Kick":
+                    self.devices[-1] = Refusing(device)
+                    device = self.devices[-1]
+                return device
+
+        original = jobs.JobRunner._set_transpose
+
+        def exploding(runner, simpler, semitones):
+            if getattr(simpler, "_inner", None) is not None:
+                raise RuntimeError("Live a refuse")
+            return original(runner, simpler, semitones)
+
+        jobs.JobRunner._set_transpose = exploding
+        try:
+            song, runner = self._run(song=FakeSong(Track12Faulty))
+        finally:
+            jobs.JobRunner._set_transpose = original
+        kick, clap, hat = song.tracks[1:4]
+        for track in (clap, hat):
+            self.assertEqual(len(track.devices), 1)
+            self.assertIsNotNone(track.devices[0].sample)
+        self.assertAlmostEqual(clap.devices[0].param("Volume").value, -6.0, places=1)
+        self.assertAlmostEqual(kick.devices[0].param("Volume").value, 0.0, places=1)   # niveaux quand meme poses
+        self.assertTrue(any(w.startswith("Kick: Live a refuse") for w in runner.warnings), runner.warnings)
+        self.assertEqual(runner.instruments_loaded, 2)
+
+    def test_simpler_appearing_one_tick_later(self):
+        """insert_device peut rendre None et le Simpler n'apparaitre qu'un peu plus tard."""
+        class LateTrack(FakeTrack12):
+            def insert_device(self, name):
+                FakeTrack12.insert_device(self, name)
+                return None
+
+        song, runner = self._run(song=FakeSong(LateTrack))
+        for track in song.tracks[1:4]:
+            self.assertEqual(len(track.devices), 1)
+            self.assertIsNotNone(track.devices[0].sample)
+        self.assertEqual(runner.instruments_loaded, 3)
 
     def test_shape_and_tuning_go_to_the_simpler(self):
         shaped = {"mode": "one-shot", "transpose": -2.3, "start": 480, "end": 12480, "attackMs": 5.0, "fadeOutMs": 60.0}

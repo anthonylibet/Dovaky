@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import time
+import traceback
 
 BROWSER_WAIT_TICKS = 150   # ~15 s pour que Live indexe les samples copies
 DEVICE_WAIT_TICKS = 30     # ~3 s pour que le Simpler apparaisse
@@ -258,28 +259,15 @@ class JobRunner(object):
         #    pistes liees. Debut, fin, fondus, hauteur et tranches sont des reglages du Simpler.
         self._browser_wait = BROWSER_WAIT_TICKS
         for track, spec in zip(track_for, specs):
-            is_new = track in self.created
-            if not is_new and track not in self.updated:
+            if track not in self.created and track not in self.updated:
                 continue
-            sample = spec.get("sample") or ""
-            if not sample:
-                continue
-            outcome = []
-            loader = self._load_sample(track, spec, library_folder, outcome) if is_new \
-                else self._update_sample(track, spec, library_folder, outcome)
-            for _ in loader:
-                yield
-            if not outcome:
-                self.warnings.append("%s: drag the sample in by hand (%s)" % (spec.get("name"), sample))
-                continue
-            configured = []
-            for _ in self._configure_simpler(track, spec, configured):
-                yield
-            if configured:
-                self.instruments_loaded += 1
-            else:
-                self.warnings.append("%s: instrument not found" % spec.get("name"))
-            self._apply_levels(track, spec)
+            # Une erreur sur une piste ne doit jamais empecher les suivantes d'avoir leur Simpler.
+            try:
+                for _ in self._setup_instrument(track, spec, library_folder):
+                    yield
+            except Exception as error:
+                self.log("Dovaky Beat: piste %s\n%s" % (spec.get("name"), traceback.format_exc()))
+                self.warnings.append("%s: %s (details in Ableton's Log.txt)" % (spec.get("name"), error))
 
         for track, spec in zip(track_for, specs):
             if spec.get("lane") is not None:
@@ -300,6 +288,32 @@ class JobRunner(object):
 
     # ---- details
 
+    def _setup_instrument(self, track, spec, library_folder):
+        """Simpler avec le sample d'origine, reglages du plugin, puis niveaux (meme son, meme volume)."""
+        sample = spec.get("sample") or ""
+        if not sample:
+            return
+        is_new = track in self.created
+        outcome = []
+        loader = self._load_sample(track, spec, library_folder, outcome) if is_new \
+            else self._update_sample(track, spec, library_folder, outcome)
+        for _ in loader:
+            yield
+        if not outcome:
+            self.warnings.append("%s: drag the sample in by hand (%s)" % (spec.get("name"), sample))
+            return
+        configured = []
+        try:
+            for _ in self._configure_simpler(track, spec, configured):
+                yield
+        finally:
+            # Les niveaux d'abord garantis, meme si un reglage du Simpler a echoue
+            self._apply_levels(track, spec)
+        if configured:
+            self.instruments_loaded += 1
+        else:
+            self.warnings.append("%s: instrument not found" % spec.get("name"))
+
     def _rename_track(self, track, spec):
         track.name = spec.get("name", "Drum")
         if spec.get("color") is not None:
@@ -311,7 +325,10 @@ class JobRunner(object):
     def _load_sample(self, track, spec, library_folder, outcome):
         """Charge le sample dans un nouveau Simpler (insertion directe, sinon par le navigateur)."""
         sample = spec.get("sample") or ""
-        if self._load_sample_direct(track, sample):
+        direct = []
+        for _ in self._load_sample_direct(track, sample, direct):
+            yield
+        if direct:
             outcome.append(True)
         elif library_folder is not None:
             item = None
@@ -478,31 +495,38 @@ class JobRunner(object):
         else:
             clip.set_notes(tuple((int(n[0]), float(n[1]), float(n[2]), int(n[3]), False) for n in notes))
 
-    def _load_sample_direct(self, track, sample_path):
+    def _load_sample_direct(self, track, sample_path, outcome):
         """Versions recentes de Live : insertion directe d'un Simpler puis remplacement du sample.
-        Si l'API n'existe pas on passe par le navigateur."""
+        Si l'API n'existe pas (ou echoue) on passe par le navigateur, sans laisser de Simpler vide."""
         if not hasattr(track, "insert_device"):
-            return False
+            return
+        before = list(track.devices)
         device = None
         try:
             device = track.insert_device("Simpler")
-        except Exception:
-            return False
-        devices = list(track.devices)
-        if device is None and devices:
-            device = devices[0]
+        except Exception as error:
+            self.log("Dovaky Beat: insert_device a echoue (%s)" % error)
+            return
+        for _ in range(DEVICE_WAIT_TICKS):   # le device peut n'apparaitre qu'au tick suivant
+            if device is None:
+                device = next((d for d in track.devices if d not in before
+                               and getattr(d, "class_name", "") in ("OriginalSimpler", "Simpler")), None)
+            if device is not None:
+                break
+            yield
         if device is not None and hasattr(device, "replace_sample"):
             try:
                 device.replace_sample(sample_path)
-                return True
+                outcome.append(True)
+                return
             except Exception as error:
                 self.log("Dovaky Beat: replace_sample a echoue (%s)" % error)
         try:
+            devices = list(track.devices)
             if device is not None and device in devices:
                 track.delete_device(devices.index(device))
         except Exception:
             pass
-        return False
 
     def _find_browser_item(self, names):
         try:
@@ -566,7 +590,7 @@ class JobRunner(object):
             release = _find_param(simpler, ("ve release", "release"))
             if release is not None:
                 value = _value_for_display(release, SLICE_RELEASE_S, _parse_seconds)
-                release.value = value if value is not None else release.min
+                _set_value(release, value if value is not None else release.min)
         else:
             if sample is None or not self._set_markers(sample, settings):
                 if settings.get("start") or int(settings.get("end", -1)) >= 0:
@@ -631,13 +655,9 @@ class JobRunner(object):
         if param is None:
             return False
         if ms <= 0.0:
-            param.value = param.min
-            return True
+            return _set_value(param, param.min)
         value = _value_for_display(param, ms / 1000.0, _parse_seconds)
-        if value is None:
-            return False
-        param.value = value
-        return True
+        return value is not None and _set_value(param, value)
 
     def _set_transpose(self, simpler, semitones):
         """Demi-tons fractionnaires : Transpose (entier) + Detune (centiemes)."""
@@ -647,36 +667,36 @@ class JobRunner(object):
         detune = _find_param(simpler, ("detune",))
         ok = True
         if transpose is not None:
-            transpose.value = max(transpose.min, min(transpose.max, float(whole)))
+            ok = _set_value(transpose, max(transpose.min, min(transpose.max, float(whole)))) or whole == 0
         elif whole != 0:
             ok = False
         if detune is not None:
-            detune.value = max(detune.min, min(detune.max, cents))
+            ok = (_set_value(detune, max(detune.min, min(detune.max, cents))) or abs(cents) < 1.0) and ok
         elif abs(cents) >= 1.0:
             ok = False
         return ok
 
     def _apply_levels(self, track, spec):
-        """Volume de la piste + normalisation sur le fader ; le Simpler reste a 0 dB (gain unite, comme le plugin).
-        Il ne sert que pour ce que le fader ne peut pas donner (au-dela de +6 dB)."""
+        """Meme volume que dans le plugin : volume de la piste + normalisation, dans le Simpler
+        (sample d'origine, Volume a 0 dB = gain unite comme le plugin). Le fader reste a 0 dB ;
+        il ne prend que ce que le Simpler ne peut pas donner (au-dela de son maximum)."""
         total = float(spec.get("volumeDb", 0.0)) + float(spec.get("gainDb", 0.0))
-        achieved = total
-        try:
-            achieved = _set_param_db(track.mixer_device.volume, total)
-        except Exception as error:
-            self.log("Dovaky Beat: volume non regle (%s)" % error)
-        rest = total - achieved
+        rest = total
         simpler = _find_simpler(track)
         volume = _find_param(simpler, ("volume",)) if simpler is not None else None
         if volume is not None:
             try:
-                rest -= _set_param_db(volume, rest)
+                rest = total - _set_param_db(volume, total)
             except Exception as error:
                 self.log("Dovaky Beat: volume du Simpler non regle (%s)" % error)
         elif simpler is not None:
-            self.warnings.append("%s: set the Simpler volume to 0 dB by hand" % track.name)
+            self.warnings.append("%s: Simpler volume not found, level on the fader" % track.name)
+        try:   # aussi pour une piste liee : les anciennes versions mettaient le volume sur le fader
+            rest -= _set_param_db(track.mixer_device.volume, rest)
+        except Exception as error:
+            self.log("Dovaky Beat: volume non regle (%s)" % error)
         if abs(rest) > 0.5:
-            self.warnings.append("%s: %+.1f dB missing (fader at maximum)" % (track.name, rest))
+            self.warnings.append("%s: %+.1f dB missing (volume at maximum)" % (track.name, rest))
 
     # ---- build-up
 
@@ -933,6 +953,15 @@ def _simpler_sample_name(track):
         if path:
             return os.path.basename(path)
     return None
+
+
+def _set_value(param, value):
+    """Ecrit la valeur d'un parametre de Live ; False (sans exception) si Live la refuse."""
+    try:
+        param.value = value
+        return True
+    except Exception:
+        return False
 
 
 def _find_param(device, names):
