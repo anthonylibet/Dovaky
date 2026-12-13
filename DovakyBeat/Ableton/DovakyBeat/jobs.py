@@ -79,7 +79,7 @@ def pick_next_job(jobs_dir):
             data["_jobs_dir"] = jobs_dir
             return data, working
         except Exception as error:
-            write_result(jobs_dir, os.path.basename(path)[:-len(".json")], False, "demande illisible : %s" % error, [])
+            write_result(jobs_dir, os.path.basename(path)[:-len(".json")], False, "unreadable request: %s" % error, [])
             _remove(working)
     return None
 
@@ -177,11 +177,11 @@ class JobRunner(object):
     # ---- resultat
 
     def summary(self):
-        text = "%d piste(s) creee(s), %d sample(s) charge(s)" % (len(self.created), self.instruments_loaded)
+        text = "%d track(s) created, %d sample(s) loaded" % (len(self.created), self.instruments_loaded)
         if self.updated:
-            text = "%d piste(s) mise(s) a jour, %s" % (len(self.updated), text)
+            text = "%d track(s) updated, %s" % (len(self.updated), text)
         if self.job.get("buildup"):
-            text = "Build-up %d mesures dans la scene \"%s\" : %d piste(s) reprise(s), %s" % (
+            text = "%d-bar build-up in scene \"%s\": %d track(s) reused, %s" % (
                 int(self.job["buildup"].get("bars", 0)), self.scene_name or "?", len(self.reused), text)
         if self.warnings:
             text += " - " + " / ".join(self.warnings)
@@ -217,7 +217,7 @@ class JobRunner(object):
             self.updated = [t for t in track_for if t is not None]
             for spec, track in zip(specs, track_for):
                 if spec.get("link") and track is None:
-                    self.warnings.append("%s : piste liee \"%s\" introuvable, nouvelle piste creee"
+                    self.warnings.append("%s: linked track \"%s\" not found, new track created"
                                          % (spec.get("name"), spec["link"].get("track")))
                 elif track is not None:
                     self._rename_track(track, spec)
@@ -273,12 +273,12 @@ class JobRunner(object):
             for _ in loader:
                 yield
             if not outcome:
-                self.warnings.append("%s : sample a glisser a la main (%s)" % (spec.get("name"), sample))
+                self.warnings.append("%s: drag the sample in by hand (%s)" % (spec.get("name"), sample))
                 continue
             if self._configure_simpler(track):
                 self.instruments_loaded += 1
             else:
-                self.warnings.append("%s : instrument non trouve" % spec.get("name"))
+                self.warnings.append("%s: instrument not found" % spec.get("name"))
             self._apply_levels(track, spec)
 
         for track, spec in zip(track_for, specs):
@@ -354,7 +354,7 @@ class JobRunner(object):
                 track.delete_device(devices.index(simpler))
             except Exception as error:
                 self.log("Dovaky Beat: ancien Simpler non supprime (%s)" % error)
-                self.warnings.append("%s : ancien Simpler a remplacer a la main" % spec.get("name"))
+                self.warnings.append("%s: replace the old Simpler by hand" % spec.get("name"))
                 return
         for _ in self._load_sample(track, spec, library_folder, outcome):
             yield
@@ -416,7 +416,7 @@ class JobRunner(object):
             self.log("Dovaky Beat: clip audio non cree (%s)" % error)
             clip = None
         if clip is None:
-            self.warnings.append("%s : loop a glisser a la main (Live 12 requis) : %s" % (name, os.path.basename(path)))
+            self.warnings.append("%s: drag the loop in by hand (needs Live 12): %s" % (name, os.path.basename(path)))
             return None
         try:
             clip.name = name
@@ -459,7 +459,7 @@ class JobRunner(object):
         """Live ne charge dans un Simpler que ce que son navigateur connait : on copie les samples
         dans la User Library ("Dovaky Beat/<nom de l'export>/")."""
         if not self.user_library or not os.path.isdir(self.user_library):
-            self.warnings.append("User Library introuvable")
+            self.warnings.append("User Library not found")
             return None
         folder = os.path.join(self.user_library, "Dovaky Beat", self.job.get("folderName", self.job["id"]))
         ensure_directory(folder)
@@ -496,7 +496,7 @@ class JobRunner(object):
                         if abs(candidate.start_time - start) < 1e-6:
                             clip = candidate
             if clip is None and not any("Arrangement" in w for w in self.warnings):
-                self.warnings.append("Arrangement non disponible dans cette version de Live : clips en Session")
+                self.warnings.append("Arrangement not available in this Live version: clips placed in Session")
 
         if clip is None:
             if scene_index is None:
@@ -609,7 +609,7 @@ class JobRunner(object):
                 return (base + gain_db) - achieved
             except Exception as error:
                 self.log("Dovaky Beat: gain du Simpler non regle (%s)" % error)
-        self.warnings.append("%s : gain du Simpler introuvable, normalisation sur le fader" % track.name)
+        self.warnings.append("%s: Simpler gain not found, normalization on the fader" % track.name)
         return gain_db
 
     def _set_volume_db(self, track, db):
@@ -617,7 +617,7 @@ class JobRunner(object):
         try:
             achieved = _set_param_db(track.mixer_device.volume, db)
             if db - achieved > 0.5:
-                self.warnings.append("%s : %+.1f dB manquants (fader au maximum)" % (track.name, db - achieved))
+                self.warnings.append("%s: %+.1f dB missing (fader at maximum)" % (track.name, db - achieved))
         except Exception as error:
             self.log("Dovaky Beat: volume non regle (%s)" % error)
 
@@ -663,7 +663,7 @@ class JobRunner(object):
                     break
             else:
                 return None
-        self.scene_name = "Build-up %d mesures" % bars
+        self.scene_name = "Build-up %d bars" % bars
         try:
             scene.name = self.scene_name
         except Exception:
@@ -688,7 +688,7 @@ class JobRunner(object):
             if holder:
                 done = self._automate_filter(clip, holder[0], length, name) or done
             else:
-                self.warnings.append("%s : Auto Filter non ajoute" % name)
+                self.warnings.append("%s: Auto Filter not added" % name)
 
         if "reverb" in effects and role != "cut":   # pas de reverb sur kick / 808 / basse : le drop reste net
             holder = []
@@ -697,7 +697,7 @@ class JobRunner(object):
             if holder:
                 done = self._automate_reverb(clip, holder[0], length, name) or done
             else:
-                self.warnings.append("%s : Reverb non ajoutee" % name)
+                self.warnings.append("%s: Reverb not added" % name)
 
         if "pitch" in effects and role == "roll":
             done = self._automate_pitch(clip, track, length, int(buildup.get("bars", 8)), name) or done
@@ -793,7 +793,7 @@ class JobRunner(object):
     def _automate_filter(self, clip, device, length, name):
         freq = _find_param(device, ("frequency", "filter freq", "freq"))
         if freq is None:
-            self.warnings.append("%s : frequence de l'Auto Filter introuvable" % name)
+            self.warnings.append("%s: Auto Filter frequency not found" % name)
             return False
         kind = _find_param(device, ("filter type", "type"))
         if kind is not None:
@@ -802,7 +802,7 @@ class JobRunner(object):
             if highpass:
                 kind.value = highpass[0]
             else:
-                self.warnings.append("%s : passe-haut introuvable dans l'Auto Filter" % name)
+                self.warnings.append("%s: high-pass not found in Auto Filter" % name)
         # Hors du build-up, le filtre reste ouvert (passe-haut tout en bas = transparent).
         freq.value = freq.min
         peak = _value_for_display(freq, FILTER_PEAK_HZ, _parse_hz)
@@ -813,7 +813,7 @@ class JobRunner(object):
     def _automate_reverb(self, clip, device, length, name):
         wet = _find_param(device, ("dry/wet", "dry wet", "mix"))
         if wet is None:
-            self.warnings.append("%s : Dry/Wet de la Reverb introuvable" % name)
+            self.warnings.append("%s: Reverb Dry/Wet not found" % name)
             return False
         wet.value = wet.min   # sans effet hors du build-up
         ok = self._ramp(clip, wet, wet.min, wet.min + REVERB_WET_PEAK * (wet.max - wet.min), length,
@@ -835,7 +835,7 @@ class JobRunner(object):
                 break
         transpose = _find_param(simpler, ("transpose",)) if simpler is not None else None
         if transpose is None:
-            self.warnings.append("%s : transposition du Simpler introuvable" % name)
+            self.warnings.append("%s: Simpler transpose not found" % name)
             return False
         base = transpose.value
         top = min(transpose.max, base + PITCH_RISE)

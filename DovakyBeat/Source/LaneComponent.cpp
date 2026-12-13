@@ -95,7 +95,7 @@ namespace dovaky
             {
                 g.setColour (colours::textDim);
                 g.setFont (juce::Font (juce::FontOptions (12.0f)));
-                g.drawText (fr ("Mode loop : choisis une boucle (flèches, dé ou glisser-déposer)"),
+                g.drawText (juce::String ("Loop mode: pick a loop (arrows, dice or drag and drop)"),
                             getLocalBounds(), juce::Justification::centred);
             }
             return;
@@ -357,7 +357,7 @@ namespace dovaky
         }
         volumeLabel.setText ("VOL", juce::dontSendNotification);
         pitchLabel.setText ("PITCH", juce::dontSendNotification);
-        shapeLabel.setText ("FORME", juce::dontSendNotification);
+        shapeLabel.setText ("SHAPE", juce::dontSendNotification);
         shapeLabel.setInterceptsMouseClicks (false, false);
 
         volumeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
@@ -380,7 +380,7 @@ namespace dovaky
 
         // Familles (choisir la famille = tous ses styles), puis leurs styles en retrait.
         juce::StringArray ids { juce::String() };
-        juce::StringArray labels { fr ("Tous styles") };
+        juce::StringArray labels { juce::String ("All styles") };
         for (auto& f : families)
         {
             ids.add (familyFilter (f.family));
@@ -419,7 +419,7 @@ namespace dovaky
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
         loopButton.setToggleState (processor.isLoopMode (lane), juce::dontSendNotification);
         loopButton.setButtonText (processor.isLoopMode (lane) ? "LOOP" : "SHOT");
-        shapeLabel.setText (processor.isLoopMode (lane) ? "LOOP" : fr ("FORME"), juce::dontSendNotification);
+        shapeLabel.setText (processor.isLoopMode (lane) ? "LOOP" : "SHAPE", juce::dontSendNotification);
         rebuildStyles();
 
         const auto file = processor.getSampleFile (lane);
@@ -428,7 +428,7 @@ namespace dovaky
 
         if (file == juce::File())
         {
-            sampleName.setText (fr ("— glisse un son ici ou utilise les flèches —"), juce::dontSendNotification);
+            sampleName.setText (juce::String::fromUTF8 ("\u2014 drop a sound here or use the arrows \u2014"), juce::dontSendNotification);
             sampleName.setTooltip ({});
         }
         else
@@ -448,8 +448,8 @@ namespace dovaky
 
         int total = 0;
         const int index = processor.getLibraryPosition (lane, total);
-        const auto unit = processor.isLoopMode (lane) ? juce::String (" loops") : juce::String (" sons");
-        position.setText (total == 0 ? (processor.isLoopMode (lane) ? fr ("0 loop") : fr ("0 son"))
+        const auto unit = processor.isLoopMode (lane) ? juce::String (" loops") : juce::String (" sounds");
+        position.setText (total == 0 ? (processor.isLoopMode (lane) ? juce::String ("0 loops") : juce::String ("0 sounds"))
                                      : (index >= 0 ? juce::String (index + 1) + " / " + juce::String (total)
                                                    : juce::String (total) + unit),
                           juce::dontSendNotification);

@@ -12,18 +12,18 @@ sample + un clip MIDI de la longueur de la boucle sur chaque piste).
 | | |
 |---|---|
 | **7 pistes** | Chaque piste a une **catégorie** au choix, en anglais comme dans Splice (Kick, Clap, Snare, Rim, Closed Hat, Open Hat, **All Hats** = fermés + ouverts, Shaker, Perc, Tom, Cymbal, 808, FX, Vocal, **Bass**, **Drums (loops)** pour les boucles de batterie complètes, **Tops (loops)** pour les top loops, sans kick), son sample, son volume, son pitch (±12 demi-tons) et un mute. Par défaut : Kick, Clap, Closed Hat, Open Hat, Snare, Perc et **Bass** (one-shots de basse : synthé, reese, growl… les 808 et les sub ont leur propre catégorie « 808 »). Un dossier ou un tag « Future Bass », « Bass House », « Drum & Bass » est un style, pas une basse : ces sons ne sont pas rangés en Bass pour autant. |
-| **Mode loop** | Le switch **SHOT / LOOP** de chaque piste (affiche SHOT ; un clic → LOOP) la fait passer du mode **one-shot** (un son déclenché par le pattern) au mode **loop** : la piste joue une **boucle** de ta bibliothèque (loop de batterie complète, top loop, hats, percus, basse… les boucles mélodiques sont écartées), **calée sur le tempo du projet** sans changer de hauteur. La grille affiche alors la **forme d'onde** de la boucle découpée en 1/16 : c'est un pattern à l'envers, **un clic coupe** ce 1/16 (grisé), un second clic le rejoue, glisser coupe plusieurs pas. Exemple : couper le premier 1/16 de chaque temps pour laisser la place au kick. ◀ ▶ 🎲, le style et le filtre choisissent parmi les boucles ; chaque piste se souvient de son son one-shot et de sa boucle quand tu passes de l'un à l'autre. Le tempo d'origine vient de Splice, du nom du fichier (`124bpm`, `_124_`) ou de la durée ; survole la vignette **LOOP** pour le voir. Dans Ableton, une piste loop devient une **piste audio** avec la boucle rendue au tempo du projet (coupures et normalisation comprises) — à partir de Live 12 ; avant, le plugin indique la boucle à glisser à la main. |
-| **Rythme électro par défaut** | Kick sur chaque temps, clap sur 2 et 4, hat à contretemps. Les pistes libres (dont Bass) démarrent vides ; « Rythme au hasard » leur invente un motif dès qu'elles ont des notes (basse à contretemps ou syncopée). Le menu **Rythmes** propose aussi Techno, Trap, Boom bap, Afro, Drill, Reggaeton (appliqués aux 3 premières pistes). |
-| **Forme du son** | À droite de chaque piste, la vignette **FORME** montre la forme d'onde du son tel qu'il sera joué. Clique dessus pour ouvrir l'**éditeur de forme** : tu tires à la souris le trait **Début** (sauter l'attaque ou un silence), le trait **Fin** (couper le son, ex. kick qui s'arrête à la moitié du temps) et le rond **Fondu** (le son s'éteint progressivement). Courbe du fondu au choix : **Linéaire**, **Rapide** (chute tout de suite, longue queue discrète) ou **Lente** (tient puis tombe). « Caler la fin sur le tempo » aimante la fin sur 1/16… 2 temps (la durée suit alors le tempo du projet) ; décoché, la fin est libre à la milliseconde. Double-clic = tout remettre à zéro. À l'export, le sample façonné est écrit (`Kick - … (forme).wav`) : il sonne pareil dans Ableton, en Session comme en Arrangement. |
-| **Changer de son** | ◀ ▶ pour le précédent / suivant, 🎲 pour un son au hasard, ▶ pour écouter. **Kit au hasard** change tous les sons d'un coup, sauf les pistes verrouillées (cadenas). Bouton **pack** (la petite caisse, juste avant ▶) : ◀ ▶ et 🎲 ne choisissent plus que dans **le pack du son en cours** (le compteur indique alors le nombre de sons du pack). Si le pack n'a aucun son de la catégorie choisie, toute la bibliothèque est utilisée. |
-| **Styles et tags** | Sous chaque piste, le menu **style** limite le hasard et ◀ ▶ aux sons de ce style. Les styles sont **regroupés par famille** (HOUSE, TECHNO, HIP-HOP, BASS MUSIC, AFRO & LATIN, POP, R&B & SOUL, EDM & TRANCE, CHILL & EXPERIMENTAL, OTHER) : choisir la famille prend tous ses styles, ou choisis un style précis en dessous (« · tech house (124) »). Le bouton **entonnoir** ouvre une petite fenêtre de **filtre** : des tags ou des mots (`punchy`, `909`, `acoustic`, un nom de pack…) ; Entrée tire un son au hasard. L'entonnoir s'allume quand un filtre est actif. Exemple : piste Kick + style *techno* + filtre `punchy` → 🎲 tire un kick techno punchy. |
-| **Accorder sur la tonalité** | En haut, **TONALITÉ** : **Auto (Ableton)** lit la tonalité réglée dans Live (sélecteur de gamme, Live 11 et plus, avec le script DovakyBeat installé), ou choisis-la toi-même (C majeur … B mineur). Sur les pistes **Kick, 808, Tom, Bass et Vocal**, le bouton **croche** (♪, à côté du compteur) accorde le son : la note du kick / 808 / tom / basse va sur la **tonique** ; une voix est transposée de sa tonalité vers celle du projet (ou, si sa tonalité est inconnue, sa note va sur la note de la gamme la plus proche). La note du son vient de Splice ou du nom du fichier (`Vox_Am_120`, `808 - F#`…), sinon elle est **détectée** à l'écoute. Le décalage reste petit (moins d'une demi-octave) et corrige aussi les quelques cents d'écart ; le bouton PITCH s'ajoute par-dessus (ex. +12 pour une octave). Survole la croche pour voir la note trouvée et le décalage. À l'export, le sample est écrit déjà accordé (`… (accordé).wav`). |
-| **Bibliothèque** | Le plugin analyse tes dossiers (Splice par défaut), garde les **one-shots de batterie** et, pour le mode loop, les **boucles** non mélodiques (jusqu'à 40 s), les range par catégorie et garde le résultat dans une base locale (rescan automatique toutes les 30 s, seuls les nouveaux fichiers sont analysés). Voir plus bas d'où viennent les tags. |
-| **Séquenceur** | 16 pas par mesure. **BOUCLE** : 1, 2 ou 4 mesures (les mesures en dehors de la boucle sont grisées). Clic = on/off, glisser = peindre. Toutes les notes jouent et s'exportent à la **vélocité maximale (127)** ; le clic droit (ou Maj + clic) pose un accent (petite barre blanche), qui sort lui aussi à 127. Boutons de mesure 1–4, « Copier sur les autres mesures », « Rythme au hasard » (adapté à la catégorie de chaque piste) et swing. |
+| **Mode loop** | Le switch **SHOT / LOOP** de chaque piste (affiche SHOT ; un clic → LOOP) la fait passer du mode **one-shot** (un son déclenché par le pattern) au mode **loop** : la piste joue une **boucle** de ta bibliothèque (loop de batterie complète, top loop, hats, percus, basse… les boucles mélodiques sont écartées), **calée sur le tempo du projet** sans changer de hauteur. La grille affiche alors la **forme d'onde** de la boucle découpée en 1/16 : c'est un pattern à l'envers, **un clic coupe** ce 1/16 (grisé), un second clic le rejoue, glisser coupe plusieurs pas. Exemple : couper le premier 1/16 de chaque temps pour laisser la place au kick. Un mute (M) ou l'arrêt de la lecture coupe la boucle net. ◀ ▶ 🎲, le style et le filtre choisissent parmi les boucles ; chaque piste se souvient de son son one-shot et de sa boucle quand tu passes de l'un à l'autre. Le tempo d'origine vient de Splice, du nom du fichier (`124bpm`, `_124_`) ou de la durée ; survole la vignette **LOOP** pour le voir. Dans Ableton, une piste loop devient une **piste audio** avec la boucle rendue au tempo du projet (coupures et normalisation comprises) — à partir de Live 12 ; avant, le plugin indique la boucle à glisser à la main. |
+| **Rythme électro par défaut** | Kick sur chaque temps, clap sur 2 et 4, hat à contretemps. Les pistes libres (dont Bass) démarrent vides. |
+| **Forme du son** | À droite de chaque piste, la vignette **SHAPE** montre la forme d'onde du son tel qu'il sera joué. Clique dessus pour ouvrir l'**éditeur de forme** : tu tires à la souris le trait **Début** (sauter l'attaque ou un silence), le trait **Fin** (couper le son, ex. kick qui s'arrête à la moitié du temps) et le rond **Fondu** (le son s'éteint progressivement). Courbe du fondu au choix : **Linéaire**, **Rapide** (chute tout de suite, longue queue discrète) ou **Lente** (tient puis tombe). « Caler la fin sur le tempo » aimante la fin sur 1/16… 2 temps (la durée suit alors le tempo du projet) ; décoché, la fin est libre à la milliseconde. Double-clic = tout remettre à zéro. À l'export, le sample façonné est écrit (`Kick - … (forme).wav`) : il sonne pareil dans Ableton, en Session comme en Arrangement. |
+| **Changer de son** | ◀ ▶ pour le précédent / suivant, 🎲 pour un son au hasard, ▶ pour écouter. **Random kit** (en haut) change tous les sons d'un coup, sauf les pistes verrouillées (cadenas). Bouton **pack** (la petite caisse, juste avant ▶) : ◀ ▶ et 🎲 ne choisissent plus que dans **le pack du son en cours** (le compteur indique alors le nombre de sons du pack). Si le pack n'a aucun son de la catégorie choisie, toute la bibliothèque est utilisée. |
+| **Styles et tags** | Sous chaque piste, le menu **style** limite le hasard et ◀ ▶ aux sons de ce style. Les styles sont **regroupés par famille** (HOUSE, TECHNO, HIP-HOP, BASS MUSIC, AFRO & LATIN, POP, R&B & SOUL, EDM & TRANCE, CHILL & EXPERIMENTAL, OTHER) : choisir la famille prend tous ses styles, ou choisis un style précis en dessous (« · tech house (124) »). Quand tu changes le type d'une piste (ou passes de SHOT à LOOP), le style est gardé s'il existe des sons de ce style, sinon sa famille, sinon *All styles*. Le bouton **entonnoir** ouvre une petite fenêtre de **filtre** : des tags ou des mots (`punchy`, `909`, `acoustic`, un nom de pack…) ; Entrée tire un son au hasard. L'entonnoir s'allume quand un filtre est actif. Exemple : piste Kick + style *techno* + filtre `punchy` → 🎲 tire un kick techno punchy. |
+| **Accorder sur la tonalité** | En haut, **KEY** : **Auto (Ableton)** lit la tonalité réglée dans Live (sélecteur de gamme, Live 11 et plus, avec le script DovakyBeat installé), ou choisis-la toi-même (C majeur … B mineur). Sur les pistes **Kick, 808, Tom, Bass et Vocal**, le bouton **croche** (♪, à côté du compteur) accorde le son : la note du kick / 808 / tom / basse va sur la **tonique** ; une voix est transposée de sa tonalité vers celle du projet (ou, si sa tonalité est inconnue, sa note va sur la note de la gamme la plus proche). La note du son vient de Splice ou du nom du fichier (`Vox_Am_120`, `808 - F#`…), sinon elle est **détectée** à l'écoute. Le décalage reste petit (moins d'une demi-octave) et corrige aussi les quelques cents d'écart ; le bouton PITCH s'ajoute par-dessus (ex. +12 pour une octave). Survole la croche pour voir la note trouvée et le décalage. À l'export, le sample est écrit déjà accordé (`… (accordé).wav`). |
+| **Bibliothèque** | **Settings → Sample library…** : le plugin analyse tes dossiers (Splice par défaut), garde les **one-shots de batterie** et, pour le mode loop, les **boucles** non mélodiques (jusqu'à 40 s), les range par catégorie et garde le résultat dans une base locale (rescan automatique toutes les 30 s, seuls les nouveaux fichiers sont analysés). Voir plus bas d'où viennent les tags. |
+| **Séquenceur** | 16 pas par mesure. Le menu tout à gauche règle la longueur du motif : **1 bar** (par défaut), **2 bars** ou **4 bars** (les mesures en dehors sont grisées). Clic = on/off, glisser = peindre. Toutes les notes jouent et s'exportent à la **vélocité maximale (127)** ; le clic droit (ou Maj + clic) pose un accent (petite barre blanche), qui sort lui aussi à 127. Boutons de mesure 1–4, **Copy to all** (recopie la mesure affichée sur les autres), **Clear** et **SWING**. |
 | **Synchro projet** | Le séquenceur suit la lecture d'Ableton à l'échantillon près (tempo, position, boucle). Le motif démarre sur la mesure 1 du projet et se répète toutes les 1, 2 ou 4 mesures. Les notes MIDI C1 à F#1 (36 à 42) jouent aussi les pistes 1 à 7. |
-| **Normaliser** | Activé par défaut : chaque sample est ramené au **même volume perçu** (sonie EBU R128 sur les 100 ms les plus fortes, donc l'attaque), sans jamais dépasser −1 dBFS en crête. Un hat discret et un clap très fort sortent au même niveau ; les potards **VOL** règlent ensuite l'équilibre (survole VOL pour voir le gain appliqué). Dans Ableton, le Simpler reçoit le **sample d'origine** et le gain de normalisation est réglé dans le Simpler (le reste éventuel sur le fader) : le son est identique, sans fichier modifié. |
-| **Export** | « Créer les pistes dans Ableton » écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` et une boucle audio de la longueur de la boucle **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. À côté du bouton, **« ● Ableton connecté »** indique que le script tourne dans Live (sinon « Script Ableton non détecté »). |
-| **Pistes liées** | Après un premier export, chaque piste du plugin reste **liée** à sa piste Ableton. Au prochain clic sur « Créer les pistes », le plugin demande : **Mettre à jour** (le script retrouve les pistes, remplace le sample, le clip et les niveaux sur place, et renomme la piste si la catégorie a changé), **Créer de nouvelles pistes** ou **Annuler**. Le bouton **Délier** casse le lien : le prochain export crée de nouvelles pistes. Si une piste liée a été supprimée dans Live, elle est recréée. |
+| **Normalize** | Activé par défaut : chaque sample est ramené au **même volume perçu** (sonie EBU R128 sur les 100 ms les plus fortes, donc l'attaque), sans jamais dépasser −1 dBFS en crête. Un hat discret et un clap très fort sortent au même niveau ; les potards **VOL** règlent ensuite l'équilibre (survole VOL pour voir le gain appliqué). Dans Ableton, le Simpler reçoit le **sample d'origine** et le gain de normalisation est réglé dans le Simpler (le reste éventuel sur le fader) : le son est identique, sans fichier modifié. |
+| **Export** | **Send to Ableton** écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` et une boucle audio de la longueur de la boucle **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. À côté du bouton, **« ● Ableton connected »** indique que le script tourne dans Live (sinon « No Ableton script »). **Settings → Open export folder** ouvre le dossier du dernier export. |
+| **Pistes liées** | Après un premier export, chaque piste du plugin reste **liée** à sa piste Ableton. Au prochain clic sur **Send to Ableton**, le plugin demande : **Update** (le script retrouve les pistes, remplace le sample, le clip et les niveaux sur place, et renomme la piste si la catégorie a changé), **New tracks** ou **Cancel**. Le bouton **Unlink** casse le lien : le prochain export crée de nouvelles pistes. Si une piste liée a été supprimée dans Live, elle est recréée. |
 
 ## D'où viennent les catégories, tags et styles
 
@@ -34,7 +34,7 @@ Pour chaque son, dans cet ordre :
    type (one-shot ou boucle) et son pack. Le plugin la lit (en lecture seule, sur une copie) : les sons
    Splice reçoivent donc exactement les tags de Splice, et les boucles sont écartées même si leur nom ne
    le dit pas. Elle est cherchée dans `~/Library/Application Support/com.splice.Splice/users/…` (Mac)
-   ou `%APPDATA%\Splice\users\…` (Windows) ; sinon **Bibliothèque → Choisir sounds.db…**.
+   ou `%APPDATA%\Splice\users\…` (Windows) ; sinon **Settings → Sample library… → Choisir sounds.db…**.
    ⚠️ Ce format n'est pas documenté par Splice : s'il change, le plugin bascule sur les étapes 2 et 3.
 2. **Nom du fichier et des dossiers** : `TE_Kick_Hard_01.wav` → Kick, `HH_Closed` → Closed Hat,
    `OpenHat` → Open Hat… Les boucles (`loop`, `bpm`, `groove`, `fill`) vont au mode loop (`Drum_Loop` →
@@ -43,7 +43,7 @@ Pour chaque son, dans cet ordre :
 3. **Style d'après le nom de la banque** : `Toolroom Techno Vol. 2` → techno,
    `KSHMR Tech House Essentials` → tech house, `Afro_House_Rhythms` → afro house…
 4. **Claude (optionnel)** pour les banques dont le nom ne dit rien (`Night Drive`, `Mystery Pack`) :
-   **Bibliothèque → Deviner avec Claude**. Il faut une clé API Anthropic
+   **Settings → Sample library… → Deviner avec Claude**. Il faut une clé API Anthropic
    (console.anthropic.com → *API Keys*), enregistrée seulement sur ton ordinateur.
    **Seuls les noms des banques** sont envoyés (par lots de 100), jamais les sons ni les chemins. Le
    résultat est gardé : il n'y a pas besoin de relancer, sauf pour de nouvelles banques. Coût : moins d'un
@@ -103,7 +103,7 @@ Un plugin VST ne peut pas créer de pistes dans Ableton tout seul : c'est le rô
    (crée le dossier `Remote Scripts` s'il n'existe pas).
 2. Redémarrer Live.
 3. *Préférences → Link, Tempo & MIDI* → dans une case **Control Surface** libre, choisir
-   **DovakyBeat** (Entrée et Sortie : *Aucun*). Le message « Dovaky Beat : pont actif » s'affiche
+   **DovakyBeat** (Entrée et Sortie : *Aucun*). Le message « Dovaky Beat: bridge active » s'affiche
    en bas de la fenêtre de Live.
 
 ### Les sons Splice
@@ -112,7 +112,7 @@ Au premier lancement le plugin cherche `~/Splice`, `Documents/Splice` et `Musiqu
 la base `sounds.db` de l'app Splice. La première analyse peut prendre une minute pour une grosse
 bibliothèque ; ensuite elle est gardée (`library.json` dans le dossier de données du plugin).
 Si ton dossier Splice est ailleurs (voir *Splice → Préférences → Emplacement des sons*), ouvre
-**Bibliothèque** dans le plugin → **+ Ajouter un dossier**. Tu peux ajouter n'importe quel dossier
+**Settings → Sample library…** dans le plugin → **+ Ajouter un dossier**. Tu peux ajouter n'importe quel dossier
 de samples, pas seulement Splice.
 
 ## Utilisation
@@ -120,7 +120,7 @@ de samples, pas seulement Splice.
 1. Mets Dovaky Beat sur une piste MIDI et lance la lecture dans Ableton.
 2. Le rythme électro est déjà posé : choisis la catégorie et le style de chaque piste, change les sons
    avec ◀ ▶ 🎲 jusqu'à ce que ça sonne, ajoute des pas sur les pistes libres.
-3. Choisis *Session (clips)* ou *Arrangement*, puis **Créer les pistes dans Ableton**.
+3. Choisis *Session* ou *Arrangement*, puis **Send to Ableton**.
 4. Une piste par son utilisé (`Kick`, `Clap`, `Hat`, … ; deux pistes de même catégorie deviennent
    `Perc 1`, `Perc 2`) apparaît juste après la piste sélectionnée, chacune avec
    un Simpler (mode One-Shot) chargé du sample d'origine et un clip MIDI de la longueur de la boucle
@@ -128,14 +128,14 @@ de samples, pas seulement Splice.
    sélectionnée, ou à la position de lecture en mode Arrangement). Le pitch est reporté dans la
    hauteur des notes, le volume sur le fader. Désactive ou supprime ensuite la piste Dovaky Beat.
 
-**Sans le script**, l'export fonctionne quand même : fais glisser **Glisser MIDI** ou
-**Glisser Audio** du plugin vers Ableton. En maintenant **Cmd** (Mac) / **Ctrl** (Windows) au moment
-de lâcher, chaque fichier va sur sa propre piste. Le bouton **Dossier** ouvre l'export dans le Finder /
+**Sans le script**, l'export fonctionne quand même : fais glisser **Drag MIDI** ou
+**Drag Audio** du plugin vers Ableton. En maintenant **Cmd** (Mac) / **Ctrl** (Windows) au moment
+de lâcher, chaque fichier va sur sa propre piste. **Settings → Open export folder** ouvre l'export dans le Finder /
 l'Explorateur.
 
 ### Build-up automatique
 
-À côté de « Créer les pistes », **Build-up** + le menu **4 / 8 / 16 mesures** fabrique une montée sur ton
+À côté de **Send to Ableton**, **Build-up** + le menu **4 / 8 / 16 bars** fabrique une montée sur ton
 kit actuel, directement dans Ableton (script installé) :
 
 > ⚠️ En chantier : dans Live, les effets sont bien ajoutés mais leurs automations ne sont pas encore
@@ -151,7 +151,7 @@ kit actuel, directement dans Ableton (script installé) :
   **tout revient à zéro à la toute fin du clip** : le drop sonne exactement comme ton beat.
 
 Le script reprend les pistes déjà créées par Dovaky (même nom, même sample) et ne crée que celles qui
-manquent. Les clips vont dans une **nouvelle scène « Build-up N mesures »** juste après la scène
+manquent. Les clips vont dans une **nouvelle scène « Build-up N bars »** juste après la scène
 sélectionnée : Live n'enregistre l'automation des effets que dans les clips de Session. Pour le
 mettre dans l'Arrangement, lance la scène avec l'enregistrement Arrangement activé. Hors du build-up,
 les effets ajoutés restent neutres (filtre tout en bas, reverb à 0 %) ; un nouveau build-up réutilise

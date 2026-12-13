@@ -13,7 +13,7 @@ namespace dovaky
         bool modeKnown = false;    // faux si on ne connait que la note ("C" sans majeur / mineur)
 
         bool valid() const { return pitchClass >= 0 && pitchClass < 12; }
-        /** "A mineur", "C majeur", ou juste "F#" si le mode est inconnu. */
+        /** "A minor", "C major", ou juste "F#" si le mode est inconnu. */
         juce::String name() const;
         bool operator== (const MusicalKey& o) const { return pitchClass == o.pitchClass && minor == o.minor && modeKnown == o.modeKnown; }
     };

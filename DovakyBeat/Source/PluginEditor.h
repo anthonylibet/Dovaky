@@ -51,24 +51,22 @@ namespace dovaky
         void updateBridgeStatus();
         void updateKeyStatus();
         void updateLoopLength();
+        void showSettingsMenu();   // bibliotheque de sons, dossier d'export
 
         DovakyBeatProcessor& processor;
         DovakyLook look;
         juce::TooltipWindow tooltips { this, 600 };
 
         juce::Label transport;
-        juce::ComboBox presets;
-        juce::TextButton randomPatternButton, randomKitButton, libraryButton;
+        juce::TextButton randomKitButton, settingsButton;
         juce::Slider swing;
         juce::Label swingLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swingAttachment;
 
-        juce::Label lengthLabel;
         juce::ComboBox lengthBox;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lengthAttachment;
         int shownBars = numBars;
 
-        juce::Label barLabel;
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
 
@@ -90,7 +88,6 @@ namespace dovaky
         juce::Label status, bridgeStatus;
         int bridgeState = -1, bridgeCheckCountdown = 0;
         DragChip midiChip, audioChip;
-        juce::TextButton openFolderButton;
 
         std::unique_ptr<LibraryPanel> libraryPanel;
         std::unique_ptr<ShapePanel> shapePanel;

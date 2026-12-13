@@ -149,6 +149,8 @@ namespace dovaky
     private:
         static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
         void timerCallback() override;
+        /** Style a garder quand la piste change de type ou de mode (lui, sa famille, ou "" si aucun son). */
+        juce::String styleToKeep (const juce::String& style, int category, bool loops) const;
         /** Sons proposes pour une piste (categorie, style, filtre, et pack si "meme pack"). */
         juce::Array<juce::File> candidatesFor (int lane, bool& restrictedToPack) const;
 
@@ -195,6 +197,7 @@ namespace dovaky
         std::atomic<bool> hostPlaying { false };
         std::atomic<int> playStep { -1 };
         long long lastTriggeredStep = std::numeric_limits<long long>::min();
+        bool wasPlaying = false;
 
         juce::String exportStatus;
         ExportResult lastExport;

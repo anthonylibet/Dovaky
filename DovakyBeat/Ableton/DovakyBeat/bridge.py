@@ -26,7 +26,7 @@ class DovakyBeatBridge(ControlSurface):
         self._live_version = self._version_text()
         self._heartbeat()
         self.log_message("Dovaky Beat: surveille %s (User Library : %s)" % (self._jobs_dir, self._user_library))
-        self.show_message("Dovaky Beat : pont actif")
+        self.show_message("Dovaky Beat: bridge active")
 
     def disconnect(self):
         self._steps = None
@@ -73,7 +73,7 @@ class DovakyBeatBridge(ControlSurface):
             return
         job_data, working_path = picked
         self.log_message("Dovaky Beat: nouvelle demande %s" % job_data.get("id"))
-        self.show_message("Dovaky Beat : creation des pistes...")
+        self.show_message("Dovaky Beat: creating tracks...")
         self._job = jobs.JobRunner(
             song=self.song(),
             application=Live.Application.get_application(),
@@ -91,4 +91,4 @@ class DovakyBeatBridge(ControlSurface):
         self._steps = None
         if job is not None:
             job.succeed()
-            self.show_message("Dovaky Beat : " + job.summary())
+            self.show_message("Dovaky Beat: " + job.summary())

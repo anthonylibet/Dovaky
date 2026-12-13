@@ -100,14 +100,14 @@ namespace dovaky
         }
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (
-            juce::ParameterID { "key", 4 }, fr ("Tonalité"), keyChoiceNames(), 0));
+            juce::ParameterID { "key", 4 }, "Key", keyChoiceNames(), 0));
 
         layout.add (std::make_unique<juce::AudioParameterBool> (
-            juce::ParameterID { "normalize", 5 }, fr ("Normaliser le volume"), true));
+            juce::ParameterID { "normalize", 5 }, "Normalize", true));
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (
-            juce::ParameterID { "length", 2 }, "Longueur du motif",
-            juce::StringArray { "1 mesure", "2 mesures", "4 mesures" }, 2));
+            juce::ParameterID { "length", 2 }, "Pattern length",
+            juce::StringArray { "1 bar", "2 bars", "4 bars" }, 0));
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { "swing", 1 }, "Swing",
@@ -210,6 +210,13 @@ namespace dovaky
         }
         hostBpm = bpm;
         hostPlaying = playing;
+
+        // Une boucle joue tant qu'on ne la coupe pas : mute ou arret du transport = fondu de 3 ms tout de suite
+        // (un one-shot, lui, finit son son).
+        for (int l = 0; l < numLanes; ++l)
+            if (lanes[(size_t) l].loopMode.load() && (muted[(size_t) l] || (wasPlaying && ! playing)))
+                lanes[(size_t) l].engine.release (currentSampleRate);
+        wasPlaying = playing;
 
         if (playing && bpm > 0.0 && numSamples > 0)
         {
@@ -333,7 +340,7 @@ namespace dovaky
             return;
         l.modeFiles[l.loopMode.load() ? 1 : 0] = l.file;
         l.loopMode = loop;
-        l.style.clear();
+        l.style = styleToKeep (l.style, l.category, loop);
         const auto remembered = l.modeFiles[loop ? 1 : 0];
         if (remembered == juce::File() || ! loadSample (lane, remembered))
         {
@@ -374,6 +381,22 @@ namespace dovaky
         setPattern (p);
     }
 
+    juce::String DovakyBeatProcessor::styleToKeep (const juce::String& style, int category, bool loops) const
+    {
+        // Le style suit le changement de type s'il y a des sons de ce style ; sinon sa famille ; sinon tous styles.
+        if (style.isEmpty())
+            return {};
+        if (! database->getFiles (category, style, {}, {}, loops).isEmpty())
+            return style;
+        if (! style.startsWith ("family:"))
+        {
+            const auto family = familyFilter (styleFamily (style));
+            if (! database->getFiles (category, family, {}, {}, loops).isEmpty())
+                return family;
+        }
+        return {};
+    }
+
     void DovakyBeatProcessor::setCategory (int lane, int category)
     {
         if (lane < 0 || lane >= numLanes || category < 0 || category >= numCategories)
@@ -382,7 +405,7 @@ namespace dovaky
         if (l.category == category)
             return;
         l.category = category;
-        l.style.clear();
+        l.style = styleToKeep (l.style, category, l.loopMode.load());
         randomSample (lane);
         refreshTuning();
         sendChangeMessage();
@@ -483,8 +506,8 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus ((isLoopMode (lane) ? fr ("Aucune loop « ") : fr ("Aucun son « ")) + getLaneName (lane)
-                       + (isLoopMode (lane) ? fr (" » trouvée") : fr (" » trouvé")) + fr (" avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
+            setStatus (juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
+                       + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
             return;
         }
 
@@ -504,8 +527,8 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus ((isLoopMode (lane) ? fr ("Aucune loop « ") : fr ("Aucun son « ")) + getLaneName (lane)
-                       + (isLoopMode (lane) ? fr (" » trouvée") : fr (" » trouvé")) + fr (" avec ce style / filtre. Ajoute ton dossier Splice dans « Bibliothèque » ou élargis la recherche."));
+            setStatus (juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
+                       + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
             return;
         }
 
@@ -608,9 +631,9 @@ namespace dovaky
         jobPickedUp = false;
         pendingDeadline = juce::Time::getCurrentTime() + juce::RelativeTime::seconds (8.0);
         setStatus (buildupBars > 0
-                       ? fr ("Build-up de ") + juce::String (buildupBars) + fr (" mesures prêt (") + juce::String (lastExport.numTracks)
-                             + fr (" pistes). En attente d'Ableton…")
-                       : fr ("Fichiers prêts (") + juce::String (lastExport.numTracks) + fr (" pistes). En attente d'Ableton…"));
+                       ? juce::String (buildupBars) + "-bar build-up ready (" + juce::String (lastExport.numTracks)
+                             + juce::String::fromUTF8 (" tracks). Waiting for Ableton\u2026")
+                       : "Files ready (" + juce::String (lastExport.numTracks) + juce::String::fromUTF8 (" tracks). Waiting for Ableton\u2026"));
         return lastExport;
     }
 
@@ -635,7 +658,7 @@ namespace dovaky
     {
         for (auto& link : links)
             link = {};
-        setStatus (fr ("Lien coupé : le prochain export créera de nouvelles pistes dans Ableton."));
+        setStatus ("Unlinked: the next export will create new tracks in Ableton.");
     }
 
     void DovakyBeatProcessor::applyLinksFromResult (const juce::var& result)
@@ -790,15 +813,15 @@ namespace dovaky
                 pendingJob = juce::File();
                 if (ok && ! pendingIsBuildup)
                     applyLinksFromResult (result);
-                setStatus (ok ? fr ("✓ Pistes créées dans Ableton. ") + message
-                              : fr ("Ableton a signalé un problème : ") + message);
+                setStatus (ok ? juce::String::fromUTF8 ("\u2713 Tracks created in Ableton. ") + message
+                              : "Ableton reported a problem: " + message);
             }
             else if (! jobPickedUp && ! pendingJob.existsAsFile())
             {
                 // Le script a pris la demande (il la renomme en .working) : on lui laisse le temps.
                 jobPickedUp = true;
                 pendingDeadline = juce::Time::getCurrentTime() + juce::RelativeTime::seconds (90.0);
-                setStatus (fr ("Ableton a reçu le beat, création des pistes…"));
+                setStatus (juce::String::fromUTF8 ("Ableton received the beat, creating tracks\u2026"));
             }
             else if (juce::Time::getCurrentTime() > pendingDeadline)
             {
@@ -806,9 +829,9 @@ namespace dovaky
                 const bool neverPickedUp = ! jobPickedUp;
                 pendingJob = juce::File();
                 setStatus (neverPickedUp
-                    ? fr ("Ableton n'a pas répondu : le script « DovakyBeat » est-il choisi comme Control Surface "
-                          "(Préférences > Link, Tempo & MIDI) ? En attendant, glisse les fichiers MIDI ou Audio.")
-                    : fr ("Ableton ne confirme pas la fin de la création des pistes (voir Log.txt d'Ableton)."));
+                    ? juce::String ("Ableton did not answer: is \"DovakyBeat\" selected as a Control Surface "
+                                    "(Preferences > Link, Tempo & MIDI)? Meanwhile, drag the MIDI or Audio files.")
+                    : juce::String ("Ableton did not confirm the tracks were created (see Ableton's Log.txt)."));
             }
         }
     }

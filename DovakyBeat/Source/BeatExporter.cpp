@@ -321,7 +321,7 @@ namespace dovaky
         result.folder = request.exportRoot.getChildFile (safeFileName (folderName));
         if (! result.folder.createDirectory())
         {
-            result.error = fr ("Impossible de créer le dossier ") + result.folder.getFullPathName();
+            result.error = juce::String ("Cannot create folder ") + result.folder.getFullPathName();
             return result;
         }
 
@@ -351,7 +351,7 @@ namespace dovaky
                 if (! writeWav (sampleCopy, renderLoop (lane, request.swing, request.bpm, request.sampleRate, request.bars, false),
                                 request.sampleRate))
                 {
-                    result.error = fr ("Écriture impossible : ") + sampleCopy.getFullPathName();
+                    result.error = juce::String ("Cannot write ") + sampleCopy.getFullPathName();
                     return result;
                 }
                 result.sampleFiles.add (sampleCopy);
@@ -371,7 +371,7 @@ namespace dovaky
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
                     if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
                     {
-                        result.error = fr ("Écriture impossible : ") + sampleCopy.getFullPathName();
+                        result.error = juce::String ("Cannot write ") + sampleCopy.getFullPathName();
                         return result;
                     }
                 }
@@ -380,7 +380,7 @@ namespace dovaky
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileName()));
                     if (! src.copyFileTo (sampleCopy))
                     {
-                        result.error = fr ("Copie impossible : ") + src.getFullPathName();
+                        result.error = juce::String ("Cannot copy ") + src.getFullPathName();
                         return result;
                     }
                 }
@@ -392,7 +392,7 @@ namespace dovaky
                 const auto loopFile = result.folder.getChildFile (safeFileName (lane.name + " (boucle " + bpmText + " BPM).wav"));
                 if (! writeWav (loopFile, renderLoop (lane, request.swing, request.bpm, request.sampleRate, request.bars), request.sampleRate))
                 {
-                    result.error = fr ("Écriture impossible : ") + loopFile.getFullPathName();
+                    result.error = juce::String ("Cannot write ") + loopFile.getFullPathName();
                     return result;
                 }
                 result.loopFiles.add (loopFile);
@@ -403,7 +403,7 @@ namespace dovaky
                 const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
                 if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, clipBeats))
                 {
-                    result.error = fr ("Écriture impossible : ") + midiFile.getFullPathName();
+                    result.error = juce::String ("Cannot write ") + midiFile.getFullPathName();
                     return result;
                 }
                 result.midiFiles.add (midiFile);
@@ -442,7 +442,7 @@ namespace dovaky
         if (result.numTracks == 0)
         {
             result.folder.deleteRecursively();
-            result.error = fr ("Rien à exporter : ajoute des coups dans le séquenceur (et vérifie les mutes).");
+            result.error = juce::String ("Nothing to export: add some steps (and check the mutes).");
             return result;
         }
 
@@ -471,7 +471,7 @@ namespace dovaky
 
             if (! request.jobsDir.createDirectory())
             {
-                result.error = fr ("Impossible de créer ") + request.jobsDir.getFullPathName();
+                result.error = juce::String ("Cannot create ") + request.jobsDir.getFullPathName();
                 return result;
             }
 
@@ -480,7 +480,7 @@ namespace dovaky
             result.jobFile = request.jobsDir.getChildFile (result.jobId + ".json");
             if (! tmp.replaceWithText (juce::JSON::toString (juce::var (job))) || ! tmp.moveFileTo (result.jobFile))
             {
-                result.error = fr ("Impossible d'écrire la demande pour Ableton dans ") + request.jobsDir.getFullPathName();
+                result.error = juce::String ("Cannot write the Ableton request in ") + request.jobsDir.getFullPathName();
                 return result;
             }
         }

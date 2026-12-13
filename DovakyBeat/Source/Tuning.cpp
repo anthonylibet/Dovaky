@@ -84,10 +84,10 @@ namespace dovaky
     juce::String MusicalKey::name() const
     {
         if (! valid())
-            return fr ("inconnue");
+            return "unknown";
         juce::String s (pitchClassName (pitchClass));
         if (modeKnown)
-            s << (minor ? fr (" mineur") : fr (" majeur"));
+            s << (minor ? " minor" : " major");
         return s;
     }
 
@@ -110,8 +110,8 @@ namespace dovaky
         juce::StringArray names { fr ("Auto (Ableton)") };
         for (int pc = 0; pc < 12; ++pc)
         {
-            names.add (juce::String (pitchNames[pc]) + fr (" majeur"));
-            names.add (juce::String (pitchNames[pc]) + fr (" mineur"));
+            names.add (juce::String (pitchNames[pc]) + " major");
+            names.add (juce::String (pitchNames[pc]) + " minor");
         }
         return names;
     }

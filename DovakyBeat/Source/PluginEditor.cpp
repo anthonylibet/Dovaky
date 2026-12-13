@@ -49,8 +49,8 @@ namespace dovaky
     //==============================================================================
     DovakyBeatEditor::DovakyBeatEditor (DovakyBeatProcessor& p)
         : juce::AudioProcessorEditor (p), processor (p),
-          midiChip (fr ("Glisser MIDI"), fr ("Glisse vers Ableton : 1 clip MIDI par piste (maintiens Cmd/Ctrl en lâchant pour avoir une piste par fichier)")),
-          audioChip (fr ("Glisser Audio"), fr ("Glisse vers Ableton : 1 boucle audio par piste (maintiens Cmd/Ctrl en lâchant pour avoir une piste par fichier)"))
+          midiChip ("Drag MIDI", "Drag into Ableton: one MIDI clip per track (hold Cmd/Ctrl when dropping to get one track per file)"),
+          audioChip ("Drag Audio", "Drag into Ableton: one audio loop per track (hold Cmd/Ctrl when dropping to get one track per file)")
     {
         setLookAndFeel (&look);
 
@@ -58,49 +58,21 @@ namespace dovaky
         transport.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (transport);
 
-        presets.setTextWhenNothingSelected ("Rythmes");
-        presets.setTooltip (fr ("Motif de départ pour Kick / Clap / Hat (les pistes 4 à 6 ne bougent pas)"));
-        int id = 1;
-        for (auto& preset : patternPresets())
-            presets.addItem (preset.name, id++);
-        presets.onChange = [this]
-        {
-            const int index = presets.getSelectedItemIndex();
-            if (index < 0)
-                return;
-            const auto& preset = patternPresets()[(size_t) index];
-            auto pattern = processor.getPattern();
-            applyPreset (pattern, preset);
-            processor.setPattern (pattern);
-            if (auto* param = processor.apvts.getParameter ("swing"))
-                param->setValueNotifyingHost (param->convertTo0to1 (preset.swing * 100.0f));
-            presets.setSelectedItemIndex (-1, juce::dontSendNotification);
-            refreshAll();
-        };
-        addAndMakeVisible (presets);
 
-        randomPatternButton.setButtonText (fr ("Rythme au hasard"));
-        randomPatternButton.setTooltip (fr ("Nouveau motif pour Kick / Clap / Hat, et pour les pistes 4 à 6 si elles ont déjà des coups"));
-        randomPatternButton.onClick = [this]
-        {
-            processor.randomizePattern();
-            refreshAll();
-        };
-        addAndMakeVisible (randomPatternButton);
-
-        randomKitButton.setButtonText (fr ("Kit au hasard"));
-        randomKitButton.setTooltip (fr ("Nouveaux sons (dans le style choisi) pour les pistes non verrouillées"));
+        randomKitButton.setButtonText ("Random kit");
+        randomKitButton.setTooltip ("New sounds (in each track's style) for every unlocked track");
         randomKitButton.onClick = [this] { processor.randomKit(); };
         addAndMakeVisible (randomKitButton);
 
-        libraryButton.setButtonText (fr ("Bibliothèque"));
-        libraryButton.onClick = [this] { openLibrary(); };
-        addAndMakeVisible (libraryButton);
+        settingsButton.setButtonText ("Settings");
+        settingsButton.setTooltip ("Sample library, export folder");
+        settingsButton.onClick = [this] { showSettingsMenu(); };
+        addAndMakeVisible (settingsButton);
 
         swing.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         swing.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 16);
         swing.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-        swing.setTooltip (fr ("Swing : décale les double-croches paires (100 % = triolet)"));
+        swing.setTooltip ("Swing: delays every second 16th note (100 % = triplet feel)");
         swingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, "swing", swing);
         swing.textFromValueFunction = [] (double v) { return juce::String ((int) v) + " %"; };
         swing.updateText();
@@ -110,35 +82,29 @@ namespace dovaky
         swingLabel.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (swingLabel);
 
-        lengthLabel.setText ("BOUCLE", juce::dontSendNotification);
-        lengthLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-        lengthLabel.setColour (juce::Label::textColourId, colours::textDim);
-        addAndMakeVisible (lengthLabel);
-
-        lengthBox.addItemList ({ "1 mesure", "2 mesures", "4 mesures" }, 1);
-        lengthBox.setTooltip (fr ("Longueur du motif : le séquenceur boucle sur 1, 2 ou 4 mesures, et l'export fait la même longueur"));
+        lengthBox.addItemList ({ "1 bar", "2 bars", "4 bars" }, 1);
+        lengthBox.setTooltip ("Pattern length: the sequencer loops over 1, 2 or 4 bars, and the export has the same length");
         lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "length", lengthBox);
         addAndMakeVisible (lengthBox);
 
-        keyLabel.setText (fr ("TONALITÉ"), juce::dontSendNotification);
+        keyLabel.setText ("KEY", juce::dontSendNotification);
         keyLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
         keyLabel.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (keyLabel);
 
         keyBox.addItemList (keyChoiceNames(), 1);
-        keyBox.setTooltip (fr ("Tonalité du projet, pour le bouton « Accorder » (croche) des kicks, 808, toms, basses et voix. "
-                               "Auto : celle réglée dans Ableton (Live 11 et plus, avec le script DovakyBeat)."));
+        keyBox.setTooltip ("Project key, used by the tune button (note icon) of kick, 808, tom, bass and vocal tracks. "
+                           "Auto: the key set in Ableton (Live 11 and later, with the DovakyBeat script).");
         keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "key", keyBox);
         keyBox.onChange = [this] { processor.refreshTuning(); updateKeyStatus(); };
         addAndMakeVisible (keyBox);
 
-        normalizeButton.setButtonText ("Normaliser");
+        normalizeButton.setButtonText ("Normalize");
         normalizeButton.setClickingTogglesState (true);
         normalizeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
         normalizeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        normalizeButton.setTooltip (fr ("Met tous les samples au même volume perçu (mesure EBU R128 sur l'attaque), "
-                                        "sans saturer. Les potards VOL règlent ensuite l'équilibre. "
-                                        "Appliqué aussi aux sons exportés vers Ableton."));
+        normalizeButton.setTooltip ("Brings every sample to the same perceived loudness (EBU R128 on the attack) "
+                                    "without clipping. Then balance with the VOL knobs. Also applied in Ableton.");
         normalizeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.apvts, "normalize", normalizeButton);
         addAndMakeVisible (normalizeButton);
 
@@ -146,15 +112,11 @@ namespace dovaky
         keyStatus.setMinimumHorizontalScale (0.75f);
         addAndMakeVisible (keyStatus);
 
-        barLabel.setText ("MESURE", juce::dontSendNotification);
-        barLabel.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-        barLabel.setColour (juce::Label::textColourId, colours::textDim);
-        addAndMakeVisible (barLabel);
-
         for (int b = 0; b < numBars; ++b)
         {
             auto& button = barButtons[(size_t) b];
             button.setButtonText (juce::String (b + 1));
+            button.setTooltip ("Show bar " + juce::String (b + 1));
             button.setRadioGroupId (1001);
             button.setClickingTogglesState (true);
             button.onClick = [this, b] { setBar (b); };
@@ -162,12 +124,13 @@ namespace dovaky
         }
         barButtons[0].setToggleState (true, juce::dontSendNotification);
 
-        copyBarButton.setButtonText (fr ("Copier sur les autres mesures"));
-        copyBarButton.setTooltip (fr ("Recopie la mesure affichée sur toutes les autres"));
+        copyBarButton.setButtonText ("Copy to all");
+        copyBarButton.setTooltip ("Copy the bar shown to all the other bars");
         copyBarButton.onClick = [this] { processor.copyBarToAll (currentBar); refreshAll(); };
         addAndMakeVisible (copyBarButton);
 
-        clearButton.setButtonText ("Effacer");
+        clearButton.setButtonText ("Clear");
+        clearButton.setTooltip ("Clear the pattern (and unmute every loop 16th)");
         clearButton.onClick = [this] { processor.clearPattern(); refreshAll(); };
         addAndMakeVisible (clearButton);
 
@@ -178,30 +141,31 @@ namespace dovaky
             addAndMakeVisible (laneComponent);
         }
 
-        exportButton.setButtonText (fr ("Créer les pistes dans Ableton"));
+        exportButton.setButtonText ("Send to Ableton");
         exportButton.setColour (juce::TextButton::buttonColourId, colours::accent);
         exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
-        exportButton.setTooltip (fr ("Exporte samples + MIDI (longueur de la boucle) et crée dans Ableton une piste Simpler par piste utilisée"));
+        exportButton.setTooltip ("Exports samples + MIDI and creates the tracks in Ableton (one Simpler track per sound, "
+                                 "one audio track per loop)");
         exportButton.onClick = [this] { startExport(); };
         addAndMakeVisible (exportButton);
 
-        target.addItem (fr ("Session (clips)"), 1);
-        target.addItem (fr ("Arrangement"), 2);
+        target.addItem ("Session", 1);
+        target.addItem ("Arrangement", 2);
         target.setSelectedId (processor.getExportTarget() == "arrangement" ? 2 : 1, juce::dontSendNotification);
-        target.setTooltip (fr ("Où placer les clips dans Ableton"));
+        target.setTooltip ("Where the clips go in Ableton");
         target.onChange = [this] { processor.setExportTarget (target.getSelectedId() == 2 ? "arrangement" : "session"); };
         addAndMakeVisible (target);
 
-        unlinkButton.setButtonText (fr ("Délier"));
+        unlinkButton.setButtonText ("Unlink");
         unlinkButton.onClick = [this] { processor.unlinkAll(); updateLinkButton(); };
         addAndMakeVisible (unlinkButton);
         updateLinkButton();
 
         buildUpButton.setButtonText ("Build-up");
         buildUpButton.setColour (juce::TextButton::buttonColourId, colours::panelLight);
-        buildUpButton.setTooltip (fr ("Crée dans Ableton une montée sur le kit actuel : roulement de caisse claire qui accélère, "
-                                      "filtre passe-haut qui s'ouvre, reverb qui grossit et pitch qui monte. "
-                                      "Tout revient à zéro à la fin du clip pour un drop propre."));
+        buildUpButton.setTooltip ("Creates a build-up in Ableton from the current kit: accelerating snare roll, "
+                                  "opening high-pass filter, growing reverb and rising pitch. "
+                                  "Everything resets at the end of the clip for a clean drop.");
         buildUpButton.onClick = [this]
         {
             processor.exportToAbleton (buildUpBarsForChoice (buildUpBars.getSelectedItemIndex()));
@@ -210,9 +174,9 @@ namespace dovaky
         addAndMakeVisible (buildUpButton);
 
         for (int i = 0; i < numBuildUpChoices; ++i)
-            buildUpBars.addItem (juce::String (buildUpBarsForChoice (i)) + " mesures", i + 1);
+            buildUpBars.addItem (juce::String (buildUpBarsForChoice (i)) + " bars", i + 1);
         buildUpBars.setSelectedItemIndex (1, juce::dontSendNotification);
-        buildUpBars.setTooltip (fr ("Longueur du build-up"));
+        buildUpBars.setTooltip ("Build-up length");
         addAndMakeVisible (buildUpBars);
 
         status.setFont (juce::Font (juce::FontOptions (13.0f)));
@@ -229,17 +193,6 @@ namespace dovaky
         addAndMakeVisible (midiChip);
         addAndMakeVisible (audioChip);
 
-        openFolderButton.setButtonText ("Dossier");
-        openFolderButton.setTooltip (fr ("Ouvrir le dossier du dernier export"));
-        openFolderButton.onClick = [this]
-        {
-            const auto folder = processor.getLastExport().folder;
-            if (folder.isDirectory())
-                folder.revealToUser();
-            else
-                defaultExportRoot().revealToUser();
-        };
-        addAndMakeVisible (openFolderButton);
 
         processor.addChangeListener (this);
         processor.getDatabase().addChangeListener (this);
@@ -264,6 +217,28 @@ namespace dovaky
         };
         addAndMakeVisible (*libraryPanel);
         libraryPanel->setBounds (getLocalBounds());
+    }
+
+    void DovakyBeatEditor::showSettingsMenu()
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("Settings");
+        menu.addItem (1, juce::String::fromUTF8 ("Sample library\u2026"));
+        menu.addItem (2, "Open export folder");
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton),
+                            [safe] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+                                if (result == 1)
+                                    safe->openLibrary();
+                                else if (result == 2)
+                                {
+                                    const auto folder = safe->processor.getLastExport().folder;
+                                    (folder.isDirectory() ? folder : defaultExportRoot()).revealToUser();
+                                }
+                            });
     }
 
     void DovakyBeatEditor::openShapeEditor (int lane)
@@ -304,7 +279,7 @@ namespace dovaky
 
         auto text = processor.getExportStatus();
         if (text.isEmpty())
-            text = fr ("Compose ton beat, puis clique « Créer les pistes dans Ableton ».");
+            text = juce::String::fromUTF8 ("Build your beat, then click \u201cSend to Ableton\u201d.");
         status.setText (text, juce::dontSendNotification);
     }
 
@@ -329,16 +304,16 @@ namespace dovaky
         if (! fromAbleton)
             text = {};
         else if (key.valid())
-            text = fr ("→ ") + key.name();
+            text = juce::String::fromUTF8 ("\u2192 ") + key.name();
         else
-            text = fr ("→ inconnue (script Ableton absent)");
+            text = juce::String::fromUTF8 ("\u2192 unknown (no Ableton script)");
         if (keyStatus.getText() != text)
         {
             keyStatus.setText (text, juce::dontSendNotification);
             keyStatus.setColour (juce::Label::textColourId, key.valid() ? colours::text : colours::textDim);
-            keyStatus.setTooltip (key.valid() ? fr ("Tonalité réglée dans Ableton (sélecteur Scale / Gamme de Live)")
-                                              : fr ("Ableton n'a pas donné de tonalité : choisis-la dans la liste, "
-                                                    "ou installe le script DovakyBeat (Live 11 et plus)."));
+            keyStatus.setTooltip (key.valid() ? juce::String ("Key set in Ableton (Live's Scale selector)")
+                                              : juce::String ("Ableton gave no key: pick one in the list, "
+                                                              "or install the DovakyBeat script (Live 11 and later)."));
         }
     }
 
@@ -354,14 +329,14 @@ namespace dovaky
         const auto names = processor.getLinkedTrackNames();
         auto options = juce::MessageBoxOptions()
                            .withIconType (juce::MessageBoxIconType::QuestionIcon)
-                           .withTitle (fr ("Pistes liées dans Ableton"))
-                           .withMessage (fr ("Ce beat a déjà créé des pistes dans Ableton (") + names.joinIntoString (", ")
-                                         + fr (").\n\nMettre à jour : nouveau sample, nouvelles notes et volume dans ces pistes "
-                                               "(tes effets et réglages restent en place).\n"
-                                               "Créer de nouvelles pistes : les anciennes restent telles quelles, le lien passe aux nouvelles."))
-                           .withButton (fr ("Mettre à jour"))
-                           .withButton (fr ("Créer de nouvelles pistes"))
-                           .withButton ("Annuler")
+                           .withTitle ("Linked tracks in Ableton")
+                           .withMessage ("This beat already created tracks in Ableton (" + names.joinIntoString (", ")
+                                         + ").\n\nUpdate: new sample, notes and volume in those tracks "
+                                           "(your effects and settings stay).\n"
+                                           "New tracks: the old ones stay as they are, the link moves to the new ones.")
+                           .withButton ("Update")
+                           .withButton ("New tracks")
+                           .withButton ("Cancel")
                            .withAssociatedComponent (this);
         juce::Component::SafePointer<DovakyBeatEditor> safe (this);
         juce::AlertWindow::showAsync (options, [safe] (int result)
@@ -377,9 +352,9 @@ namespace dovaky
     {
         const bool linked = processor.hasLinks();
         unlinkButton.setEnabled (linked);
-        const auto tip = linked ? fr ("Pistes liées : ") + processor.getLinkedTrackNames().joinIntoString (", ")
-                                      + fr (". Clique pour couper le lien : le prochain export créera de nouvelles pistes.")
-                                : fr ("Aucune piste liée : le prochain export crée de nouvelles pistes dans Ableton.");
+        const auto tip = linked ? "Linked tracks: " + processor.getLinkedTrackNames().joinIntoString (", ")
+                                      + ". Click to break the link: the next export will create new tracks."
+                                : juce::String ("No linked track: the next export creates new tracks in Ableton.");
         if (unlinkButton.getTooltip() != tip)
             unlinkButton.setTooltip (tip);
     }
@@ -397,7 +372,7 @@ namespace dovaky
             updateBridgeStatus();
 
         const auto bpm = processor.getHostBpm();
-        transport.setText (juce::String (bpm, 1) + " BPM   " + (processor.isHostPlaying() ? fr ("▶ lecture") : fr ("■ arrêt")),
+        transport.setText (juce::String (bpm, 1) + " BPM   " + juce::String::fromUTF8 (processor.isHostPlaying() ? "\u25b6 playing" : "\u25a0 stopped"),
                            juce::dontSendNotification);
 
         const int step = processor.getPlayStep();
@@ -436,13 +411,13 @@ namespace dovaky
         if (state == bridgeState)
             return;
         bridgeState = state;
-        bridgeStatus.setText (state == 1 ? fr ("●  Ableton connecté") : fr ("●  Script Ableton non détecté"),
+        bridgeStatus.setText (juce::String::fromUTF8 (state == 1 ? "\u25cf  Ableton connected" : "\u25cf  No Ableton script"),
                               juce::dontSendNotification);
         bridgeStatus.setColour (juce::Label::textColourId, state == 1 ? juce::Colour (0xff7be38a) : colours::textDim);
         bridgeStatus.setTooltip (state == 1
-            ? fr ("Le script DovakyBeat tourne dans Ableton : « Créer les pistes » crée les pistes directement.")
-            : fr ("Pour créer les pistes automatiquement : installe le script (installeur fourni), puis dans Live "
-                  "Préférences > Link, Tempo & MIDI > Control Surface : DovakyBeat. Sans lui, glisse les fichiers MIDI / Audio."));
+            ? juce::String ("The DovakyBeat script is running in Ableton: \"Send to Ableton\" creates the tracks directly.")
+            : juce::String ("To create the tracks automatically: install the script (included installer), then in Live "
+                            "Preferences > Link, Tempo & MIDI > Control Surface: DovakyBeat. Without it, drag the MIDI / Audio files."));
     }
 
     void DovakyBeatEditor::paint (juce::Graphics& g)
@@ -469,45 +444,40 @@ namespace dovaky
     {
         auto r = getLocalBounds().reduced (16, 12);
 
+        // Ligne 1 : logo, transport | les sons : kit au hasard, normaliser, tonalite | reglages
         auto header = r.removeFromTop (40);
         header.removeFromLeft (180);
-        libraryButton.setBounds (header.removeFromRight (130).reduced (0, 4));
+        settingsButton.setBounds (header.removeFromRight (100).reduced (0, 4));
+        header.removeFromRight (20);
+        keyStatus.setBounds (header.removeFromRight (170));
+        header.removeFromRight (6);
+        keyBox.setBounds (header.removeFromRight (140).reduced (0, 4));
+        header.removeFromRight (4);
+        keyLabel.setBounds (header.removeFromRight (36));
+        header.removeFromRight (20);
+        normalizeButton.setBounds (header.removeFromRight (104).reduced (0, 4));
+        header.removeFromRight (8);
+        randomKitButton.setBounds (header.removeFromRight (112).reduced (0, 4));
         header.removeFromRight (16);
-        auto swingArea = header.removeFromRight (130);
-        swingLabel.setBounds (swingArea.removeFromLeft (44));
-        swing.setBounds (swingArea);
-        header.removeFromRight (16);
-        randomKitButton.setBounds (header.removeFromRight (130).reduced (0, 4));
-        header.removeFromRight (8);
-        randomPatternButton.setBounds (header.removeFromRight (150).reduced (0, 4));
-        header.removeFromRight (8);
-        presets.setBounds (header.removeFromRight (130).reduced (0, 4));
-        header.removeFromRight (8);
         transport.setBounds (header);
 
+        // Ligne 2 : le sequenceur : longueur, mesures, copier / effacer, swing
         r.removeFromTop (10);
         auto bars = r.removeFromTop (30);
-        lengthLabel.setBounds (bars.removeFromLeft (62));
-        lengthBox.setBounds (bars.removeFromLeft (120));
-        bars.removeFromLeft (24);
-        barLabel.setBounds (bars.removeFromLeft (64));
+        lengthBox.setBounds (bars.removeFromLeft (96));
+        bars.removeFromLeft (14);
         for (auto& b : barButtons)
         {
             b.setBounds (bars.removeFromLeft (40));
             bars.removeFromLeft (6);
         }
-        bars.removeFromLeft (10);
-        copyBarButton.setBounds (bars.removeFromLeft (182));
         bars.removeFromLeft (8);
-        clearButton.setBounds (bars.removeFromLeft (76));
-        bars.removeFromLeft (12);
-        normalizeButton.setBounds (bars.removeFromLeft (100));
-
-        keyStatus.setBounds (bars.removeFromRight (190));
-        bars.removeFromRight (6);
-        keyBox.setBounds (bars.removeFromRight (150));
-        bars.removeFromRight (6);
-        keyLabel.setBounds (bars.removeFromRight (74));
+        copyBarButton.setBounds (bars.removeFromLeft (104));
+        bars.removeFromLeft (6);
+        clearButton.setBounds (bars.removeFromLeft (66));
+        bars.removeFromLeft (24);
+        swingLabel.setBounds (bars.removeFromLeft (44));
+        swing.setBounds (bars.removeFromLeft (92).expanded (0, 4));
 
         r.removeFromTop (12);
         auto footer = r.removeFromBottom (86);
@@ -522,19 +492,17 @@ namespace dovaky
 
         footer.removeFromTop (12);
         auto row = footer.removeFromTop (44);
-        exportButton.setBounds (row.removeFromLeft (250));
+        exportButton.setBounds (row.removeFromLeft (190));
         row.removeFromLeft (8);
-        unlinkButton.setBounds (row.removeFromLeft (72).reduced (0, 6));
+        unlinkButton.setBounds (row.removeFromLeft (76).reduced (0, 6));
         row.removeFromLeft (10);
-        target.setBounds (row.removeFromLeft (150).reduced (0, 6));
+        target.setBounds (row.removeFromLeft (136).reduced (0, 6));
         row.removeFromLeft (16);
         buildUpButton.setBounds (row.removeFromLeft (100).reduced (0, 6));
         row.removeFromLeft (6);
-        buildUpBars.setBounds (row.removeFromLeft (118).reduced (0, 6));
+        buildUpBars.setBounds (row.removeFromLeft (100).reduced (0, 6));
         row.removeFromLeft (16);
-        bridgeStatus.setBounds (row.removeFromLeft (180));
-        openFolderButton.setBounds (row.removeFromRight (90).reduced (0, 6));
-        row.removeFromRight (8);
+        bridgeStatus.setBounds (row.removeFromLeft (190));
         audioChip.setBounds (row.removeFromRight (150));
         row.removeFromRight (8);
         midiChip.setBounds (row.removeFromRight (150));

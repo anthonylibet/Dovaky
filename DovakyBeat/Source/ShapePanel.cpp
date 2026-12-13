@@ -138,7 +138,7 @@ namespace dovaky
         {
             gr.setColour (colours::textDim);
             gr.setFont (juce::Font (juce::FontOptions (11.0f)));
-            gr.drawText (fr ("pas de son"), a, juce::Justification::centred);
+            gr.drawText ("no sound", a, juce::Justification::centred);
             return;
         }
 

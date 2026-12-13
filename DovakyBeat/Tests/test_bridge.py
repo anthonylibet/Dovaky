@@ -373,7 +373,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(runner.created), 1)
 
         # nouvelle scene juste apres la scene selectionnee ; les clips du beat sont intacts
-        self.assertEqual(song.scenes[2].name, "Build-up %d mesures" % bars)
+        self.assertEqual(song.scenes[2].name, "Build-up %d bars" % bars)
         kick = song.tracks[1]
         self.assertIsNotNone(kick.clip_slots[1].clip)
         clip = kick.clip_slots[2].clip
@@ -421,7 +421,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(pitch.value_at(length - 0.01), 0.0)
 
         self.assertEqual(runner.buildup_tracks, 3)
-        self.assertIn("Build-up %d mesures" % bars, runner.summary())
+        self.assertIn("%d-bar build-up" % bars, runner.summary())
         self.assertEqual(runner.warnings, [])
 
     def test_buildup_with_browser_effects(self):
@@ -438,7 +438,7 @@ class BridgeTests(unittest.TestCase):
         song, runner = self._run(song=song, buildup=16, job_id="789-ghi", folder="Build-up 2",
                                  names=("Kick", "Snare", "Hat"))
         self.assertEqual(len(runner.created), 0)
-        self.assertEqual(song.scenes[3].name, "Build-up 16 mesures")
+        self.assertEqual(song.scenes[3].name, "Build-up 16 bars")
         hat = song.tracks[4]
         self.assertEqual([d.name for d in hat.devices], ["Simpler", jobs.FILTER_DEVICE, jobs.REVERB_DEVICE])
 
@@ -475,7 +475,7 @@ class BridgeTests(unittest.TestCase):
         result = self._result("456-def")
         self.assertTrue(result["ok"])
         self.assertEqual(result["tracks"][0], {"lane": 0, "name": "Kick", "sample": "Kick - new.wav"})
-        self.assertIn("mise(s) a jour", result["message"])
+        self.assertIn("track(s) updated", result["message"])
         self.assertEqual(runner.warnings, [])
 
     LINKS = {"Kick": {"track": "Kick", "sample": "Kick - test.wav"},
@@ -497,7 +497,7 @@ class BridgeTests(unittest.TestCase):
         links["Kick"] = {"track": "Kick renomme", "sample": "Kick - test.wav"}
         song, runner = self._update_after_beat(FakeTrack, links)
         self.assertEqual([t.name for t in song.tracks].count("Kick"), 2)
-        self.assertTrue(any("introuvable" in w for w in runner.warnings))
+        self.assertTrue(any("not found" in w for w in runner.warnings))
 
     def test_loop_lane_becomes_audio_track_and_updates_in_place(self):
         song = FakeSong(FakeTrack12)
@@ -525,7 +525,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_loop_lane_on_old_live_warns(self):
         song, runner = self._run(names=("Kick", "Drums"))
-        self.assertTrue(any("loop a glisser" in w for w in runner.warnings))
+        self.assertTrue(any("drag the loop" in w for w in runner.warnings))
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))

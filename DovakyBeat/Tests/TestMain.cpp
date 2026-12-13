@@ -834,6 +834,8 @@ public:
                 return onsets (out);
             };
 
+            expectEquals (proc.getPatternBars(), 1, "1 mesure par defaut");
+            setParam (proc, "length", 2.0f);              // 4 mesures
             expectEquals (proc.getPatternBars(), 4);
             expectEquals ((int) render().size(), 1);
             setParam (proc, "length", 0.0f);              // 1 mesure
@@ -1322,6 +1324,12 @@ class LoopModeTests : public juce::UnitTest
 public:
     LoopModeTests() : juce::UnitTest ("Mode loop : boucle calee au tempo, 1/16 mutes") {}
 
+    static void setParamValue (DovakyBeatProcessor& proc, const juce::String& id, float value)
+    {
+        auto* param = proc.apvts.getParameter (id);
+        param->setValueNotifyingHost (param->convertTo0to1 (value));
+    }
+
     /** Boucle d'une mesure a 120 BPM (48 kHz) : la tranche k vaut (k + 1) / 20, on sait donc d'ou vient chaque echantillon. */
     static juce::AudioBuffer<float> steppedLoop()
     {
@@ -1429,6 +1437,23 @@ public:
             expectWithinAbsoluteError (out.getSample (0, k * 3000 + 1500), (float) (k + 1) / 20.0f, 0.002f);
         expectWithinAbsoluteError (out.getSample (0, 4 * 3000 + 1500), 0.0f, 0.001f);
 
+        beginTest ("mute ou arret : la boucle se tait tout de suite");
+        {
+            head.bpm = 120.0;
+            auto silentAfter = [&] (const juce::AudioBuffer<float>& b) { return b.getMagnitude (0, 512, b.getNumSamples() - 512); };
+            proc.prepareToPlay (48000.0, 512);
+            render (93000);                                    // au milieu de la derniere tranche
+            setParamValue (proc, "l1_mute", 1.0f);
+            expectWithinAbsoluteError (silentAfter (render (4096)), 0.0f, 1e-6f);
+            setParamValue (proc, "l1_mute", 0.0f);
+
+            proc.prepareToPlay (48000.0, 512);
+            render (93000);
+            head.playing = false;
+            expectWithinAbsoluteError (silentAfter (render (4096)), 0.0f, 1e-6f);
+            head.playing = true;
+        }
+
         beginTest ("etat sauvegarde : mode, boucle et mutes");
         {
             juce::MemoryBlock state;
@@ -1453,6 +1478,33 @@ public:
             expect (proc.getSampleFile (1) == kick);
             proc.setLoopMode (1, true);
             expect (proc.getSampleFile (1) == loopFile);
+        }
+
+        beginTest ("changer de type garde le style quand il existe");
+        {
+            const auto lib = dir.getChildFile ("StyleLib");
+            for (auto [pack, name] : { std::pair<const char*, const char*> { "Techno Pack", "Kick_01.wav" }, { "Techno Pack", "Clap_01.wav" },
+                                       { "Trap Pack", "Kick_02.wav" } })
+            {
+                lib.getChildFile (pack).createDirectory();
+                writeTestSample (lib.getChildFile (pack), name, 4800, 0.5f, false);
+            }
+            auto& db = proc.getDatabase();
+            db.addFolder (lib);
+            db.scanNow();
+            expect (db.getFiles (catKick, "techno").size() == 1 && db.getFiles (catClap, "techno").size() == 1,
+                    "styles deduits du nom des packs");
+            proc.setCategory (2, catKick);
+            proc.setStyle (2, "techno");
+            proc.setCategory (2, catClap);
+            expectEquals (proc.getStyle (2), juce::String ("techno"));
+            proc.setCategory (2, catTom);                     // aucun tom techno : tous styles
+            expectEquals (proc.getStyle (2), juce::String());
+            proc.setCategory (2, catKick);
+            proc.setStyle (2, familyFilter ("Techno"));
+            proc.setCategory (2, catClap);
+            expectEquals (proc.getStyle (2), familyFilter ("Techno"));
+            db.removeFolder (lib);
         }
 
         beginTest ("export : piste audio, boucle rendue au tempo du projet, mutes compris");
@@ -1566,8 +1618,7 @@ static int snapshot (const juce::File& png, SnapshotView view)
     proc.setSamePack (0, true);
     proc.setTuned (0, true);
     proc.setFilter (1, "punchy");
-    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "length", 1.0f },
-                              { "l1_start", 8.0f }, { "l1_curve", (float) curveFast },
+    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "l1_start", 8.0f }, { "l1_curve", (float) curveFast },
                               { "key", 20.0f } })
     {
         auto* param = proc.apvts.getParameter (id);
