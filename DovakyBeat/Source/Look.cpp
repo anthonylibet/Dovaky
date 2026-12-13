@@ -207,6 +207,25 @@ namespace dovaky
                 break;
             }
 
+            case Icon::undo:
+            {
+                // fleche courbe vers la gauche : revenir en arriere
+                const float stroke = 1.9f;
+                juce::Path arc;
+                arc.startNewSubPath (box.getX() + s * 0.2f, box.getY() + s * 0.38f);
+                arc.lineTo (box.getX() + s * 0.62f, box.getY() + s * 0.38f);
+                arc.cubicTo (box.getRight() + s * 0.05f, box.getY() + s * 0.38f,
+                             box.getRight() + s * 0.05f, box.getBottom() - s * 0.02f,
+                             box.getX() + s * 0.6f, box.getBottom() - s * 0.02f);
+                arc.lineTo (box.getX() + s * 0.3f, box.getBottom() - s * 0.02f);
+                g.strokePath (arc, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                p.addTriangle (box.getX() - s * 0.05f, box.getY() + s * 0.38f,
+                               box.getX() + s * 0.3f, box.getY() + s * 0.12f,
+                               box.getX() + s * 0.3f, box.getY() + s * 0.64f);
+                g.fillPath (p);
+                break;
+            }
+
             case Icon::folder:
             {
                 p.addRoundedRectangle (box.withTrimmedTop (s * 0.2f), 2.0f);

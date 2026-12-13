@@ -133,8 +133,13 @@ namespace dovaky
     }
 
     /** Un son de la categorie "sampleCategory" convient-il a une piste reglee sur "laneCategory" ? */
+    /** "Tous les types" (panneau des styles de toutes les pistes) : tous les sons sauf les FX. */
+    constexpr int anyCategory = -1;
+
     inline bool categoryMatches (int laneCategory, int sampleCategory)
     {
+        if (laneCategory == anyCategory)
+            return sampleCategory != catFx;
         if (laneCategory == catHats)
             return sampleCategory == catHat || sampleCategory == catOpenHat;
         return laneCategory == sampleCategory;
@@ -200,6 +205,8 @@ namespace dovaky
 
     /** Types qui n'existent qu'en boucle (caches en mode one-shot). */
     inline bool isLoopOnlyCategory (int category) { return category == catDrums || category == catTops; }
+    /** Types proposes pour une piste : les FX (risers, impacts...) n'en font pas partie. */
+    inline bool isLaneCategory (int category) { return category >= 0 && category < numCategories && category != catFx; }
 
     inline juce::Colour laneColour (int lane)
     {

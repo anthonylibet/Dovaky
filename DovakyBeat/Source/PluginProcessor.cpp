@@ -625,6 +625,21 @@ namespace dovaky
 
     void DovakyBeatProcessor::randomKit()
     {
+        KitSnapshot before;
+        bool anySound = false;
+        for (int l = 0; l < numLanes; ++l)
+        {
+            before.files[(size_t) l] = lanes[(size_t) l].file;
+            before.loops[(size_t) l] = lanes[(size_t) l].loopMode.load();
+            anySound = anySound || before.files[(size_t) l] != juce::File();
+        }
+        if (anySound)   // premier kit au lancement : rien a retrouver
+        {
+            kitHistory.push_back (before);
+            if (kitHistory.size() > maxKitHistory)
+                kitHistory.erase (kitHistory.begin());
+        }
+
         for (int l = 0; l < numLanes; ++l)
         {
             bool used = l < 3;
@@ -634,6 +649,48 @@ namespace dovaky
             if (! lanes[(size_t) l].locked && (used || lanes[(size_t) l].file == juce::File()))
                 randomSample (l);
         }
+    }
+
+    void DovakyBeatProcessor::restorePreviousKit()
+    {
+        if (kitHistory.empty())
+            return;
+        const auto kit = kitHistory.back();
+        kitHistory.pop_back();
+        for (int l = 0; l < numLanes; ++l)
+        {
+            const auto& file = kit.files[(size_t) l];
+            // Une piste passee entre-temps de SHOT a LOOP (ou l'inverse) garde son son actuel.
+            if (file == juce::File() || file == lanes[(size_t) l].file || kit.loops[(size_t) l] != lanes[(size_t) l].loopMode.load())
+                continue;
+            loadSample (l, file);
+        }
+        setStatus ("Previous kit restored.");
+        sendChangeMessage();
+    }
+
+    void DovakyBeatProcessor::setStyleForAll (const juce::String& style)
+    {
+        allStyle = style;
+        for (int l = 0; l < numLanes; ++l)
+        {
+            auto& lane = lanes[(size_t) l];
+            lane.style = styleToKeep (style, lane.category, lane.loopMode.load());
+            allStyleApplied[(size_t) l] = lane.style;
+        }
+        sendChangeMessage();
+    }
+
+    juce::String DovakyBeatProcessor::getStyleForAll (bool& mixed) const
+    {
+        bool same = true, asApplied = allStyle.isNotEmpty();
+        for (int l = 0; l < numLanes; ++l)
+        {
+            same = same && lanes[(size_t) l].style == lanes[0].style;
+            asApplied = asApplied && lanes[(size_t) l].style == allStyleApplied[(size_t) l];
+        }
+        mixed = ! same && ! asApplied;
+        return asApplied ? allStyle : (same ? lanes[0].style : juce::String());
     }
 
     //==============================================================================
@@ -982,7 +1039,7 @@ namespace dovaky
             lanes[(size_t) l].filter = e->getStringAttribute ("filter");
             lanes[(size_t) l].style = migrateStyleFilter (e->getStringAttribute ("style"));
             if (const int c = categoryFromId (e->getStringAttribute ("category")); c >= 0)
-                lanes[(size_t) l].category = c;
+                lanes[(size_t) l].category = c == catFx ? catPerc : c;   // FX n'est plus un type de piste
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
             lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
             const auto similarRef = e->getStringAttribute ("similarRef");

@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "Patterns.h"
+#include "SampleClassifier.h"
 
 namespace dovaky
 {
@@ -60,8 +61,12 @@ namespace dovaky
 
 
         randomKitButton.setLabel ("Random kit");
-        randomKitButton.onClick = [this] { processor.randomKit(); };
+        randomKitButton.onClick = [this] { processor.randomKit(); updateAllStyle(); };
         addAndMakeVisible (randomKitButton);
+        previousKitButton.onClick = [this] { processor.restorePreviousKit(); updateAllStyle(); };
+        addAndMakeVisible (previousKitButton);
+        allStyleBox.onOpen = [this] { openAllStylePicker(); };
+        addAndMakeVisible (allStyleBox);
 
         settingsButton.setButtonText ("Settings");
         settingsButton.setTooltip ("Sample library, loudness normalization, export folder");
@@ -288,6 +293,45 @@ namespace dovaky
         if (text.isEmpty())
             text = juce::String::fromUTF8 ("Build your beat, then click \u201cSend to Ableton\u201d.");
         status.setText (text, juce::dontSendNotification);
+        updateAllStyle();
+    }
+
+    void DovakyBeatEditor::updateAllStyle()
+    {
+        bool mixed = false;
+        const auto style = processor.getStyleForAll (mixed);
+        const auto label = mixed ? juce::String ("Mixed styles") : styleFilterLabel (style);
+        if (allStyleBox.getText() != label)
+            allStyleBox.setText (label, juce::dontSendNotification);
+        allStyleBox.setTooltip (mixed ? fr ("Tracks have different styles. Click to give one or several styles to every track")
+                                      : fr ("Style of every track. Click to change it for all tracks at once"));
+        previousKitButton.setEnabled (processor.canRestorePreviousKit());
+    }
+
+    void DovakyBeatEditor::openAllStylePicker()
+    {
+        auto& db = processor.getDatabase();
+        bool mixed = false;
+        const auto current = processor.getStyleForAll (mixed);
+        auto picker = std::make_unique<StylePicker> (db.getStyleFamilies (anyCategory), db.getFiles (anyCategory).size(),
+                                                     mixed ? juce::String() : current, colours::accent,
+                                                     fr ("Style  \xc2\xb7  all tracks"));
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        picker->onChange = [safe] (const juce::String& filter)
+        {
+            if (safe == nullptr)
+                return;
+            safe->processor.setStyleForAll (filter);
+            safe->refreshAll();
+        };
+        picker->onClose = [safe] (const juce::String&, bool changed)
+        {
+            if (safe == nullptr || ! changed)
+                return;
+            safe->processor.randomKit();   // nouveaux sons dans ce style (le kit d'avant reste accessible)
+            safe->refreshAll();
+        };
+        juce::CallOutBox::launchAsynchronously (std::move (picker), allStyleBox.getBounds(), this);
     }
 
     void DovakyBeatEditor::updateExportChips()
@@ -455,17 +499,21 @@ namespace dovaky
         auto header = r.removeFromTop (40);
         header.removeFromLeft (180);
         settingsButton.setBounds (header.removeFromRight (100).reduced (0, 4));
-        header.removeFromRight (20);
-        keyStatus.setBounds (header.removeFromRight (170));
+        header.removeFromRight (16);
+        keyStatus.setBounds (header.removeFromRight (120));
         header.removeFromRight (6);
-        keyBox.setBounds (header.removeFromRight (140).reduced (0, 4));
+        keyBox.setBounds (header.removeFromRight (130).reduced (0, 4));
         header.removeFromRight (4);
         keyLabel.setBounds (header.removeFromRight (36));
-        header.removeFromRight (20);
-        randomKitButton.setBounds (header.removeFromRight (136).reduced (0, 4));
-        header.removeFromRight (8);
-        recentBox.setBounds (header.removeFromRight (136).reduced (0, 4));
         header.removeFromRight (16);
+        randomKitButton.setBounds (header.removeFromRight (130).reduced (0, 4));
+        header.removeFromRight (6);
+        previousKitButton.setBounds (header.removeFromRight (40).reduced (0, 4));
+        header.removeFromRight (14);
+        allStyleBox.setBounds (header.removeFromRight (170).reduced (0, 4));
+        header.removeFromRight (8);
+        recentBox.setBounds (header.removeFromRight (130).reduced (0, 4));
+        header.removeFromRight (12);
         transport.setBounds (header);
 
         // Ligne 2 : le sequenceur : longueur, mesures, copier / effacer, swing

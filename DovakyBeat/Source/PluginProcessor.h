@@ -71,6 +71,9 @@ namespace dovaky
         void stepSample (int lane, int delta);      // precedent / suivant dans la bibliotheque
         void randomSample (int lane);
         void randomKit();                            // nouveaux sons pour les pistes non verrouillees
+        /** Kit precedent : chaque Random kit (ou style de toutes les pistes) garde le kit d'avant. */
+        bool canRestorePreviousKit() const { return ! kitHistory.empty(); }
+        void restorePreviousKit();
         void preview (int lane) { lanes[(size_t) lane].previewRequest = true; }
 
         int getCategory (int lane) const { return lanes[(size_t) lane].category; }
@@ -78,6 +81,10 @@ namespace dovaky
         void setCategory (int lane, int category);
         juce::String getStyle (int lane) const { return lanes[(size_t) lane].style; }
         void setStyle (int lane, const juce::String& style) { lanes[(size_t) lane].style = style; }
+        /** Style de toutes les pistes : chacune le prend (ou sa famille s'il n'a aucun son de ce type). */
+        void setStyleForAll (const juce::String& style);
+        /** Style commun des pistes pour le selecteur global ; mixed = true si les pistes different. */
+        juce::String getStyleForAll (bool& mixed) const;
         juce::String getLaneName (int lane) const { return categoryInfo (lanes[(size_t) lane].category).name; }
 
         juce::String getFilter (int lane) const { return lanes[(size_t) lane].filter; }
@@ -158,6 +165,12 @@ namespace dovaky
         void timerCallback() override;
         /** Style a garder quand la piste change de type ou de mode (lui, sa famille, ou "" si aucun son). */
         juce::String styleToKeep (const juce::String& style, int category, bool loops) const;
+
+        struct KitSnapshot { std::array<juce::File, numLanes> files; std::array<bool, numLanes> loops {}; };
+        std::vector<KitSnapshot> kitHistory;               // thread message, le plus recent a la fin
+        static constexpr size_t maxKitHistory = 30;
+        juce::String allStyle;                               // dernier style choisi pour toutes les pistes
+        std::array<juce::String, numLanes> allStyleApplied;  // ce que chaque piste en a garde
         /** Sons proposes pour une piste (categorie, style, filtre, et pack si "meme pack"). */
         juce::Array<juce::File> candidatesFor (int lane, bool& restrictedToPack) const;
 

@@ -5,6 +5,7 @@
 #include "LibraryPanel.h"
 #include "ShapePanel.h"
 #include "Look.h"
+#include "StylePicker.h"
 
 namespace dovaky
 {
@@ -52,6 +53,8 @@ namespace dovaky
         void updateKeyStatus();
         void updateLoopLength();
         void showSettingsMenu();   // bibliotheque de sons, dossier d'export
+        void openAllStylePicker();
+        void updateAllStyle();
 
         DovakyBeatProcessor& processor;
         DovakyLook look;
@@ -59,6 +62,8 @@ namespace dovaky
 
         juce::Label transport;
         IconButton randomKitButton { IconButton::Icon::dice, "New sounds (in each track's style) for every unlocked track" };
+        IconButton previousKitButton { IconButton::Icon::undo, "Back to the previous kit (before the last Random kit)" };
+        StyleBox allStyleBox;   // style de toutes les pistes
         juce::TextButton settingsButton;
         juce::Slider swing;
         juce::Label swingLabel;

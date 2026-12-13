@@ -443,7 +443,7 @@ namespace dovaky
         categoriesForLoop = loop;
         category.clear (juce::dontSendNotification);
         for (int c = 0; c < numCategories; ++c)
-            if (loop || ! isLoopOnlyCategory (c))
+            if (isLaneCategory (c) && (loop || ! isLoopOnlyCategory (c)))
                 category.addItem (juce::String::fromUTF8 (categoryInfo (c).label), c + 1);
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
     }

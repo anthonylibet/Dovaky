@@ -1895,6 +1895,51 @@ public:
             proc.setStyle (2, familyFilter ("House / Techno"));
             proc.setCategory (2, catClap);
             expectEquals (proc.getStyle (2), familyFilter ("House / Techno"));
+
+            beginTest ("FX : plus un type de piste ; style de toutes les pistes");
+            writeTestSample (lib.getChildFile ("Techno Pack"), "Riser_Noise_01.wav", 4800, 0.5f, false);
+            db.scanNow();
+            expect (! isLaneCategory (catFx) && isLaneCategory (catPerc) && isLaneCategory (catDrums));
+            expectEquals (db.getFiles (catFx, "techno").size(), 1);
+            expect (! db.getFiles (anyCategory, "techno").contains (lib.getChildFile ("Techno Pack/Riser_Noise_01.wav")),
+                    "le panneau de toutes les pistes ne compte pas les FX");
+            expect (db.getFiles (anyCategory, "techno").size() >= 2);
+            bool hasTechno = false;
+            for (auto& f : db.getStyleFamilies (anyCategory))
+                hasTechno = hasTechno || f.family == "House / Techno";
+            expect (hasTechno);
+
+            for (int l = 0; l < numLanes; ++l)
+                proc.setLoopMode (l, false);
+            proc.setCategory (0, catKick);
+            proc.setCategory (2, catTom);
+            proc.setStyleForAll ("techno");
+            expectEquals (proc.getStyle (0), juce::String ("techno"));
+            expectEquals (proc.getStyle (2), juce::String());   // aucun tom techno : tous styles pour cette piste
+            bool mixed = true;
+            expectEquals (proc.getStyleForAll (mixed), juce::String ("techno"));
+            expect (! mixed, "le selecteur global affiche le style choisi");
+            proc.setStyle (0, "trap");
+            proc.getStyleForAll (mixed);
+            expect (mixed, "une piste changee a la main : styles melanges");
+
+            beginTest ("bouton retour : kit precedent");
+            for (int l = 0; l < numLanes; ++l)
+            {
+                proc.setStyle (l, {});
+                proc.setLocked (l, false);
+            }
+            const auto kickA = lib.getChildFile ("Techno Pack/Kick_01.wav"), kickB = lib.getChildFile ("Trap Pack/Kick_02.wav");
+            expect (proc.loadSample (0, kickA));
+            const int before = proc.canRestorePreviousKit() ? 1 : 0;
+            proc.randomKit();
+            expect (proc.canRestorePreviousKit());
+            expect (proc.getSampleFile (0) != kickA, "le de change le kick");
+            proc.restorePreviousKit();
+            expect (proc.getSampleFile (0) == kickA, "le kick d'avant revient");
+            if (before == 0)
+                expect (! proc.canRestorePreviousKit());
+            ignoreUnused (kickB);
             db.removeFolder (lib);
         }
 
