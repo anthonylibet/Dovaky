@@ -574,24 +574,19 @@ namespace dovaky
 
         help.setFont (juce::Font (juce::FontOptions (12.5f)));
         help.setColour (juce::Label::textColourId, colours::textDim);
-        help.setText ("Drag the Start and End lines, the Attack and Fade dots, and the dot on the fade (up / down) to bend its curve. "
-                      "Hold Shift while dragging End to snap it to the note grid. Double-click the waveform: reset. "
+        help.setText ("Drag the Start and End lines, the Attack and Fade dots, and the dot on the fade (up / down) to bend it. "
+                      "Hold Shift while dragging End to snap it to the note grid. Double-click: reset. "
                       "The sound sent to Ableton has exactly this shape.",
                       juce::dontSendNotification);
-        help.setJustificationType (juce::Justification::topLeft);
+        help.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (help);
 
         addAndMakeVisible (wave);
 
         lengthLabel.setText ("LENGTH", juce::dontSendNotification);
-        for (auto* l : { &lengthLabel, &attackLabel, &curveLabel })
-        {
-            l->setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-            l->setColour (juce::Label::textColourId, colours::textDim);
-            addAndMakeVisible (*l);
-        }
-        attackLabel.setText ("ATTACK", juce::dontSendNotification);
-        curveLabel.setText ("FADE CURVE", juce::dontSendNotification);
+        lengthLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        lengthLabel.setColour (juce::Label::textColourId, colours::textDim);
+        addAndMakeVisible (lengthLabel);
 
         // Valeurs de note en un clic (et sample entier / duree libre)
         const int order[] = { 0, 1, 2, 3, 4, 5, 6, 7, fullLengthChoice, freeLengthChoice };
@@ -622,27 +617,6 @@ namespace dovaky
             addAndMakeVisible (b);
         }
 
-        for (auto* sl : { &attackSlider, &curveSlider })
-        {
-            sl->setSliderStyle (juce::Slider::LinearHorizontal);
-            sl->setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 20);
-            sl->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-            sl->setColour (juce::Slider::trackColourId, colour);
-            sl->onDragEnd = [this] { processor.preview (lane); };
-            addAndMakeVisible (*sl);
-        }
-        attackAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-            processor.apvts, DovakyBeatProcessor::paramId (lane, "attack"), attackSlider);
-        curveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-            processor.apvts, DovakyBeatProcessor::paramId (lane, "fcurve"), curveSlider);
-        attackSlider.textFromValueFunction = [] (double v) { return msText (v); };
-        attackSlider.setTooltip ("Attack: the sound fades in over this time (0 = instant)");
-        curveSlider.textFromValueFunction = [] (double v) { return juce::roundToInt (v) == 0 ? juce::String ("linear") : juce::String (juce::roundToInt (v)); };
-        curveSlider.setTooltip ("Fade curve: below 0 the sound drops fast with a long soft tail, above 0 it holds then drops at the end");
-        curveSlider.setDoubleClickReturnValue (true, 0.0);
-        attackSlider.setDoubleClickReturnValue (true, 0.0);
-        attackSlider.updateText();
-        curveSlider.updateText();
 
         resetButton.setButtonText ("Reset");
         resetButton.onClick = [this] { resetShape (processor, lane); wave.repaint(); };
@@ -749,18 +723,14 @@ namespace dovaky
         r.removeFromTop (8);
 
         auto bottom = r.removeFromBottom (40);
-        help.setBounds (r.removeFromBottom (38));
-        r.removeFromBottom (8);
+        r.removeFromBottom (10);
         wave.setBounds (r);
 
-        attackLabel.setBounds (bottom.removeFromLeft (60));
-        attackSlider.setBounds (bottom.removeFromLeft (250).reduced (0, 6));
-        bottom.removeFromLeft (24);
-        curveLabel.setBounds (bottom.removeFromLeft (84));
-        curveSlider.setBounds (bottom.removeFromLeft (250).reduced (0, 6));
         play.setBounds (bottom.removeFromRight (40).reduced (2));
         bottom.removeFromRight (10);
         resetButton.setBounds (bottom.removeFromRight (110).reduced (0, 4));
+        bottom.removeFromRight (20);
+        help.setBounds (bottom);
     }
 
     void ShapePanel::mouseDown (const juce::MouseEvent& e)

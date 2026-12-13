@@ -1692,7 +1692,7 @@ static int snapshot (const juce::File& png, SnapshotView view)
     proc.setSamePack (0, true);
     proc.setTuned (0, true);
     proc.setFilter (1, "punchy");
-    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 3.0f }, { "l1_fade", 30.0f }, { "l1_start", 8.0f }, { "l1_fcurve", -100.0f }, { "l1_attack", 3.0f },
+    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 3.0f }, { "l1_fade", 30.0f }, { "l1_start", 8.0f }, { "l1_fcurve", -100.0f },
                               { "key", 20.0f } })
     {
         auto* param = proc.apvts.getParameter (id);

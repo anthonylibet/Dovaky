@@ -118,11 +118,9 @@ namespace dovaky
 
         juce::Label title, info, help;
         ShapeWaveView wave;
-        juce::Label lengthLabel, attackLabel, curveLabel;
+        juce::Label lengthLabel;
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         std::array<int, numLengthChoices> lengthChoiceOf {};
-        juce::Slider attackSlider, curveSlider;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attackAttachment, curveAttachment;
         juce::TextButton resetButton;
         IconButton play { IconButton::Icon::play, "Listen" },
                    close { IconButton::Icon::close, "Close" };
