@@ -84,6 +84,8 @@ namespace dovaky
     enum class BuildUpRole { keep, cut, roll };
     int pickRollLane (const ExportRequest& request);          // -1 si ni snare ni clap
     BuildUpRole buildUpRole (const ExportRequest& request, int lane);
+    /** Duree d'un fondu lineaire de meme energie qu'un fondu de courbe "curve", en part de sa duree (0,5 .. 1,5). */
+    double linearFadeEquivalent (float curve);
     std::vector<NoteEvent> buildUpNotes (const LaneExport& lane, BuildUpRole role, float swing, int loopBars, int buildupBars);
     constexpr int numBuildUpChoices = 3;
     inline int buildUpBarsForChoice (int choice) { return choice <= 0 ? 4 : (choice == 1 ? 8 : 16); }

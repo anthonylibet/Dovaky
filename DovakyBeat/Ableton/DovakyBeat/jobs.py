@@ -623,16 +623,27 @@ class JobRunner(object):
             self.warnings.append("%s: set by hand in Simpler: %s" % (name, ", ".join(missing)))
 
     def _set_markers(self, sample, settings):
+        """Debut / fin du son, en echantillons du fichier d'origine. Live refuse un marqueur hors du sample
+        (la fin vaut au plus length - 1) ou un debut apres la fin : on borne et on pose dans le bon ordre."""
         try:
-            length = getattr(sample, "length", None)
+            length = int(getattr(sample, "length", 0) or 0)
+            last = length - 1 if length > 0 else None
+            start = max(0, int(settings.get("start", 0)))
             end = int(settings.get("end", -1))
-            if end < 0:
-                end = length
-            if length is not None:
-                sample.end_marker = int(length)   # d'abord tout ouvert : le debut peut toujours etre pose
-            sample.start_marker = int(settings.get("start", 0))
-            if end is not None:
-                sample.end_marker = int(end)
+            if last is not None:
+                start = min(start, last)
+                end = last if end < 0 else min(end, last)
+            if end >= 0 and end <= start:
+                end = start + 1 if last is None else min(last, start + 1)
+            current_end = getattr(sample, "end_marker", None)
+            if end < 0:   # longueur inconnue et pas de fin demandee : on ne touche que le debut
+                sample.start_marker = start
+            elif current_end is not None and start >= int(current_end):
+                sample.end_marker = end      # le debut ne peut pas depasser la fin actuelle
+                sample.start_marker = start
+            else:
+                sample.start_marker = start
+                sample.end_marker = end
             return True
         except Exception as error:
             self.log("Dovaky Beat: marqueurs non regles (%s)" % error)
@@ -929,15 +940,17 @@ def _find_simpler(track):
 
 
 def _set_choice(device, wanted):
-    """Met sur "wanted" (ex. "gate") le premier parametre a choix qui le propose. Renvoie True si fait."""
+    """Met sur "wanted" (ex. "gate") le premier parametre a choix qui le propose. Renvoie True si fait.
+    Live leve une erreur si on lit value_items d'un parametre continu : on ne lit que les parametres quantifies."""
     for param in list(getattr(device, "parameters", []) or []):
-        items = [str(i).strip().lower() for i in (getattr(param, "value_items", None) or [])]
+        try:
+            if not getattr(param, "is_quantized", True):
+                continue
+            items = [str(i).strip().lower() for i in (param.value_items or [])]
+        except Exception:
+            continue
         if wanted in items:
-            try:
-                param.value = items.index(wanted)
-                return True
-            except Exception:
-                return False
+            return _set_value(param, items.index(wanted))
     return False
 
 

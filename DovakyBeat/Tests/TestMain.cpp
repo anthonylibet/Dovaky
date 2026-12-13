@@ -894,15 +894,17 @@ public:
             st = simplerSettings (lane, 120.0);
             expectEquals (st.startFrame, 12000);          // commence a 250 ms
             expectEquals (st.endFrame, 12000 + 4800);     // 100 ms plus loin
-            expectWithinAbsoluteError (st.fadeOutMs, 50.0, 0.05);
+            expectWithinAbsoluteError (st.fadeOutMs, 25.0, 0.05);   // fondu rapide (x^3) = fondu lineaire 2 fois plus court
             expectEquals (st.curve, curveFast);
+            expectWithinAbsoluteError (linearFadeEquivalent (curveLinear), 1.0, 1.0e-9);
+            expectWithinAbsoluteError (linearFadeEquivalent (curveSlow), 1.5, 1.0e-9);
 
             lane.pitchSemitones = 12;                     // une octave plus haut : 100 ms entendues = 200 ms de sample
             lane.tuneSemitones = -0.5f;                   // accordage : dans le Simpler
             st = simplerSettings (lane, 120.0);
             expectWithinAbsoluteError (st.endFrame, 12000 + (int) std::round (4800 * pitchToRatio (11.5f)), 1);
-            expectEquals (st.transpose, -0.5f);
-            expectWithinAbsoluteError (st.fadeOutMs, 50.0, 0.05);   // les fondus restent en temps entendu
+            expectEquals (st.transpose, 11.5f);           // PITCH + accordage : dans le Simpler
+            expectWithinAbsoluteError (st.fadeOutMs, 25.0, 0.05);   // les fondus restent en temps entendu
         }
 
         beginTest ("duree et fondu dans le plugin (kick qui s'arrete a la moitie du temps)");
@@ -1546,6 +1548,7 @@ public:
             kick.name = "Kick";
             kick.sample = SampleData::load (writeWav (dir.getChildFile ("Kick_A.wav"), tone (55.0, 0.5, 48000.0, false), 48000.0), formats);
             kick.tuneSemitones = 3.0f;
+            kick.pitchSemitones = 2;                      // PITCH du plugin : Transpose du Simpler, pas la note
             kick.steps[0] = stepOn;
             req.jobsDir = dir.getChildFile ("Jobs");
             const auto res = exportBeat (req);
@@ -1553,13 +1556,26 @@ public:
             if (res.sampleFiles.size() == 1)
                 expect (res.sampleFiles[0].hasIdenticalContentTo (kick.sample->file), "sample d'origine, non modifie");
             const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
-            expectEquals ((float) job["tracks"][0]["simpler"]["transpose"], 3.0f);
+            expectEquals ((float) job["tracks"][0]["simpler"]["transpose"], 5.0f);
+            expectEquals ((int) job["tracks"][0]["notes"][0][0], simplerRootNote);
+            if (res.midiFiles.size() == 1)   // le fichier MIDI seul (glisser-deposer) garde la hauteur dans la note
+            {
+                juce::FileInputStream in (res.midiFiles[0]);
+                juce::MidiFile midi;
+                expect (midi.readFrom (in));
+                bool found = false;
+                for (int t = 0; t < midi.getNumTracks(); ++t)
+                    for (auto* e : *midi.getTrack (t))
+                        if (e->message.isNoteOn())
+                            found = found || e->message.getNoteNumber() == simplerRootNote + 2;
+                expect (found, "note du fichier MIDI");
+            }
             // La boucle audio (glisser-deposer) est, elle, rendue a la bonne hauteur.
             if (res.loopFiles.size() == 1)
             {
                 const auto rendered = SampleData::load (res.loopFiles[0], formats);
                 if (rendered != nullptr)
-                    expectWithinAbsoluteError (zeroCrossingHz (rendered->buffer, 0, 20000, 48000.0), 55.0 * pitchToRatio (3.0f), 1.0);
+                    expectWithinAbsoluteError (zeroCrossingHz (rendered->buffer, 0, 20000, 48000.0), 55.0 * pitchToRatio (5.0f), 1.0);
             }
         }
 

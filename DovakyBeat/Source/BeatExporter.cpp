@@ -27,6 +27,15 @@ namespace dovaky
                                lane.sample->buffer.getNumSamples(), increment);
     }
 
+    double linearFadeEquivalent (float curve)
+    {
+        // Surface sous fadeCurveGain sur [0, 1] ; un fondu lineaire vaut 1/2.
+        curve = juce::jlimit (-1.0f, 1.0f, curve);
+        const double q = curve < 0.0f ? 1.0 - 2.0 * curve : 1.0 + 2.0 * curve;
+        const double area = curve < 0.0f ? 1.0 / (q + 1.0) : (curve > 0.0f ? q / (q + 1.0) : 0.5);
+        return 2.0 * area;
+    }
+
     SimplerSettings simplerSettings (const LaneExport& lane, double bpm)
     {
         SimplerSettings st;
@@ -45,8 +54,9 @@ namespace dovaky
             return st;
         }
 
-        // One-shot : la hauteur de la piste est dans les notes, l'accordage dans le Simpler.
-        st.transpose = lane.tuneSemitones;
+        // One-shot : hauteur de la piste (PITCH) + accordage dans le Transpose / Detune du Simpler,
+        // les notes restent sur la note de base (le fichier MIDI seul, lui, garde la hauteur dans les notes).
+        st.transpose = (float) lane.pitchSemitones + lane.tuneSemitones;
         st.curve = lane.shape.curve;
         // Forme calculee a la frequence du sample : un echantillon "de sortie" y vaut "ratio" echantillons sources.
         const double ratio = laneRatio (lane);
@@ -58,7 +68,9 @@ namespace dovaky
             const int end = shape.start + (int) std::round (shape.length * ratio);
             if (end < frames)
                 st.endFrame = end;
-            st.fadeOutMs = shape.fade / sr * 1000.0;
+            // Le Fade Out du Simpler est lineaire : on garde l'energie du fondu courbe du plugin
+            // (meme surface sous la courbe de gain) en ajustant sa duree.
+            st.fadeOutMs = shape.fade / sr * 1000.0 * linearFadeEquivalent (lane.shape.curve);
         }
         return st;
     }
@@ -392,7 +404,11 @@ namespace dovaky
             }
             t->setProperty ("volumeDb", lane.volumeDb);
             t->setProperty ("gainDb", lane.gainDb);
-            t->setProperty ("notes", notesToVar (notes));
+            auto simplerNotes = notes;   // dans Ableton, la hauteur est dans le Simpler : notes sur la note de base
+            if (! lane.loop)
+                for (auto& n : simplerNotes)
+                    n.pitch = juce::jlimit (0, 127, n.pitch - lane.pitchSemitones);
+            t->setProperty ("notes", notesToVar (simplerNotes));
             if (lane.sample != nullptr)
             {
                 const auto st = simplerSettings (lane, request.bpm);

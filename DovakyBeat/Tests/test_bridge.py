@@ -53,8 +53,15 @@ class FakeLiveParam(object):
         self.name = name
         self.min, self.max, self.value = low, high, value
         self.default_value = value
-        self.value_items = items or []
+        self.is_quantized = bool(items) or (name in ("Device On",))
+        self._items = items or []
         self._display = display or (lambda v: "%.2f" % v)
+
+    @property
+    def value_items(self):
+        if not self.is_quantized:   # comme Live : RuntimeError sur un parametre continu
+            raise RuntimeError("Only quantized parameters have value items")
+        return self._items
 
     def str_for_value(self, v):
         return self._display(v)
@@ -108,11 +115,32 @@ class FakeSample(object):
     def __init__(self, path, length=48000):
         self.file_path = path
         self.length = length
-        self.start_marker = 0
-        self.end_marker = length
+        self._start = 0
+        self._end = length - 1
         self.warping = True
         self.slicing_style = 0
         self.slices = [0]
+
+    # Comme Live : un marqueur hors du sample (la fin vaut au plus length - 1) ou un debut apres la fin est refuse
+    @property
+    def start_marker(self):
+        return self._start
+
+    @start_marker.setter
+    def start_marker(self, frame):
+        if frame < 0 or frame >= self.length or frame >= self._end:
+            raise RuntimeError("Cannot set marker outside of the sample")
+        self._start = frame
+
+    @property
+    def end_marker(self):
+        return self._end
+
+    @end_marker.setter
+    def end_marker(self, frame):
+        if frame <= self._start or frame >= self.length:
+            raise RuntimeError("Cannot set marker outside of the sample")
+        self._end = frame
 
     def clear_slices(self):
         self.slices = [0]
@@ -445,9 +473,28 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(simpler.retrigger)
         # piste sans forme : sample entier, sans fondu
         plain = clap.devices[0]
-        self.assertEqual((plain.sample.start_marker, plain.sample.end_marker), (0, plain.sample.length))
+        self.assertEqual((plain.sample.start_marker, plain.sample.end_marker), (0, plain.sample.length - 1))
         self.assertEqual(plain.param("Fade Out").value, 0.0)
         self.assertEqual(runner.warnings, [])
+
+    def test_markers_are_bounded_and_set_in_a_valid_order(self):
+        runner = jobs.JobRunner(FakeSong(), None, None, {"id": "x", "tracks": []}, "", self.library, log=lambda m: None)
+        sample = FakeSample("k.wav", length=48000)
+        self.assertTrue(runner._set_markers(sample, {"start": 0, "end": 12000}))
+        self.assertEqual((sample.start_marker, sample.end_marker), (0, 12000))
+        # nouveau debut apres l'ancienne fin (piste liee mise a jour) : la fin d'abord
+        self.assertTrue(runner._set_markers(sample, {"start": 20000, "end": 30000}))
+        self.assertEqual((sample.start_marker, sample.end_marker), (20000, 30000))
+        # pas de fin demandee / fin trop loin : derniere image du sample
+        self.assertTrue(runner._set_markers(sample, {"start": 100}))
+        self.assertEqual((sample.start_marker, sample.end_marker), (100, 47999))
+        self.assertTrue(runner._set_markers(sample, {"start": 0, "end": 90000}))
+        self.assertEqual(sample.end_marker, 47999)
+
+    def test_continuous_parameters_are_skipped_when_looking_for_a_choice(self):
+        device = FakeDevice("k.wav")
+        self.assertTrue(jobs._set_choice(device, "gate"))   # Volume, Detune... levent une erreur sur value_items
+        self.assertEqual(device.param("Trigger Mode").value, 1)
 
     def test_soft_notes_make_the_simpler_follow_velocity(self):
         song, runner = self._run(notes={"Kick": [[60, 0.0, 0.25, 127]], "Clap": [[60, 0.0, 0.25, 48]]})
