@@ -187,14 +187,33 @@ public:
         laneFromString (laneToString (p[2]), back);
         expect (back == p[2]);
 
+        beginTest ("velocite par pas : sauvegarde et 8 crans");
+        {
+            expect (! laneToString (p[2]).startsWith ("v:"), "tout a 127 : ancien format");
+            auto withGhosts = p[2];
+            withGhosts[2] = 40;
+            withGhosts[63] = 1;
+            const auto text = laneToString (withGhosts);
+            expect (text.startsWith ("v:"));
+            laneFromString (text, back);
+            expect (back == withGhosts);
+            laneFromString ("X.x.", back);   // anciens projets (accent = X)
+            expect (back[0] == stepOn && back[1] == stepOff && back[2] == stepOn);
+            const int notches[] = { 16, 32, 48, 64, 79, 95, 111, 127 };
+            for (int i = 0; i < 8; ++i)
+                expectEquals (snapVelocity (notches[i] + (i % 2 == 0 ? 3 : -3)), notches[i]);
+            expectEquals (snapVelocity (1), 16);
+            expectEquals (snapVelocity (127), 127);
+        }
+
         beginTest ("notes MIDI : hauteur, swing, velocite");
         std::array<uint8_t, numSteps> steps {};
-        steps[0] = stepAccent;
+        steps[0] = 64;          // ghost note (clic droit + glisser)
         steps[1] = stepOn;
         const auto notes = buildNotes (steps, -2, 1.0f);
         expectEquals ((int) notes.size(), 2);
         expectEquals (notes[0].pitch, 58);
-        expectEquals (notes[0].velocity, 127);
+        expectEquals (notes[0].velocity, 64);
         expectWithinAbsoluteError (notes[1].startBeats, 0.25 + 0.25 / 3.0, 1e-9);
         expectEquals (notes[1].velocity, 127);                  // velocite max par defaut
 
@@ -388,7 +407,7 @@ public:
         lane.name = "Kick";
         lane.sample = SampleData::load (writeTestSample (dir, "long.wav", 12000, 0.5f, false), formats);
         expect (lane.sample != nullptr);
-        lane.steps[63] = stepAccent;                  // derniere double-croche : beat 15.75
+        lane.steps[63] = stepOn;                  // derniere double-croche : beat 15.75
         const auto loop = renderLoop (lane, 0.0f, 120.0, 48000.0);
         expectEquals (loop.getNumSamples(), 384000);  // 16 temps a 120 BPM, 48 kHz
         expectWithinAbsoluteError (loop.getSample (0, 1000), 0.5f, 1e-4f);   // queue revenue au debut
@@ -599,7 +618,7 @@ public:
 
         Pattern p {};
         for (int s = 0; s < numSteps; s += 4)
-            p[0][(size_t) s] = s % 16 == 0 ? stepAccent : stepOn;
+            p[0][(size_t) s] = s % 16 == 4 ? (uint8_t) 64 : stepOn;   // 2e temps : ghost note
         proc.setPattern (p);
 
         beginTest ("kick sur chaque temps, a l'echantillon pres, blocs de 512");
@@ -611,8 +630,8 @@ public:
             const int expected[] = { 0, 24000, 48000, 72000 };
             for (int i = 0; i < 4; ++i)
                 expectEquals (hits[(size_t) i].first, expected[i]);
-            expectWithinAbsoluteError (hits[0].second, 1.0f, 1e-4f);            // accent
-            expectWithinAbsoluteError (hits[1].second, 1.0f, 1e-4f);              // normal : velocite max
+            expectWithinAbsoluteError (hits[0].second, 1.0f, 1e-4f);              // velocite max par defaut
+            expectWithinAbsoluteError (hits[1].second, 64.0f / 127.0f, 1e-4f);    // velocite 64 : moitie du niveau
         }
 
         beginTest ("volumes de depart : kick et clap -3 dB, hats -6 dB");
@@ -1927,6 +1946,11 @@ static int snapshot (const juce::File& png, SnapshotView view)
     juce::Random r (7);
     auto pattern = defaultPattern();
     pattern[3] = randomLane (catOpenHat, r);
+    // Ghost notes : hats fermes sur chaque 1/16 a velocites variees, une ghost note de snare
+    for (int s = 0; s < stepsPerBar; ++s)
+        pattern[2][(size_t) s] = s % 4 == 2 ? (uint8_t) 127 : (uint8_t) (s % 2 == 1 ? 48 : 79);
+    pattern[4][7] = 40;
+    pattern[4][12] = stepOn;
     proc.setPattern (pattern);
     proc.setLocked (2, true);
     proc.setSamePack (0, true);

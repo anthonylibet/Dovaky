@@ -24,7 +24,7 @@ namespace dovaky
             for (int i = 0; i < numSteps; ++i)
             {
                 const char c = bar[i % stepsPerBar];
-                steps[(size_t) i] = c == 'X' ? stepAccent : (c == 'x' ? stepOn : stepOff);
+                steps[(size_t) i] = c == 'X' || c == 'x' ? stepOn : stepOff;   // X : ancien accent (127 aussi)
             }
         }
     }
@@ -51,7 +51,7 @@ namespace dovaky
         switch (category)
         {
             case catKick:
-                bar[0] = stepAccent;
+                bar[0] = stepOn;
                 if (chance (0.5f))
                 {
                     for (int s = 4; s < stepsPerBar; s += 4) bar[(size_t) s] = stepOn;    // quatre temps
@@ -65,8 +65,8 @@ namespace dovaky
                 break;
 
             case catClap: case catSnare:
-                bar[4] = stepAccent;
-                bar[12] = stepAccent;
+                bar[4] = stepOn;
+                bar[12] = stepOn;
                 if (chance (0.25f)) bar[15] = stepOn;
                 if (chance (0.15f)) bar[7] = stepOn;
                 break;
@@ -77,7 +77,7 @@ namespace dovaky
                 const int offset = (grid == 2 && chance (0.5f)) ? 2 : 0;          // croches ou contretemps
                 for (int s = offset; s < stepsPerBar; s += (offset == 2 ? 4 : grid))
                     if (chance (0.9f))
-                        bar[(size_t) s] = (s % 4 == 0 || chance (0.15f)) ? stepAccent : stepOn;
+                        bar[(size_t) s] = (s % 4 == 0 || chance (0.15f)) ? stepOn : stepOn;
                 break;
             }
 
@@ -88,7 +88,7 @@ namespace dovaky
 
             case catShaker:
                 for (int s = 0; s < stepsPerBar; ++s)
-                    if (chance (s % 2 == 0 ? 0.7f : 0.45f)) bar[(size_t) s] = s % 4 == 2 ? stepAccent : stepOn;
+                    if (chance (s % 2 == 0 ? 0.7f : 0.45f)) bar[(size_t) s] = s % 4 == 2 ? stepOn : stepOn;
                 break;
 
             case catCymbal: case catFx:
@@ -100,14 +100,14 @@ namespace dovaky
                 {
                     // basse a contretemps (electro / house) : entre les coups de kick
                     for (int s = 2; s < stepsPerBar; s += 4)
-                        bar[(size_t) s] = s == 2 ? stepAccent : stepOn;
+                        bar[(size_t) s] = s == 2 ? stepOn : stepOn;
                     if (chance (0.5f)) bar[3] = stepOn;
                     if (chance (0.4f)) bar[11] = stepOn;
                 }
                 else
                 {
                     // basse syncopee : un coup fort sur le 1, puis des croches decalees
-                    bar[0] = stepAccent;
+                    bar[0] = stepOn;
                     for (int s = 3; s < stepsPerBar; ++s)
                         if (chance (s % 4 == 3 ? 0.5f : (s % 2 == 0 ? 0.25f : 0.1f)))
                             bar[(size_t) s] = stepOn;
@@ -138,7 +138,7 @@ namespace dovaky
             }
         if (category == catHat && chance (0.6f))
             for (int s = 12; s < stepsPerBar; ++s)
-                lane[(size_t) ((numBars - 1) * stepsPerBar + s)] = s == 15 ? stepAccent : stepOn;
+                lane[(size_t) ((numBars - 1) * stepsPerBar + s)] = s == 15 ? stepOn : stepOn;
         if (category == catCymbal || category == catFx)
             for (int b = 1; b < numBars; ++b)
                 lane[(size_t) (b * stepsPerBar)] = stepOff;      // une seule fois, au debut des 4 mesures
@@ -148,18 +148,30 @@ namespace dovaky
 
     juce::String laneToString (const std::array<uint8_t, numSteps>& steps)
     {
-        juce::String s;
+        // "x" / "." tant que tout est a 127 (lisible par les versions precedentes), sinon "v:" + velocites en hexa
+        bool plain = true;
         for (auto v : steps)
-            s << (v == stepAccent ? "X" : (v == stepOn ? "x" : "."));
+            plain = plain && (v == stepOff || v == stepOn);
+        juce::String s;
+        if (! plain)
+            s << "v:";
+        for (auto v : steps)
+            s << (plain ? (v == stepOff ? "." : "x") : juce::String::toHexString ((int) v).paddedLeft ('0', 2));
         return s;
     }
 
     void laneFromString (const juce::String& text, std::array<uint8_t, numSteps>& steps)
     {
+        if (text.startsWith ("v:"))
+        {
+            for (int i = 0; i < numSteps; ++i)
+                steps[(size_t) i] = (uint8_t) juce::jlimit (0, 127, text.substring (2 + i * 2, 4 + i * 2).getHexValue32());
+            return;
+        }
         for (int i = 0; i < numSteps; ++i)
         {
             const auto c = i < text.length() ? text[i] : '.';
-            steps[(size_t) i] = c == 'X' ? stepAccent : (c == 'x' ? stepOn : stepOff);
+            steps[(size_t) i] = c == 'X' || c == 'x' ? stepOn : stepOff;   // X : ancien accent (127 aussi)
         }
     }
 }

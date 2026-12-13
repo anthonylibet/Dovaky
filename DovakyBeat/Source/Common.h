@@ -43,8 +43,7 @@ namespace dovaky
 
     /** Note jouee dans Simpler : C3 = 60 = hauteur d'origine du sample. */
     constexpr int simplerRootNote = 60;
-    constexpr int normalVelocity  = 127;   // vélocité max par défaut (MIDI exporté et lecture)
-    constexpr int accentVelocity  = 127;
+    constexpr int normalVelocity  = 127;   // vélocité d'un pas pose d'un clic (MIDI exporté et lecture)
     /** Note MIDI d'entree de la premiere piste (C1) ; les suivantes montent d'un demi-ton. */
     constexpr int firstLaneMidiNote = 36;
 
@@ -79,7 +78,16 @@ namespace dovaky
         }
     };
 
-    enum StepState : uint8_t { stepOff = 0, stepOn = 1, stepAccent = 2 };
+    /** Un pas = sa velocite : 0 = vide, 1..127 = coup (127 par defaut, clic droit + glisser pour la changer). */
+    enum StepState : uint8_t { stepOff = 0, stepOn = 127 };
+    constexpr int velocitySnapSteps = 8;   // Maj + glisser : 8 crans (16, 32, 48, 64, 79, 95, 111, 127)
+
+    /** Velocite la plus proche parmi les 8 crans. */
+    inline int snapVelocity (int velocity)
+    {
+        const int notch = juce::jlimit (1, velocitySnapSteps, juce::roundToInt (velocity * velocitySnapSteps / 127.0));
+        return juce::roundToInt (notch * 127.0 / velocitySnapSteps);
+    }
 
     using Pattern = std::array<std::array<uint8_t, numSteps>, numLanes>;
 
@@ -201,7 +209,7 @@ namespace dovaky
 
     inline int velocityForStep (uint8_t state)
     {
-        return state == stepAccent ? accentVelocity : normalVelocity;
+        return juce::jlimit (1, 127, (int) state);
     }
 
     /** Decalage (en temps) d'un pas, swing compris. swing : 0..1, 1 = triolet (2/3 - 1/3). */

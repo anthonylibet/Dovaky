@@ -110,17 +110,23 @@ namespace dovaky
             const auto state = processor.getStep (lane, step);
             auto r = cellBounds (c).reduced (0.0f, 2.0f);
 
-            juce::Colour fill = (c / 4) % 2 == 0 ? colours::cellOff : colours::cellOffAlt;
-            if (state == stepOn)     fill = colour.withMultipliedBrightness (0.75f);
-            if (state == stepAccent) fill = colour.brighter (0.25f);
-
-            g.setColour (fill);
+            g.setColour ((c / 4) % 2 == 0 ? colours::cellOff : colours::cellOffAlt);
             g.fillRoundedRectangle (r, 4.0f);
 
-            if (state == stepAccent)
+            if (state != stepOff)
             {
-                g.setColour (juce::Colours::white.withAlpha (0.9f));
-                g.fillRoundedRectangle (r.removeFromTop (4.0f).reduced (4.0f, 0.0f), 2.0f);
+                // La hauteur remplie = la velocite (case pleine a 127)
+                const float v = (float) velocityForStep (state) / 127.0f;
+                g.setColour (colour.withMultipliedBrightness (0.45f + 0.3f * v));
+                g.fillRoundedRectangle (r.withTop (r.getBottom() - juce::jmax (4.0f, r.getHeight() * v)), 4.0f);
+
+                if (step == velocityStep)
+                {
+                    g.setColour (juce::Colours::white);
+                    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+                    g.drawText (juce::String (velocityForStep (state)), r.withHeight (16.0f).translated (0.0f, 2.0f),
+                                juce::Justification::centred);
+                }
             }
 
             if (step == playing)
@@ -159,19 +165,46 @@ namespace dovaky
             return;
         }
 
-        const auto current = processor.getStep (lane, currentBar * stepsPerBar + cell);
-        if (e.mods.isPopupMenu() || e.mods.isShiftDown())
-            paintValue = current == stepAccent ? stepOn : stepAccent;
-        else
-            paintValue = current == stepOff ? stepOn : stepOff;
+        const int step = currentBar * stepsPerBar + cell;
+        const auto current = processor.getStep (lane, step);
+        if (e.mods.isPopupMenu())
+        {
+            // Clic droit + glisser vers le haut / le bas : velocite de ce pas (pose a 127 s'il etait vide)
+            velocityStep = step;
+            velocityAtDown = current == stepOff ? (int) stepOn : velocityForStep (current);
+            processor.setStep (lane, step, (uint8_t) velocityAtDown);
+            setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+            repaint();
+            return;
+        }
 
+        paintValue = current == stepOff ? stepOn : stepOff;
         lastPainted = -1;
         apply (cell);
     }
 
     void StepGrid::mouseDrag (const juce::MouseEvent& e)
     {
+        if (velocityStep >= 0)
+        {
+            int v = juce::jlimit (1, 127, juce::roundToInt (velocityAtDown - e.getDistanceFromDragStartY() * velocityPerPixel));
+            if (e.mods.isShiftDown())
+                v = snapVelocity (v);   // 8 crans
+            processor.setStep (lane, velocityStep, (uint8_t) v);
+            repaint();
+            return;
+        }
         apply (cellAt (e.getPosition()));
+    }
+
+    void StepGrid::mouseUp (const juce::MouseEvent&)
+    {
+        if (velocityStep >= 0)
+        {
+            velocityStep = -1;
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            repaint();
+        }
     }
 
     //==============================================================================

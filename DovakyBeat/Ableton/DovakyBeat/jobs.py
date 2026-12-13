@@ -581,6 +581,18 @@ class JobRunner(object):
                 if not self._set_ms(simpler, names, ms) and ms > 0.0:
                     missing.append("%s %d ms" % (label, int(round(ms))))
 
+        # Notes plus douces que 127 (clic droit + glisser dans le plugin) : le volume suit toute la velocite,
+        # comme dans le plugin (Live ne la suit qu'a 35 % par defaut).
+        if any(float(n[3]) < 127 for n in spec.get("notes", []) if len(n) > 3):
+            sensitivity = _find_param(simpler, ("vol < vel", "vol<vel", "volume < velocity"))
+            if sensitivity is not None:
+                try:
+                    sensitivity.value = sensitivity.max
+                except Exception:
+                    sensitivity = None
+            if sensitivity is None:
+                missing.append("Vol < Vel 100 %")
+
         if not self._set_transpose(simpler, float(settings.get("transpose", 0.0))):
             missing.append("Transpose %+.2f st" % float(settings.get("transpose", 0.0)))
         if missing:

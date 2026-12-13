@@ -140,7 +140,8 @@ class FakeDevice(object):
                            FakeLiveParam("Fade In", 0.0, 2000.0, 0.0, display=ms_display),
                            FakeLiveParam("Fade Out", 0.0, 2000.0, 0.1, display=ms_display),
                            FakeLiveParam("Trigger Mode", 0, 1, 0, ["Trigger", "Gate"]),
-                           FakeLiveParam("Ve Release", 0.0, 20000.0, 50.0, display=ms_display)]
+                           FakeLiveParam("Ve Release", 0.0, 20000.0, 50.0, display=ms_display),
+                           FakeLiveParam("Vol < Vel", 0.0, 1.0, 0.35)]
 
     def param(self, name):
         return [p for p in self.parameters if p.name == name][0]
@@ -385,6 +386,14 @@ class BridgeTests(unittest.TestCase):
         plain = clap.devices[0]
         self.assertEqual((plain.sample.start_marker, plain.sample.end_marker), (0, plain.sample.length))
         self.assertEqual(plain.param("Fade Out").value, 0.0)
+        self.assertEqual(runner.warnings, [])
+
+    def test_soft_notes_make_the_simpler_follow_velocity(self):
+        song, runner = self._run(notes={"Kick": [[60, 0.0, 0.25, 127]], "Clap": [[60, 0.0, 0.25, 48]]})
+        kick, clap = song.tracks[1], song.tracks[2]
+        self.assertEqual(clap.devices[0].param("Vol < Vel").value, 1.0)            # ghost note : volume suit la velocite
+        self.assertEqual(clap.clip_slots[1].clip.notes[0][3], 48)
+        self.assertEqual(kick.devices[0].param("Vol < Vel").value, 0.35)           # tout a 127 : reglage de Live garde
         self.assertEqual(runner.warnings, [])
 
     def test_browser_never_indexes_reports_warning(self):

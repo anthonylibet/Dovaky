@@ -6,7 +6,8 @@
 
 namespace dovaky
 {
-    /** Les 16 pas d'une mesure pour une piste. Clic = on/off, clic droit (ou Maj+clic) = accent, glisser = peindre.
+    /** Les 16 pas d'une mesure pour une piste. Clic = on/off, glisser = peindre.
+        Clic droit + glisser vers le haut / le bas = velocite du pas (Maj : 8 crans) ; la case se remplit a sa velocite.
         En mode loop : la forme d'onde de la boucle, decoupee en 1/16 ; un clic coupe (ou rejoue) ce 1/16. */
     class StepGrid : public juce::Component
     {
@@ -17,6 +18,7 @@ namespace dovaky
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
 
     private:
         int cellAt (juce::Point<int>) const;
@@ -31,6 +33,9 @@ namespace dovaky
         uint8_t paintValue = stepOn;
         int lastPainted = -1;
         bool loopEditing = false;
+        int velocityStep = -1;              // pas dont on regle la velocite (clic droit), -1 sinon
+        int velocityAtDown = stepOn;
+        static constexpr float velocityPerPixel = 1.0f;   // ~130 px pour toute la course
     };
 
     class LaneComponent : public juce::Component,
