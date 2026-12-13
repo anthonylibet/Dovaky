@@ -123,6 +123,10 @@ namespace dovaky
                 g.fillPath (p);
                 break;
 
+            case Icon::stop:
+                g.fillRoundedRectangle (box.reduced (s * 0.08f), s * 0.08f);
+                break;
+
             case Icon::dice:
             {
                 g.drawRoundedRectangle (box.expanded (s * 0.1f), s * 0.2f, 1.6f);
@@ -239,5 +243,41 @@ namespace dovaky
                 g.drawLine ({ box.getTopRight(), box.getBottomLeft() }, 2.0f);
                 break;
         }
+    }
+
+    //==============================================================================
+    FileDragLabel::FileDragLabel()
+    {
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    void FileDragLabel::mouseEnter (const juce::MouseEvent&)
+    {
+        const bool has = getFile && getFile().existsAsFile();
+        setMouseCursor (has ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+
+    void FileDragLabel::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (dragging || e.getDistanceFromDragStart() < 4 || ! getFile)
+            return;
+        const auto file = getFile();
+        if (! file.existsAsFile())
+            return;
+        dragging = true;
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this,
+                                                                    [safe = juce::Component::SafePointer<FileDragLabel> (this)]
+                                                                    { if (safe != nullptr) safe->dragging = false; });
+    }
+
+    void FileDragLabel::paint (juce::Graphics& g)
+    {
+        if (isMouseOverOrDragging() && getFile && getFile().existsAsFile())
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+        }
+        juce::Label::paint (g);
     }
 }

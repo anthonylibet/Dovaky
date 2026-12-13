@@ -6,6 +6,7 @@
 #include "SampleDatabase.h"
 #include "BeatExporter.h"
 #include "Tuning.h"
+#include "TypeColours.h"
 
 namespace dovaky
 {
@@ -77,6 +78,8 @@ namespace dovaky
         void preview (int lane) { lanes[(size_t) lane].previewRequest = true; }
 
         int getCategory (int lane) const { return lanes[(size_t) lane].category; }
+        /** Couleur de la piste : celle de son type de son (reglable dans Settings > Track colours). */
+        juce::Colour getLaneColour (int lane) const { return categoryColour (lanes[(size_t) lane].category); }
         /** Change le type de son d'une piste et pioche un son de ce type. */
         void setCategory (int lane, int category);
         juce::String getStyle (int lane) const { return lanes[(size_t) lane].style; }
@@ -102,6 +105,12 @@ namespace dovaky
         /** Pack du son en cours (vide si le son n'est pas dans la bibliotheque). */
         juce::String getLanePack (int lane) const;
         bool isLocked (int lane) const { return lanes[(size_t) lane].locked; }
+        /** Export Ableton : notes MIDI de la duree du shape (Simpler en mode Classic). */
+        bool isGateNotes (int lane) const { return lanes[(size_t) lane].gateNotes; }
+        void setGateNotes (int lane, bool on) { lanes[(size_t) lane].gateNotes = on; sendChangeMessage(); }
+        /** Export Ableton : Simpler transpose pour mettre le son sur C, notes MIDI a la hauteur reelle. */
+        bool isRootOnC (int lane) const { return lanes[(size_t) lane].rootOnC; }
+        void setRootOnC (int lane, bool on) { lanes[(size_t) lane].rootOnC = on; sendChangeMessage(); }
         void setLocked (int lane, bool l) { lanes[(size_t) lane].locked = l; }
         int getLibraryPosition (int lane, int& total) const;
 
@@ -111,8 +120,13 @@ namespace dovaky
         juce::File getFxFile (int slot) const { return fx[(size_t) slot].file; }
         SampleData::Ptr getFxSample (int slot) const;
         bool loadFx (int slot, const juce::File& file);
-        /** Sons proposes pour l'emplacement : son type et son filtre de duree (allTypes : tous les FX). */
+        /** Sons proposes pour l'emplacement : son type, son style et son filtre de duree (allTypes : tous les FX). */
         juce::Array<juce::File> fxCandidates (int slot, bool allTypes = false) const;
+        juce::String getFxStyle (int slot) const { return fx[(size_t) slot].style; }
+        void setFxStyle (int slot, const juce::String& style) { fx[(size_t) slot].style = style; sendChangeMessage(); }
+        /** Ecoute en cours (bouton play devenu stop) ; stopFx la coupe. */
+        bool isFxPreviewing (int slot) const { return fx[(size_t) slot].previewing.load(); }
+        void stopFx (int slot) { fx[(size_t) slot].stopRequest = true; }
         void stepFx (int slot, int delta);
         void randomFx (int slot);
         void previewFx (int slot) { fx[(size_t) slot].previewRequest = true; }
@@ -194,17 +208,18 @@ namespace dovaky
             mutable juce::SpinLock lock;          // protege "current"
             SampleData::Ptr current;
             LaneEngine engine;                    // thread audio
-            std::atomic<bool> enabled { false }, previewRequest { false };
+            std::atomic<bool> enabled { false }, previewRequest { false }, stopRequest { false }, previewing { false };
             std::atomic<float> volumeDb { 0.0f };
             std::atomic<int> position { 0 };
             long long lastCycle = std::numeric_limits<long long>::min();   // thread audio : dernier cycle declenche
             juce::File file;                      // thread message
+            juce::String style;                   // filtre de style ("" = tous)
             int lengthChoice = 0;
         };
-        std::array<FxSlot, numFxTypes> fx;
+        std::array<FxSlot, numFxSlots> fx;
         std::atomic<double> playPpq { 0.0 };
         double lastBlockEndPpq = -1.0;            // thread audio : detecte un saut de la tete de lecture
-        std::array<bool, numFxTypes> fxWasActive {};   // thread audio
+        std::array<bool, numFxSlots> fxWasActive {};   // thread audio
 
         void processFx (juce::AudioBuffer<float>& buffer, bool playing, double ppq, double bpm, bool muteAll);
 
@@ -230,6 +245,7 @@ namespace dovaky
             int category = catKick;
             bool locked = false;
             bool samePack = false;
+            bool gateNotes = false, rootOnC = false;   // reglages d'export (par defaut selon le type)
             juce::File similarRef;                 // mode similaire : son de reference (vide = coupe)
             std::array<juce::File, 2> modeFiles;   // dernier son one-shot / boucle (retrouve en changeant de mode)
         };

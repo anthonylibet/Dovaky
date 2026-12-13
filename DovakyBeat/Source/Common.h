@@ -143,6 +143,14 @@ namespace dovaky
     /** Le riser se cale par sa fin (il arrive sur la position choisie) ; downlifter et impact par leur debut. */
     inline bool fxAlignsOnEnd (int type) { return type == fxRiser; }
 
+    /** Emplacements FX : deux par type (Riser 1, Riser 2, Downlifter 1...). */
+    constexpr int fxSlotsPerType = 2;
+    constexpr int numFxSlots = numFxTypes * fxSlotsPerType;
+    inline int fxSlotType (int slot) { return juce::jlimit (0, numFxTypes - 1, slot / fxSlotsPerType); }
+    inline int fxSlotFor (int type, int index) { return type * fxSlotsPerType + index; }
+    /** "Riser 1", "Impact 2"... */
+    inline juce::String fxSlotName (int slot) { return juce::String (fxTypeName (fxSlotType (slot))) + " " + juce::String (slot % fxSlotsPerType + 1); }
+
     /** Calage d'un FX sur la grille, en temps (beats). Le FX revient a chaque cycle : le motif repete
         autant de fois qu'il faut (1, 2, 4, 8...) pour que le FX tienne sans se chevaucher.
         - riser : arrive pile sur le pas "positionStep" du cycle (il commence avant, quitte a deborder sur
@@ -266,16 +274,15 @@ namespace dovaky
     constexpr int similarListSize = 40;     // sons proposes par les fleches en mode similaire
     constexpr int similarRandomPool = 12;   // le de choisit parmi les 12 plus proches
 
+    /** Export Ableton d'une piste one-shot : notes MIDI de la duree du son (Simpler en Classic) ; par defaut sur le kick. */
+    inline bool defaultGateNotes (int category) { return category == catKick; }
+    /** Export Ableton : Simpler transpose pour que le son soit sur C, notes MIDI = notes reelles ; par defaut sur la basse. */
+    inline bool defaultRootOnC (int category) { return category == catBass; }
+
     /** Types qui n'existent qu'en boucle (caches en mode one-shot). */
     inline bool isLoopOnlyCategory (int category) { return category == catDrums || category == catTops; }
     /** Types proposes pour une piste : les FX (risers, impacts...) n'en font pas partie. */
     inline bool isLaneCategory (int category) { return category >= 0 && category < numCategories && category != catFx; }
-
-    inline juce::Colour laneColour (int lane)
-    {
-        static const juce::uint32 colours[numLanes] = { 0xffff5a36, 0xffffc23d, 0xff3dd6ff, 0xff7be38a, 0xffc77dff, 0xffff7eb6, 0xff5b8cff };
-        return juce::Colour (colours[juce::jlimit (0, numLanes - 1, lane)]);
-    }
 
     inline int velocityForStep (uint8_t state)
     {

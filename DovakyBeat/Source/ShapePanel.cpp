@@ -15,7 +15,7 @@ namespace dovaky
 
     //==============================================================================
     ShapeWaveView::ShapeWaveView (DovakyBeatProcessor& p, int laneIndex)
-        : processor (p), lane (laneIndex), colour (laneColour (laneIndex))
+        : processor (p), lane (laneIndex), colour (p.getLaneColour (laneIndex))
     {
     }
 
@@ -92,7 +92,7 @@ namespace dovaky
 
     //==============================================================================
     WaveThumbnail::WaveThumbnail (DovakyBeatProcessor& p, int laneIndex)
-        : processor (p), lane (laneIndex), colour (laneColour (laneIndex))
+        : processor (p), lane (laneIndex), colour (p.getLaneColour (laneIndex))
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         setTooltip ("Sound shape: click to edit start, attack, length and fade");
@@ -128,6 +128,7 @@ namespace dovaky
 
     void WaveThumbnail::paint (juce::Graphics& gr)
     {
+        colour = processor.getLaneColour (lane);
         const auto bounds = getLocalBounds().toFloat();
         const bool hover = isMouseOver (true);
         gr.setColour (hover ? colours::background.brighter (0.12f) : colours::background);
@@ -260,6 +261,7 @@ namespace dovaky
 
     void ShapeWaveView::paint (juce::Graphics& gr)
     {
+        colour = processor.getLaneColour (lane);
         auto bounds = getLocalBounds().toFloat();
         gr.setColour (colours::background);
         gr.fillRoundedRectangle (bounds, 8.0f);
@@ -562,7 +564,7 @@ namespace dovaky
 
     //==============================================================================
     ShapePanel::ShapePanel (DovakyBeatProcessor& p, int laneIndex)
-        : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), wave (p, laneIndex)
+        : processor (p), lane (laneIndex), colour (p.getLaneColour (laneIndex)), wave (p, laneIndex)
     {
         title.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)));
         title.setColour (juce::Label::textColourId, colours::text);
@@ -617,6 +619,32 @@ namespace dovaky
             addAndMakeVisible (b);
         }
 
+
+        exportLabel.setText ("ABLETON", juce::dontSendNotification);
+        exportLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        exportLabel.setColour (juce::Label::textColourId, colours::textDim);
+        addAndMakeVisible (exportLabel);
+        exportInfo.setFont (juce::Font (juce::FontOptions (12.0f)));
+        exportInfo.setColour (juce::Label::textColourId, colours::textDim);
+        addAndMakeVisible (exportInfo);
+
+        gateButton.setButtonText ("MIDI notes = shape length");
+        gateButton.setTooltip ("Send to Ableton: each MIDI note lasts as long as the shape (e.g. a 1/8 note), "
+                               "the Simpler is in Classic mode (the note holds the sound) and the fade becomes its Release. "
+                               "Off: short notes, Simpler in One-Shot mode.");
+        rootButton.setButtonText ("Root on C, real notes");
+        rootButton.setTooltip ("Send to Ableton: the Simpler is transposed so that the sample sounds on C, "
+                               "and the MIDI notes carry the real pitch played (e.g. F1 for a bass in F). "
+                               "Uses the pitch detected in the sample.");
+        for (auto* b : { &gateButton, &rootButton })
+        {
+            b->setClickingTogglesState (true);
+            b->setColour (juce::TextButton::buttonOnColourId, colour.darker (0.2f));
+            b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+            addAndMakeVisible (*b);
+        }
+        gateButton.onClick = [this] { processor.setGateNotes (lane, gateButton.getToggleState()); updateTexts(); };
+        rootButton.onClick = [this] { processor.setRootOnC (lane, rootButton.getToggleState()); updateTexts(); };
 
         resetButton.setButtonText ("Reset");
         resetButton.onClick = [this] { resetShape (processor, lane); wave.repaint(); };
@@ -674,6 +702,29 @@ namespace dovaky
 
         for (size_t i = 0; i < lengthButtons.size(); ++i)
             lengthButtons[i].setToggleState (lengthChoiceOf[i] == choice, juce::dontSendNotification);
+
+        gateButton.setToggleState (processor.isGateNotes (lane), juce::dontSendNotification);
+        rootButton.setToggleState (processor.isRootOnC (lane), juce::dontSendNotification);
+        juce::StringArray parts;
+        parts.add (processor.isGateNotes (lane) ? juce::String ("notes as long as the shape, Simpler in Classic")
+                                                : juce::String ("short notes, Simpler in One-Shot"));
+        if (processor.isRootOnC (lane))
+        {
+            const auto sample = processor.getSample (lane);
+            const float detected = sample != nullptr ? sample->detectedPitch (isBassTuningCategory (processor.getCategory (lane))) : -1.0f;
+            if (detected >= 0.0f)
+            {
+                const auto heard = detected + std::round (processor.apvts.getRawParameterValue (DovakyBeatProcessor::paramId (lane, "pitch"))->load()) + processor.getTuneShift (lane);
+                parts.add ("plays " + juce::MidiMessage::getMidiNoteName ((int) std::round (heard), true, true, 3) + " in the MIDI");
+            }
+            else
+            {
+                parts.add ("no pitch found in this sample: notes on C3");
+            }
+        }
+        const auto exportText = parts.joinIntoString (juce::String::fromUTF8 ("  ·  "));
+        if (exportInfo.getText() != exportText)
+            exportInfo.setText (exportText, juce::dontSendNotification);
     }
 
     void ShapePanel::timerCallback()
@@ -684,7 +735,7 @@ namespace dovaky
 
     juce::Rectangle<int> ShapePanel::cardBounds() const
     {
-        return getLocalBounds().withSizeKeepingCentre (juce::jmin (1140, getWidth() - 60), juce::jmin (580, getHeight() - 60));
+        return getLocalBounds().withSizeKeepingCentre (juce::jmin (1140, getWidth() - 60), juce::jmin (620, getHeight() - 60));
     }
 
     void ShapePanel::paint (juce::Graphics& g)
@@ -723,6 +774,14 @@ namespace dovaky
         r.removeFromTop (8);
 
         auto bottom = r.removeFromBottom (40);
+        r.removeFromBottom (6);
+        auto exportRow = r.removeFromBottom (30);
+        exportLabel.setBounds (exportRow.removeFromLeft (64));
+        gateButton.setBounds (exportRow.removeFromLeft (200).reduced (0, 2));
+        exportRow.removeFromLeft (6);
+        rootButton.setBounds (exportRow.removeFromLeft (170).reduced (0, 2));
+        exportRow.removeFromLeft (14);
+        exportInfo.setBounds (exportRow);
         r.removeFromBottom (10);
         wave.setBounds (r);
 

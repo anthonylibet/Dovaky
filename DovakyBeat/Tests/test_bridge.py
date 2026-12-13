@@ -168,7 +168,10 @@ class FakeDevice(object):
                            FakeLiveParam("Fade In", 0.0, 2000.0, 0.0, display=ms_display),
                            FakeLiveParam("Fade Out", 0.0, 2000.0, 0.1, display=ms_display),
                            FakeLiveParam("Trigger Mode", 0, 1, 0, ["Trigger", "Gate"]),
+                           FakeLiveParam("Ve Attack", 0.1, 20000.0, 0.1, display=ms_display),
+                           FakeLiveParam("Ve Sustain", 0.0, 1.0, 0.5),
                            FakeLiveParam("Ve Release", 0.0, 20000.0, 50.0, display=ms_display),
+                           FakeLiveParam("S Loop On", 0, 1, 1, ["Off", "On"]),
                            FakeLiveParam("Vol < Vel", 0.0, 1.0, 0.35)]
 
     def param(self, name):
@@ -475,6 +478,24 @@ class BridgeTests(unittest.TestCase):
         plain = clap.devices[0]
         self.assertEqual((plain.sample.start_marker, plain.sample.end_marker), (0, plain.sample.length - 1))
         self.assertEqual(plain.param("Fade Out").value, 0.0)
+        self.assertEqual(runner.warnings, [])
+
+    def test_classic_mode_when_notes_hold_the_sound(self):
+        """Piste "notes = shape" : Simpler en Classic, la note tient le son, le fondu devient le Release."""
+        held = {"mode": "classic", "transpose": 0.0, "start": 240, "end": -1, "attackMs": 2.0, "fadeOutMs": 0.0,
+                "releaseMs": 40.0}
+        song, runner = self._run(song=FakeSong(FakeTrack12), simpler={"Kick": held},
+                                 notes={"Kick": [[60, 0.0, 0.5, 127], [60, 1.0, 0.5, 127]]})
+        simpler = song.tracks[1].devices[0]
+        self.assertEqual(simpler.playback_mode, jobs.SIMPLER_CLASSIC)
+        self.assertEqual((simpler.sample.start_marker, simpler.sample.end_marker), (240, simpler.sample.length - 1))
+        self.assertAlmostEqual(simpler.param("Ve Attack").value, 2.0, delta=0.05)
+        self.assertAlmostEqual(simpler.param("Ve Release").value, 40.0, delta=0.05)
+        self.assertEqual(simpler.param("Ve Sustain").value, 1.0)
+        self.assertEqual(simpler.param("S Loop On").value, 0)
+        self.assertEqual(simpler.param("Trigger Mode").value, 0, "Trigger / Gate : reglage du mode One-Shot, pas touche")
+        clip = song.tracks[1].clip_slots[1].clip
+        self.assertEqual([n[2] for n in clip.notes], [0.5, 0.5])
         self.assertEqual(runner.warnings, [])
 
     def test_markers_are_bounded_and_set_in_a_valid_order(self):

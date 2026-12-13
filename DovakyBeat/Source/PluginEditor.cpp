@@ -233,6 +233,7 @@ namespace dovaky
         menu.addSectionHeader ("Settings");
         menu.addItem (1, juce::String::fromUTF8 ("Sample library\u2026"));
         menu.addItem (3, "Normalize loudness", true, processor.isNormalizing());
+        menu.addItem (4, juce::String::fromUTF8 ("Track colours\u2026"));
         menu.addItem (2, "Open export folder");
         juce::Component::SafePointer<DovakyBeatEditor> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton),
@@ -242,6 +243,8 @@ namespace dovaky
                                     return;
                                 if (result == 1)
                                     safe->openLibrary();
+                                else if (result == 4)
+                                    safe->openTypeColours();
                                 else if (result == 3)
                                 {
                                     // Meme volume percu pour tous les samples (EBU R128 sur l'attaque), sans saturer
@@ -257,10 +260,17 @@ namespace dovaky
                             });
     }
 
-    void DovakyBeatEditor::openFxPanel (int slot)
+    void DovakyBeatEditor::openTypeColours (int category)
+    {
+        auto panel = std::make_unique<TypeColoursPanel> (processor.getDatabase().getSettings(), category);
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        panel->onChange = [safe] { if (safe != nullptr) { safe->refreshAll(); safe->repaint(); } };
+        juce::CallOutBox::launchAsynchronously (std::move (panel), settingsButton.getBounds(), this);
+    }
+
+    void DovakyBeatEditor::openFxPanel()
     {
         fxPanel = std::make_unique<FxPanel> (processor);
-        fxPanel->selectSlot (slot);
         juce::Component::SafePointer<DovakyBeatEditor> safe (this);
         fxPanel->onClose = [safe]
         {
@@ -273,9 +283,9 @@ namespace dovaky
     void DovakyBeatEditor::updateFxButton()
     {
         juce::StringArray on;
-        for (int s = 0; s < numFxTypes; ++s)
+        for (int s = 0; s < numFxSlots; ++s)
             if (processor.isFxEnabled (s) && processor.getFxSample (s) != nullptr)
-                on.add (fxTypeName (s));
+                on.addIfNotAlreadyThere (fxTypeName (fxSlotType (s)));
         const auto label = on.isEmpty() ? juce::String::fromUTF8 ("FX  (riser, impact\u2026)")
                                          : juce::String::fromUTF8 ("FX  \u00b7  ") + on.joinIntoString (", ");
         if (fxButton.getButtonText() != label)

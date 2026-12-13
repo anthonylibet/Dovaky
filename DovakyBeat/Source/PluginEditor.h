@@ -5,6 +5,7 @@
 #include "LibraryPanel.h"
 #include "ShapePanel.h"
 #include "FxPanel.h"
+#include "TypeColoursPanel.h"
 #include "Look.h"
 #include "StylePicker.h"
 
@@ -41,7 +42,9 @@ namespace dovaky
         /** Ouvre l'editeur de forme du son d'une piste. */
         void openShapeEditor (int lane);
         /** Ouvre le panneau FX (riser, downlifter, impact). */
-        void openFxPanel (int slot = fxRiser);
+        void openFxPanel();
+        /** Settings > Track colours : couleur de chaque type de son. */
+        void openTypeColours (int category = catKick);
 
         void paint (juce::Graphics&) override;
         void resized() override;

@@ -675,6 +675,43 @@ namespace dovaky
         return result;
     }
 
+    std::vector<SampleDatabase::StyleFamilyCount> SampleDatabase::getFxStyleFamilies (int fxType) const
+    {
+        std::map<juce::String, int> familyCounts, styleCounts;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& e : entries)
+            {
+                if (e.category != catFx || (fxType >= 0 && fxTypeFor (e.file.getFullPathName(), e.tags) != fxType))
+                    continue;
+                juce::StringArray families;
+                for (auto& s : e.styles)
+                {
+                    styleCounts[s]++;
+                    families.addIfNotAlreadyThere (styleFamily (s));
+                }
+                for (auto& f : families)
+                    familyCounts[f]++;
+            }
+        }
+        std::vector<std::pair<juce::String, int>> styles (styleCounts.begin(), styleCounts.end());
+        std::sort (styles.begin(), styles.end(), [] (auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
+        std::vector<StyleFamilyCount> result;
+        for (auto& family : styleFamilies())
+        {
+            if (familyCounts[family] == 0)
+                continue;
+            StyleFamilyCount fc;
+            fc.family = family;
+            fc.count = familyCounts[family];
+            for (auto& s : styles)
+                if (styleFamily (s.first) == family)
+                    fc.styles.push_back (s);
+            result.push_back (fc);
+        }
+        return result;
+    }
+
     std::vector<SampleDatabase::StyleFamilyCount> SampleDatabase::getStyleFamilies (int category, bool loops) const
     {
         std::map<juce::String, int> familyCounts;

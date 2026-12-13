@@ -32,11 +32,27 @@ namespace dovaky
         juce::Font getPopupMenuFont() override;
     };
 
+    /** Nom d'un sample qu'on fait glisser hors du plugin (vers Ableton, le Finder...) : le fichier d'origine. */
+    class FileDragLabel : public juce::Label
+    {
+    public:
+        FileDragLabel();
+        std::function<juce::File()> getFile;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+        void mouseEnter (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        void paint (juce::Graphics&) override;
+
+    private:
+        bool dragging = false;
+    };
+
     /** Petit bouton dessine (pas de police d'icones : rendu identique sur Mac et Windows). */
     class IconButton : public juce::Button
     {
     public:
-        enum class Icon { previous, next, dice, play, lock, folder, close, pack, filter, tune, similar, undo };
+        enum class Icon { previous, next, dice, play, stop, lock, folder, close, pack, filter, tune, similar, undo };
 
         IconButton (Icon icon, const juce::String& tooltip);
         void setIcon (Icon i) { icon = i; repaint(); }

@@ -50,7 +50,7 @@ namespace dovaky
 
         DovakyBeatProcessor& processor;
         const int lane;
-        const juce::Colour colour;
+        juce::Colour colour;   // relue au dessin (couleur du type de son)
         Handle dragging = Handle::none;
         float dragStartCurve = 0.0f;
 
@@ -85,7 +85,7 @@ namespace dovaky
     private:
         DovakyBeatProcessor& processor;
         const int lane;
-        const juce::Colour colour;
+        juce::Colour colour;   // relue au dessin (couleur du type de son)
 
         juce::String lastKey;
         SampleData* peaksFor = nullptr;
@@ -122,6 +122,8 @@ namespace dovaky
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         std::array<int, numLengthChoices> lengthChoiceOf {};
         juce::TextButton resetButton;
+        juce::Label exportLabel, exportInfo;
+        juce::TextButton gateButton, rootButton;   // reglages de l'export Ableton
         IconButton play { IconButton::Icon::play, "Listen" },
                    close { IconButton::Icon::close, "Close" };
 

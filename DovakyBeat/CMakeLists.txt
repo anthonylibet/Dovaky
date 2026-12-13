@@ -52,6 +52,8 @@ set(DOVAKY_SOURCES
     Source/StylePicker.cpp
     Source/ShapePanel.cpp
     Source/FxPanel.cpp
+    Source/TypeColours.cpp
+    Source/TypeColoursPanel.cpp
     Source/Tuning.cpp
     Source/Look.cpp)
 

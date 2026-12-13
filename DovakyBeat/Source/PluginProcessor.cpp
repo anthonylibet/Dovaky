@@ -48,8 +48,16 @@ namespace dovaky
         swingParam = apvts.getRawParameterValue ("swing");
         lengthParam = apvts.getRawParameterValue ("length");
 
+        static std::once_flag coloursLoaded;   // couleurs des types : une fois pour toutes les instances
+        std::call_once (coloursLoaded, [this] { loadCategoryColours (database->getSettings()); });
+
         for (int l = 0; l < numLanes; ++l)
-            lanes[(size_t) l].category = defaultLaneCategory (l);
+        {
+            auto& lane = lanes[(size_t) l];
+            lane.category = defaultLaneCategory (l);
+            lane.gateNotes = defaultGateNotes (lane.category);
+            lane.rootOnC = defaultRootOnC (lane.category);
+        }
         setPattern (defaultPattern());
         startTimer (250);
     }
@@ -315,9 +323,10 @@ namespace dovaky
         lastBlockEndPpq = valid ? ppqEnd : -1.0;
         playPpq = ppq;
 
-        for (int slot = 0; slot < numFxTypes; ++slot)
+        for (int slot = 0; slot < numFxSlots; ++slot)
         {
             auto& f = fx[(size_t) slot];
+            const int type = fxSlotType (slot);
             SampleData::Ptr sample;
             {
                 const juce::SpinLock::ScopedLockType sl (f.lock);
@@ -329,8 +338,16 @@ namespace dovaky
             const double increment = sample != nullptr ? sample->sampleRate / currentSampleRate : 1.0;
 
             int cursor = 0;
+            if (f.stopRequest.exchange (false))
+            {
+                f.engine.release (currentSampleRate);   // bouton stop de l'ecoute
+                f.previewing = false;
+            }
             if (f.previewRequest.exchange (false) && sample != nullptr)
+            {
                 f.engine.trigger (sample, increment, gain, currentSampleRate);
+                f.previewing = true;
+            }
 
             const bool active = valid && f.enabled.load() && ! muteAll && sample != nullptr;
             if (! active)
@@ -341,7 +358,7 @@ namespace dovaky
             }
             else
             {
-                const auto t = fxTiming (slot, f.position.load(), sample->lengthSeconds() * bpm / 60.0, patternSteps);
+                const auto t = fxTiming (type, f.position.load(), sample->lengthSeconds() * bpm / 60.0, patternSteps);
                 const long long first = (long long) std::floor ((ppq - t.start) / t.cycle);
                 if (jumped || ! fxWasActive[(size_t) slot])
                 {
@@ -352,6 +369,7 @@ namespace dovaky
                         shape.start = (int) (phase * 60.0 / bpm * sample->sampleRate);
                         f.engine.trigger (sample, increment, gain, currentSampleRate, shape);
                         f.lastCycle = first;
+                        f.previewing = false;
                     }
                 }
                 for (long long c = first; c <= first + 1; ++c)
@@ -364,10 +382,13 @@ namespace dovaky
                     cursor = offset;
                     f.engine.trigger (sample, increment, gain, currentSampleRate);
                     f.lastCycle = c;
+                    f.previewing = false;
                 }
             }
             fxWasActive[(size_t) slot] = active;
             f.engine.render (buffer, cursor, numSamples - cursor);
+            if (! f.engine.isPlaying())
+                f.previewing = false;
         }
     }
 
@@ -380,7 +401,7 @@ namespace dovaky
 
     bool DovakyBeatProcessor::loadFx (int slot, const juce::File& file)
     {
-        if (slot < 0 || slot >= numFxTypes)
+        if (slot < 0 || slot >= numFxSlots)
             return false;
         auto data = SampleData::load (file, formats, 40.0);
         if (data == nullptr)
@@ -403,10 +424,11 @@ namespace dovaky
     {
         double minSeconds = 0.0, maxSeconds = 0.0;
         fxSecondsRange (fxLengthBarsForChoice (fx[(size_t) slot].lengthChoice), hostBpm.load(), minSeconds, maxSeconds);
-        const int type = allTypes ? -1 : slot;
-        auto list = database->getFxFiles (type, {}, minSeconds, maxSeconds, {}, getRecentCutoff());
+        const int type = allTypes ? -1 : fxSlotType (slot);
+        const auto& style = fx[(size_t) slot].style;
+        auto list = database->getFxFiles (type, style, minSeconds, maxSeconds, {}, getRecentCutoff());
         if (list.isEmpty() && getRecentCutoff() > 0)   // aucun FX recent : tous
-            list = database->getFxFiles (type, {}, minSeconds, maxSeconds);
+            list = database->getFxFiles (type, style, minSeconds, maxSeconds);
         return list;
     }
 
@@ -415,7 +437,7 @@ namespace dovaky
         const auto list = fxCandidates (slot);
         if (list.isEmpty())
         {
-            setStatus (juce::String ("No ") + fxTypeName (slot) + " found with this length.");
+            setStatus (juce::String ("No ") + fxTypeName (fxSlotType (slot)) + " found with this length and style.");
             return;
         }
         const int current = list.indexOf (fx[(size_t) slot].file);
@@ -429,7 +451,7 @@ namespace dovaky
         const auto list = fxCandidates (slot);
         if (list.isEmpty())
         {
-            setStatus (juce::String ("No ") + fxTypeName (slot) + " found with this length.");
+            setStatus (juce::String ("No ") + fxTypeName (fxSlotType (slot)) + " found with this length and style.");
             return;
         }
         const auto now = juce::Time::currentTimeMillis();
@@ -452,7 +474,7 @@ namespace dovaky
     {
         const auto sample = getFxSample (slot);
         const double bpm = juce::jmax (1.0, hostBpm.load());
-        return fxTiming (slot, fx[(size_t) slot].position.load(), sample != nullptr ? sample->lengthSeconds() * bpm / 60.0 : 0.0,
+        return fxTiming (fxSlotType (slot), fx[(size_t) slot].position.load(), sample != nullptr ? sample->lengthSeconds() * bpm / 60.0 : 0.0,
                          stepsForBars (getPatternBars()));
     }
 
@@ -517,7 +539,11 @@ namespace dovaky
         l.loopMode = loop;
         l.similarRef = juce::File();   // la reference etait de l'autre mode
         if (! loop && isLoopOnlyCategory (l.category))
+        {
             l.category = defaultLaneCategory (lane);   // Drums / Tops n'existent qu'en boucle
+            l.gateNotes = defaultGateNotes (l.category);
+            l.rootOnC = defaultRootOnC (l.category);
+        }
         l.style = styleToKeep (l.style, l.category, loop);
         const auto remembered = l.modeFiles[loop ? 1 : 0];
         if (remembered == juce::File() || ! loadSample (lane, remembered))
@@ -590,6 +616,8 @@ namespace dovaky
         if (l.category == category)
             return;
         l.category = category;
+        l.gateNotes = defaultGateNotes (category);   // nouveau type : ses reglages d'export par defaut
+        l.rootOnC = defaultRootOnC (category);
         l.similarRef = juce::File();
         l.style = styleToKeep (l.style, category, l.loopMode.load());
         randomSample (lane);
@@ -894,7 +922,7 @@ namespace dovaky
                 }
             if (sameTotal > 1)
                 out.name << " " << (sameBefore + 1);     // deux pistes "Perc" -> "Perc 1", "Perc 2"
-            out.colour = laneColour (l).getARGB();
+            out.colour = getLaneColour (l).getARGB();
             {
                 const juce::SpinLock::ScopedLockType sl (lane.lock);
                 out.sample = lane.current;
@@ -909,6 +937,10 @@ namespace dovaky
             out.shape = getShapeSettings (l);
             out.tuneSemitones = out.loop ? 0.0f : tuneShifts[(size_t) l].load();
             out.category = lane.category;
+            out.gateNotes = lane.gateNotes;
+            out.rootOnC = lane.rootOnC;
+            if (lane.rootOnC && out.sample != nullptr && ! out.loop)
+                out.detectedPitch = out.sample->detectedPitch (isBassTuningCategory (lane.category));
             out.linkTrack = links[(size_t) l].track;
             out.linkSample = links[(size_t) l].sample;
         }
@@ -1154,6 +1186,8 @@ namespace dovaky
             e->setAttribute ("style", lanes[(size_t) l].style);
             e->setAttribute ("locked", lanes[(size_t) l].locked);
             e->setAttribute ("samePack", lanes[(size_t) l].samePack);
+            e->setAttribute ("gate", lanes[(size_t) l].gateNotes);
+            e->setAttribute ("rootC", lanes[(size_t) l].rootOnC);
             e->setAttribute ("similarRef", lanes[(size_t) l].similarRef.getFullPathName());
             e->setAttribute ("linkTrack", links[(size_t) l].track);
             e->setAttribute ("linkSample", links[(size_t) l].sample);
@@ -1170,11 +1204,13 @@ namespace dovaky
             e->setAttribute ("loopFile", lanes[(size_t) l].modeFiles[1].getFullPathName());
         }
 
-        for (int slot = 0; slot < numFxTypes; ++slot)
+        for (int slot = 0; slot < numFxSlots; ++slot)
         {
             const auto& f = fx[(size_t) slot];
             auto* e = root.createNewChildElement ("Fx");
             e->setAttribute ("slot", slot);
+            e->setAttribute ("v", 2);   // 2 emplacements par type (v1 : un seul, numero = type)
+            e->setAttribute ("style", f.style);
             e->setAttribute ("file", f.file.getFullPathName());
             e->setAttribute ("enabled", f.enabled.load());
             e->setAttribute ("volume", (double) f.volumeDb.load());
@@ -1216,6 +1252,8 @@ namespace dovaky
                 lanes[(size_t) l].category = c == catFx ? catPerc : c;   // FX n'est plus un type de piste
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
             lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
+            lanes[(size_t) l].gateNotes = e->getBoolAttribute ("gate", defaultGateNotes (lanes[(size_t) l].category));
+            lanes[(size_t) l].rootOnC = e->getBoolAttribute ("rootC", defaultRootOnC (lanes[(size_t) l].category));
             const auto similarRef = e->getStringAttribute ("similarRef");
             lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
             links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
@@ -1230,12 +1268,14 @@ namespace dovaky
             }
         }
 
-        std::array<juce::File, numFxTypes> fxFiles;
-        std::array<bool, numFxTypes> fxEnabled {};
+        std::array<juce::File, numFxSlots> fxFiles;
+        std::array<bool, numFxSlots> fxEnabled {};
         for (auto* e : xml->getChildWithTagNameIterator ("Fx"))
         {
-            const int slot = e->getIntAttribute ("slot", -1);
-            if (slot < 0 || slot >= numFxTypes)
+            int slot = e->getIntAttribute ("slot", -1);
+            if (e->getIntAttribute ("v", 1) < 2)
+                slot = slot >= 0 && slot < numFxTypes ? fxSlotFor (slot, 0) : -1;   // ancien projet : 1er emplacement du type
+            if (slot < 0 || slot >= numFxSlots)
                 continue;
             auto& f = fx[(size_t) slot];
             const auto path = e->getStringAttribute ("file");
@@ -1244,6 +1284,7 @@ namespace dovaky
             f.volumeDb = (float) e->getDoubleAttribute ("volume", 0.0);
             f.position = juce::jlimit (0, maxFxPositionSteps - 1, e->getIntAttribute ("position", 0));
             f.lengthChoice = juce::jlimit (0, numFxLengthChoices - 1, e->getIntAttribute ("length", 0));
+            f.style = e->getStringAttribute ("style");
         }
 
         auto loadAll = [this, files, fxFiles, fxEnabled]
@@ -1251,7 +1292,7 @@ namespace dovaky
             for (int l = 0; l < numLanes; ++l)
                 if (files[l] != juce::File())
                     loadSample (l, files[l]);
-            for (int slot = 0; slot < numFxTypes; ++slot)
+            for (int slot = 0; slot < numFxSlots; ++slot)
             {
                 if (fxFiles[(size_t) slot] != juce::File())
                     loadFx (slot, fxFiles[(size_t) slot]);

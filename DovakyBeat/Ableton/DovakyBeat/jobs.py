@@ -14,7 +14,8 @@ import traceback
 
 BROWSER_WAIT_TICKS = 150   # ~15 s pour que Live indexe les samples copies
 DEVICE_WAIT_TICKS = 30     # ~3 s pour que le Simpler apparaisse
-SIMPLER_ONE_SHOT = 1       # SimplerDevice.playback_mode : 0 classic, 1 one-shot, 2 slicing
+SIMPLER_CLASSIC = 0        # SimplerDevice.playback_mode : 0 classic, 1 one-shot, 2 slicing
+SIMPLER_ONE_SHOT = 1
 SIMPLER_SLICING = 2
 SLICING_MANUAL = 3         # Sample.slicing_style : 0 transient, 1 beat, 2 region, 3 manual
 SLICING_THRU = 2           # SimplerDevice.slicing_playback_mode : 0 mono, 1 poly, 2 thru
@@ -546,7 +547,8 @@ class JobRunner(object):
         return item if getattr(item, "is_loadable", True) else None
 
     def _configure_simpler(self, track, spec, configured):
-        """Mode du Simpler (One-Shot, ou Slicing pour une loop), marqueurs, fondus, hauteur, tranches."""
+        """Mode du Simpler (One-Shot ; Classic quand les notes tiennent le son ; Slicing pour une loop),
+        marqueurs, fondus ou enveloppe, hauteur, tranches."""
         simpler = _find_simpler(track)
         if simpler is None:
             if list(track.devices):
@@ -555,14 +557,15 @@ class JobRunner(object):
         configured.append(True)
         settings = spec.get("simpler") or {}
         slicing = settings.get("mode") == "slicing"
+        classic = settings.get("mode") == "classic"
         name = spec.get("name", "?")
         missing = []
 
         try:
-            simpler.playback_mode = SIMPLER_SLICING if slicing else SIMPLER_ONE_SHOT
+            simpler.playback_mode = SIMPLER_SLICING if slicing else (SIMPLER_CLASSIC if classic else SIMPLER_ONE_SHOT)
         except Exception as error:
             self.log("Dovaky Beat: playback_mode non regle (%s)" % error)
-            missing.append("Slicing mode" if slicing else "One-Shot mode")
+            missing.append("Slicing mode" if slicing else ("Classic mode" if classic else "One-Shot mode"))
 
         # Le sample peut mettre un instant a se charger (navigateur)
         sample = None
@@ -591,6 +594,25 @@ class JobRunner(object):
             if release is not None:
                 value = _value_for_display(release, SLICE_RELEASE_S, _parse_seconds)
                 _set_value(release, value if value is not None else release.min)
+        elif classic:
+            # La note tient le son : enveloppe Attack / Sustain plein / Release (le fondu du plugin), sans boucle.
+            if sample is None or not self._set_markers(sample, settings):
+                if settings.get("start"):
+                    missing.append("Start")
+            loop = _find_param(simpler, ("s loop on", "loop on"))
+            if loop is not None:
+                _set_value(loop, loop.min)
+            sustain = _find_param(simpler, ("ve sustain",))
+            if sustain is not None:
+                _set_value(sustain, sustain.max)
+            try:
+                simpler.retrigger = True
+            except Exception:
+                pass
+            for names, ms, label in ((("ve attack",), float(settings.get("attackMs", 0.0)), "Attack"),
+                                     (("ve release",), float(settings.get("releaseMs", 0.0)), "Release")):
+                if not self._set_ms(simpler, names, ms) and ms > 0.0:
+                    missing.append("%s %d ms" % (label, int(round(ms))))
         else:
             if sample is None or not self._set_markers(sample, settings):
                 if settings.get("start") or int(settings.get("end", -1)) >= 0:

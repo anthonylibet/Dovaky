@@ -70,12 +70,14 @@ namespace dovaky
 
         DovakyBeatProcessor& processor;
         const int lane;
-        const juce::Colour colour;
+        juce::Colour colour;   // couleur du type de son de la piste
+        void applyColour();
         bool dragHover = false;
 
         juce::ComboBox category;
         StyleBox style;   // ouvre le grand panneau des styles
-        juce::Label sampleName, position;
+        FileDragLabel sampleName;
+        juce::Label position;
         IconButton prev { IconButton::Icon::previous, "Previous sample" },
                    next { IconButton::Icon::next,     "Next sample" },
                    dice { IconButton::Icon::dice,     "Random sample (in this style)" },

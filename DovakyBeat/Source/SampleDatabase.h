@@ -71,6 +71,8 @@ namespace dovaky
             std::vector<std::pair<juce::String, int>> styles;
         };
         std::vector<StyleFamilyCount> getStyleFamilies (int category, bool loops = false) const;
+        /** Styles des FX d'un type (-1 : tous les FX), one-shots et boucles ensemble. */
+        std::vector<StyleFamilyCount> getFxStyleFamilies (int fxType) const;
 
         /** loops = true : boucles (mode loop) au lieu des one-shots.
             Les plus recents d'abord ; addedAfter (ms depuis 1970, 0 = tous) ne garde que les sons telecharges apres. */

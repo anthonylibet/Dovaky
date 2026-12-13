@@ -26,7 +26,7 @@ namespace dovaky
 
     void StepGrid::paintLoop (juce::Graphics& g, SampleData& sample)
     {
-        const auto colour = laneColour (lane);
+        const auto colour = processor.getLaneColour (lane);
         const int playing = processor.getPlayStep();
         const auto& peaks = sample.overview();
         const int length = sample.buffer.getNumSamples();
@@ -101,7 +101,7 @@ namespace dovaky
             return;
         }
 
-        const auto colour = laneColour (lane);
+        const auto colour = processor.getLaneColour (lane);
         const int playing = processor.getPlayStep();
 
         for (int c = 0; c < stepsPerBar; ++c)
@@ -318,7 +318,7 @@ namespace dovaky
     }
 
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
-        : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), thumbnail (p, laneIndex), grid (p, laneIndex)
+        : processor (p), lane (laneIndex), colour (p.getLaneColour (laneIndex)), thumbnail (p, laneIndex), grid (p, laneIndex)
     {
         rebuildCategories();
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
@@ -335,6 +335,7 @@ namespace dovaky
         sampleName.setFont (juce::Font (juce::FontOptions (13.5f)));
         sampleName.setColour (juce::Label::textColourId, colours::text);
         sampleName.setMinimumHorizontalScale (0.6f);
+        sampleName.getFile = [this] { return processor.getSampleFile (lane); };
         addAndMakeVisible (sampleName);
 
         position.setFont (juce::Font (juce::FontOptions (11.0f)));
@@ -474,8 +475,27 @@ namespace dovaky
                                           : fr ("Styles: ") + names.joinIntoString (", ") + fr (" (sounds of any of them). Click to change"));
     }
 
+    void LaneComponent::applyColour()
+    {
+        category.setColour (juce::ComboBox::textColourId, colour);
+        play.setIconColour (colour);
+        tune.setIconColour (colour);
+        loopButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
+        for (auto* s : { &volume, &pitch })
+            s->setColour (juce::Slider::rotarySliderFillColourId, colour);
+        thumbnail.repaint();
+        grid.repaint();
+        repaint();
+    }
+
     void LaneComponent::refresh()
     {
+        // Couleur du type de son (elle change avec le type, ou dans Settings > Track colours)
+        if (const auto c = processor.getLaneColour (lane); c != colour)
+        {
+            colour = c;
+            applyColour();
+        }
         rebuildCategories();
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
         loopButton.setToggleState (processor.isLoopMode (lane), juce::dontSendNotification);
@@ -503,6 +523,7 @@ namespace dovaky
                 tip << "\n" << fr ("Tags: ") << (entry.tags.isEmpty() ? juce::String ("-") : entry.tags.joinIntoString (", "));
                 tip << "\n" << (entry.source == "splice" ? fr ("Info: Splice app") : fr ("Info: guessed from the name"));
             }
+            tip << "\n" << fr ("Drag the name into Ableton to drop the original sample.");
             sampleName.setTooltip (tip);
         }
 

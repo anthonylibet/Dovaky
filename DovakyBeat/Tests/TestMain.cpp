@@ -6,6 +6,7 @@
 #include "ShapePanel.h"
 #include "StylePicker.h"
 #include "FxPanel.h"
+#include "TypeColours.h"
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
 #include "Patterns.h"
@@ -1580,6 +1581,116 @@ public:
             }
         }
 
+        beginTest ("export : notes de la duree du shape (Simpler en Classic)");
+        {
+            std::vector<NoteEvent> notes (4);
+            notes[0].startBeats = 0.0; notes[1].startBeats = 0.25; notes[2].startBeats = 2.0; notes[3].startBeats = 3.75;
+            applyGateLengths (notes, 0.5, 4.0);
+            expectEquals (notes[0].durationBeats, 0.25, "coupee par la note suivante");
+            expectEquals (notes[1].durationBeats, 0.5);
+            expectEquals (notes[2].durationBeats, 0.5);
+            expectEquals (notes[3].durationBeats, 0.25, "coupee a la fin du clip");
+
+            LaneExport lane;
+            SampleData::Ptr data = new SampleData();
+            data->sampleRate = 48000.0;
+            data->buffer = tone (100.0, 1.0, 48000.0, false, 0.5);
+            lane.sample = data;
+            expectWithinAbsoluteError (gateLengthBeats (lane, 120.0), 2.0, 1.0e-9);            // sample entier : 1 s
+            lane.pitchSemitones = 12;
+            expectWithinAbsoluteError (gateLengthBeats (lane, 120.0), 1.0, 1.0e-6);            // une octave plus haut : 2 x plus court
+            lane.shape.lengthMs = 250.0;
+            expectWithinAbsoluteError (gateLengthBeats (lane, 120.0), 0.5, 1.0e-9);
+            lane.shape.lengthBeats = 0.5;                                                     // 1/8
+            expectWithinAbsoluteError (gateLengthBeats (lane, 140.0), 0.5, 1.0e-9);
+
+            lane.pitchSemitones = 0;
+            lane.gateNotes = true;
+            lane.shape.fadePercent = 20.0f;
+            const auto st = simplerSettings (lane, 120.0);
+            expect (st.classic);
+            expectEquals (st.endFrame, -1, "pas de marqueur de fin : la note tient le son");
+            expectWithinAbsoluteError (st.releaseMs, 50.0, 0.5);                              // 20 % d'1/8 a 120 BPM
+            expectEquals (st.fadeOutMs, 0.0);
+        }
+
+        beginTest ("export : racine sur C, notes MIDI a la hauteur reelle");
+        {
+            LaneExport lane;
+            SampleData::Ptr data = new SampleData();
+            data->sampleRate = 48000.0;
+            data->buffer = tone (100.0, 1.0, 48000.0, false, 0.5);
+            lane.sample = data;
+            lane.rootOnC = true;
+            expect (! rootOnCFor (lane).ok, "hauteur inconnue");
+            lane.detectedPitch = 41.3f;                     // F2 un peu haut
+            lane.tuneSemitones = -0.3f;                     // accorde : F2 juste
+            auto r = rootOnCFor (lane);
+            expect (r.ok);
+            expectEquals (r.note, 41);
+            expectWithinAbsoluteError (r.transpose, 18.7f, 1.0e-4f);   // le sample sonne C3 sur la note C3
+            lane.pitchSemitones = 2;                        // PITCH +2 : G2
+            r = rootOnCFor (lane);
+            expectEquals (r.note, 43);
+            expectWithinAbsoluteError (r.transpose, 18.7f, 1.0e-4f);
+            lane.pitchSemitones = 0;
+            lane.tuneSemitones = 0.0f;
+            lane.detectedPitch = 5.0f;                      // trop grave pour +/- 48 : une octave plus haut
+            r = rootOnCFor (lane);
+            expectEquals (r.note, 17);
+            expectWithinAbsoluteError (r.transpose, 43.0f, 1.0e-4f);
+            lane.rootOnC = false;
+            expect (! rootOnCFor (lane).ok);
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            ExportRequest req;
+            req.bpm = 120.0;
+            req.sampleRate = 48000.0;
+            req.bars = 1;
+            req.exportRoot = dir.getChildFile ("Exports");
+            req.jobsDir = dir.getChildFile ("Jobs");
+            auto& bass = req.lanes[0];
+            bass.name = "Bass";
+            bass.sample = SampleData::load (writeWav (dir.getChildFile ("Bass_A.wav"), tone (55.0, 0.5, 48000.0, false), 48000.0), formats);
+            bass.detectedPitch = 33.0f;                     // A1
+            bass.rootOnC = true;
+            bass.gateNotes = true;
+            bass.shape.lengthBeats = 0.5;
+            bass.steps[0] = stepOn;
+            bass.steps[8] = stepOn;
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            const auto simpler = job["tracks"][0]["simpler"];
+            expectEquals (simpler["mode"].toString(), juce::String ("classic"));
+            expectEquals ((float) simpler["transpose"], 27.0f);
+            const auto notes = job["tracks"][0]["notes"];
+            expectEquals (notes.size(), 2);
+            expectEquals ((int) notes[0][0], 33);
+            expectEquals ((double) notes[0][2], 0.5);
+            expectEquals ((double) notes[1][1], 2.0);
+            if (res.midiFiles.size() == 1)
+            {
+                juce::FileInputStream in (res.midiFiles[0]);
+                juce::MidiFile midi;
+                expect (midi.readFrom (in));
+                midi.setTicksPerQuarterNote (960);
+                int found = 0;
+                for (int t = 0; t < midi.getNumTracks(); ++t)
+                {
+                    auto* track = midi.getTrack (t);
+                    for (auto* e : *track)
+                        if (e->message.isNoteOn())
+                        {
+                            expectEquals (e->message.getNoteNumber(), 33, "note reelle (A1) dans le fichier MIDI");
+                            ++found;
+                        }
+                }
+                expectEquals (found, 2);
+            }
+        }
+
         dir.deleteRecursively();
     }
 };
@@ -2085,6 +2196,32 @@ public:
             expect (! db.getFiles (anyCategory).contains (fxDir.getChildFile ("Whoosh_05.wav")), "les FX ne vont pas sur les pistes");
         }
 
+        beginTest ("couleurs des types : choisies, gardees, remises par defaut");
+        {
+            juce::PropertiesFile::Options o;
+            o.applicationName = "colours";
+            o.filenameSuffix = ".settings";
+            juce::PropertiesFile settings (dir.getChildFile ("colours.settings"), o);
+            resetCategoryColours (settings);
+            expect (categoryColour (catKick) == defaultCategoryColour (catKick));
+            setCategoryColour (settings, catKick, juce::Colours::red);
+            setCategoryColour (settings, catSnare, juce::Colours::red);
+            expect (categoryColour (catKick) == juce::Colours::red);
+            expect (hasCustomCategoryColour (catSnare));
+            expect (! hasCustomCategoryColour (catBass));
+            settings.saveIfNeeded();
+            resetCategoryColours (settings);                  // efface en memoire...
+            juce::PropertiesFile reread (dir.getChildFile ("colours.settings"), o);
+            reread.setValue ("typeColours", "kick=ffff0000,snare=ffff0000");
+            loadCategoryColours (reread);                     // ... et relit
+            expect (categoryColour (catSnare) == juce::Colours::red);
+            DovakyBeatProcessor proc;
+            proc.setCategory (0, catKick);
+            expect (proc.getLaneColour (0) == juce::Colours::red, "la piste prend la couleur de son type");
+            resetCategoryColours (reread);
+            expect (categoryColour (catKick) == defaultCategoryColour (catKick));
+        }
+
         // Un FX d'1 s (2 temps a 120 BPM) dont la tranche k de 6000 echantillons vaut (k + 1) / 10
         juce::AudioBuffer<float> stepped (1, 48000);
         for (int i = 0; i < 48000; ++i)
@@ -2092,6 +2229,10 @@ public:
         const auto fxFile = dir.getChildFile ("Stepped_FX.wav");
         writeWav (fxFile, stepped, 48000.0);
 
+        const int riserSlot = fxSlotFor (fxRiser, 0), downSlot = fxSlotFor (fxDownlifter, 0), impactSlot = fxSlotFor (fxImpact, 0);
+        expectEquals (numFxSlots, 6);
+        expectEquals (fxSlotType (fxSlotFor (fxImpact, 1)), (int) fxImpact);
+        expectEquals (fxSlotName (fxSlotFor (fxDownlifter, 1)), juce::String ("Downlifter 2"));
         DovakyBeatProcessor proc;
         exactLevels (proc);
         proc.setPattern (Pattern {});
@@ -2131,11 +2272,11 @@ public:
 
         beginTest ("impact : joue sur le pas choisi, a l'echantillon pres, quand l'hote joue");
         expectEquals (proc.getPatternBars(), 1);
-        expect (proc.loadFx (fxImpact, fxFile));
-        expect (proc.isFxEnabled (fxImpact), "le premier son allume l'emplacement");
-        proc.setFxPosition (fxImpact, 4);                          // 2e temps
+        expect (proc.loadFx (impactSlot, fxFile));
+        expect (proc.isFxEnabled (impactSlot), "le premier son allume l'emplacement");
+        proc.setFxPosition (impactSlot, 4);                          // 2e temps
         {
-            const auto t = proc.getFxTiming (fxImpact);
+            const auto t = proc.getFxTiming (impactSlot);
             expectEquals (t.cycle, 4.0);
             expectEquals (t.start, 1.0);
             const auto out = render (0.0, 4 * 96000);              // 4 mesures
@@ -2149,22 +2290,31 @@ public:
         }
 
         beginTest ("impact coupe : silence ; ecoute : joue tout de suite, meme a l'arret");
-        proc.setFxEnabled (fxImpact, false);
+        proc.setFxEnabled (impactSlot, false);
         expectEquals (render (0.0, 96000).getMagnitude (0, 0, 96000), 0.0f);
         head.playing = false;
-        proc.previewFx (fxImpact);
+        proc.previewFx (impactSlot);
         {
             const auto out = render (0.0, 4096);
             expectWithinAbsoluteError (out.getSample (0, 0), 0.1f, 0.01f);
         }
-        render (0.0, 48000);                                       // fin de l'ecoute
+        expect (proc.isFxPreviewing (impactSlot), "le bouton play devient stop");
+        proc.stopFx (impactSlot);
+        {
+            const auto out = render (0.0, 4096);
+            expectWithinAbsoluteError (out.getMagnitude (0, 1024, 3072), 0.0f, 1.0e-6f);   // stop : coupe en 3 ms
+            expect (! proc.isFxPreviewing (impactSlot));
+        }
+        proc.previewFx (impactSlot);
+        render (0.0, 48000 + 4096);                                // ecoute jusqu'au bout : le bouton redevient play
+        expect (! proc.isFxPreviewing (impactSlot));
         head.playing = true;
 
         beginTest ("riser : arrive pile sur le pas choisi");
-        expect (proc.loadFx (fxRiser, fxFile));
-        proc.setFxPosition (fxRiser, 0);                           // arrive sur le 1er temps de chaque mesure
+        expect (proc.loadFx (riserSlot, fxFile));
+        proc.setFxPosition (riserSlot, 0);                           // arrive sur le 1er temps de chaque mesure
         {
-            const auto t = proc.getFxTiming (fxRiser);
+            const auto t = proc.getFxTiming (riserSlot);
             expectEquals (t.start, 2.0);
             const auto out = render (0.0, 2 * 96000);
             const auto s = starts (out);
@@ -2203,31 +2353,57 @@ public:
 
         beginTest ("etat : sons, marche / arret, position, volume et duree sauvegardes");
         {
-            proc.setFxVolumeDb (fxRiser, -6.0f);
-            proc.setFxPosition (fxRiser, 12);
-            proc.setFxLengthChoice (fxRiser, 3);
+            proc.setFxVolumeDb (riserSlot, -6.0f);
+            proc.setFxPosition (riserSlot, 12);
+            proc.setFxLengthChoice (riserSlot, 3);
             juce::MemoryBlock state;
             proc.getStateInformation (state);
             DovakyBeatProcessor copy;
             copy.setStateInformation (state.getData(), (int) state.getSize());
-            expect (copy.getFxFile (fxRiser) == fxFile);
-            expect (copy.getFxSample (fxRiser) != nullptr);
-            expect (copy.isFxEnabled (fxRiser));
-            expect (! copy.isFxEnabled (fxImpact), "impact laisse coupe");
-            expect (copy.getFxFile (fxImpact) == fxFile);
-            expectEquals (copy.getFxPosition (fxRiser), 12);
-            expectEquals (copy.getFxVolumeDb (fxRiser), -6.0f);
-            expectEquals (copy.getFxLengthChoice (fxRiser), 3);
-            expect (copy.getFxSample (fxDownlifter) == nullptr);
+            expect (copy.getFxFile (riserSlot) == fxFile);
+            expect (copy.getFxSample (riserSlot) != nullptr);
+            expect (copy.isFxEnabled (riserSlot));
+            expect (! copy.isFxEnabled (impactSlot), "impact laisse coupe");
+            expect (copy.getFxFile (impactSlot) == fxFile);
+            expectEquals (copy.getFxPosition (riserSlot), 12);
+            expectEquals (copy.getFxVolumeDb (riserSlot), -6.0f);
+            expectEquals (copy.getFxLengthChoice (riserSlot), 3);
+            expect (copy.getFxSample (downSlot) == nullptr);
+        }
+
+        beginTest ("etat : deux emplacements par type ; un ancien projet (un emplacement par type) est relu");
+        {
+            DovakyBeatProcessor second;
+            expect (second.loadFx (fxSlotFor (fxImpact, 1), fxFile));
+            second.setFxStyle (fxSlotFor (fxImpact, 1), "techno|house");
+            expect (second.isFxEnabled (fxSlotFor (fxImpact, 1)));
+            expect (! second.isFxEnabled (fxSlotFor (fxImpact, 0)), "l'autre impact reste libre");
+            juce::MemoryBlock state;
+            second.getStateInformation (state);
+            DovakyBeatProcessor copy;
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            expect (copy.getFxFile (fxSlotFor (fxImpact, 1)) == fxFile);
+            expectEquals (copy.getFxStyle (fxSlotFor (fxImpact, 1)), juce::String ("techno|house"));
+
+            // Version 1 : <Fx slot="2"> = l'impact
+            auto xml = juce::parseXML ("<DovakyBeat><Fx slot=\"2\" file=\"" + fxFile.getFullPathName() + "\" enabled=\"1\" position=\"8\"/></DovakyBeat>");
+            juce::MemoryBlock old;
+            juce::AudioProcessor::copyXmlToBinary (*xml, old);
+            DovakyBeatProcessor legacy;
+            legacy.setStateInformation (old.getData(), (int) old.getSize());
+            expect (legacy.getFxFile (fxSlotFor (fxImpact, 0)) == fxFile);
+            expect (legacy.isFxEnabled (fxSlotFor (fxImpact, 0)));
+            expectEquals (legacy.getFxPosition (fxSlotFor (fxImpact, 0)), 8);
+            expect (legacy.getFxFile (fxSlotFor (fxDownlifter, 0)) == juce::File());
         }
 
         beginTest ("panneau FX : clic sur la frise = pas de la grille");
         {
             FxPanel panel (proc);
             panel.setBounds (0, 0, 1320, 800);
-            FxTimeline timeline (proc, fxRiser);
+            FxTimeline timeline (proc, riserSlot);
             timeline.setBounds (0, 0, 802, 60);                    // zone utile : 800 px pour le cycle
-            const auto t = proc.getFxTiming (fxRiser);             // cycle d'1 mesure (4 temps)
+            const auto t = proc.getFxTiming (riserSlot);             // cycle d'1 mesure (4 temps)
             expectEquals (t.cycle, 4.0);
             expectEquals (timeline.stepAt (1.0f + 200.0f, false), 4);       // 2e temps
             expectEquals (timeline.stepAt (1.0f + 260.0f, false), 4);       // aimante au temps
@@ -2267,7 +2443,7 @@ static juce::File writeSyntheticHit (const juce::File& dir, const juce::String& 
     return file;
 }
 
-enum class SnapshotView { main, library, shape, styles, fx };
+enum class SnapshotView { main, library, shape, styles, fx, colours };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
 static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
@@ -2365,17 +2541,19 @@ static int snapshot (const juce::File& png, SnapshotView view)
         {
             // Riser de 4 s (bruit qui monte), downlifter de 2 s (qui descend), impact de 1,5 s
             const int rate = 44100;
-            const double lengths[numFxTypes] = { 4.0, 2.0, 1.5 };
-            const char* fxNames[numFxTypes] = { "Riser_White_Noise_Build_01", "Downlifter_Sweep_Dark_03", "Impact_Cinematic_Boom_07" };
+            const double lengths[numFxSlots] = { 4.0, 8.0, 2.0, 4.0, 1.5, 3.0 };
+            const char* fxNames[numFxSlots] = { "Riser_White_Noise_Build_01", "Uplifter_Synth_Sweep_8_Bars", "Downlifter_Sweep_Dark_03",
+                                                "Downer_Noise_Long_05", "Impact_Cinematic_Boom_07", "Sub_Drop_Deep_02" };
             juce::Random noise (11);
-            for (int slot = 0; slot < numFxTypes; ++slot)
+            for (int slot = 0; slot < numFxSlots; ++slot)
             {
+                const int type = fxSlotType (slot);
                 const int length = (int) (lengths[slot] * rate);
                 juce::AudioBuffer<float> b (1, length);
                 for (int i = 0; i < length; ++i)
                 {
                     const double x = i / (double) length;
-                    const double env = slot == fxRiser ? std::pow (x, 1.6) : slot == fxDownlifter ? std::pow (1.0 - x, 1.4)
+                    const double env = type == fxRiser ? std::pow (x, 1.6) : type == fxDownlifter ? std::pow (1.0 - x, 1.4)
                                                                             : std::exp (-x * 6.0) * juce::jmin (1.0, x * 400.0);
                     b.setSample (0, i, (float) (0.8 * env * (noise.nextFloat() * 2.0 - 1.0)));
                 }
@@ -2383,12 +2561,16 @@ static int snapshot (const juce::File& png, SnapshotView view)
                 writeWav (file, b, (double) rate);
                 proc.loadFx (slot, file);
             }
-            proc.setFxPosition (fxRiser, 0);
-            proc.setFxPosition (fxDownlifter, 0);
-            proc.setFxPosition (fxImpact, 8);
-            proc.setFxEnabled (fxDownlifter, false);
-            proc.setFxLengthChoice (fxRiser, 2);
-            e->openFxPanel (fxRiser);
+            proc.setFxPosition (fxSlotFor (fxRiser, 1), 0);
+            proc.setFxPosition (fxSlotFor (fxImpact, 0), 0);
+            proc.setFxPosition (fxSlotFor (fxImpact, 1), 8);
+            proc.setFxPosition (fxSlotFor (fxDownlifter, 1), 64);
+            proc.setFxEnabled (fxSlotFor (fxDownlifter, 1), false);
+            proc.setFxLengthChoice (fxSlotFor (fxRiser, 0), 2);
+            proc.setFxStyle (fxSlotFor (fxRiser, 0), "techno|tech house");
+            proc.setFxStyle (fxSlotFor (fxImpact, 0), "cinematic");
+            proc.setFxVolumeDb (fxSlotFor (fxImpact, 1), -8.0f);
+            e->openFxPanel();
         }
     }
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
@@ -2396,11 +2578,28 @@ static int snapshot (const juce::File& png, SnapshotView view)
         juce::Graphics g (image);
         g.addTransform (juce::AffineTransform::scale (2.0f));
         editor->paintEntireComponent (g, true);
+        if (view == SnapshotView::colours)
+        {
+            // Settings > Track colours, ouvert sous le bouton Settings
+            g.fillAll (juce::Colours::black.withAlpha (0.35f));
+            juce::PropertiesFile::Options options;
+            options.applicationName = "snapshot";
+            juce::PropertiesFile settings (dir.getChildFile ("colours.settings"), options);
+            TypeColoursPanel panel (settings, catSnare);
+            panel.setTopLeftPosition (editor->getWidth() - panel.getWidth() - 20, 64);
+            g.setColour (colours::panel);
+            g.fillRoundedRectangle (panel.getBounds().toFloat().expanded (6.0f), 12.0f);
+            g.setColour (colours::panelLight);
+            g.drawRoundedRectangle (panel.getBounds().toFloat().expanded (6.0f), 12.0f, 1.0f);
+            g.reduceClipRegion (panel.getBounds());
+            g.setOrigin (panel.getPosition());
+            panel.paintEntireComponent (g, true);
+        }
         if (view == SnapshotView::styles)
         {
             // Le panneau des styles ouvert sous le menu de style de la piste Kick
             g.fillAll (juce::Colours::black.withAlpha (0.35f));
-            StylePicker picker (sampleStyleFamilies(), 3512, "tech house|techno|afro house", laneColour (0), fr ("Style  \xc2\xb7  Kick"));
+            StylePicker picker (sampleStyleFamilies(), 3512, "tech house|techno|afro house", categoryColour (catKick), fr ("Style  \xc2\xb7  Kick"));
             picker.setTopLeftPosition (150, 140);
             g.setColour (juce::Colours::black.withAlpha (0.5f));
             g.fillRoundedRectangle (picker.getBounds().toFloat().expanded (6.0f).translated (0.0f, 6.0f), 14.0f);
@@ -2428,6 +2627,7 @@ int main (int argc, char** argv)
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape
                                                              : mode == "--snapshot-fx" ? SnapshotView::fx
+                                                             : mode == "--snapshot-colours" ? SnapshotView::colours
                                                                                           : SnapshotView::main);
     }
 

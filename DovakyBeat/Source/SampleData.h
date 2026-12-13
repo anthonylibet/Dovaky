@@ -109,5 +109,12 @@ namespace dovaky
         void release (double outputSampleRate);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
         void reset() { for (auto& v : voices) v.stop(); }
+        bool isPlaying() const
+        {
+            for (auto& v : voices)
+                if (v.isActive())
+                    return true;
+            return false;
+        }
     };
 }

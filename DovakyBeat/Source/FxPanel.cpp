@@ -1,11 +1,12 @@
 #include "FxPanel.h"
+#include "SampleClassifier.h"
 
 namespace dovaky
 {
-    juce::Colour fxColour (int slot)
+    juce::Colour fxColour (int type)
     {
         static const juce::Colour c[numFxTypes] = { juce::Colour (0xff5ec8ff), juce::Colour (0xffffb15e), juce::Colour (0xffff6b81) };
-        return c[juce::jlimit (0, numFxTypes - 1, slot)];
+        return c[juce::jlimit (0, numFxTypes - 1, type)];
     }
 
     namespace
@@ -31,7 +32,7 @@ namespace dovaky
     FxTimeline::FxTimeline (DovakyBeatProcessor& p, int slotIndex) : processor (p), slot (slotIndex)
     {
         setRepaintsOnMouseActivity (false);
-        setTooltip (fxAlignsOnEnd (slot) ? "Click where the riser must land (snaps to the beat, Shift = 1/16)"
+        setTooltip (fxAlignsOnEnd (fxSlotType (slot)) ? "Click where the riser must land (snaps to the beat, Shift = 1/16)"
                                          : "Click where it starts (snaps to the beat, Shift = 1/16)");
     }
 
@@ -81,7 +82,7 @@ namespace dovaky
 
     void FxTimeline::paint (juce::Graphics& g)
     {
-        const auto colour = fxColour (slot);
+        const auto colour = fxColour (fxSlotType (slot));
         const auto t = processor.getFxTiming (slot);
         const auto sample = processor.getFxSample (slot);
         const bool on = processor.isFxEnabled (slot) && sample != nullptr;
@@ -154,7 +155,7 @@ namespace dovaky
         {
             g.setColour (colours::textDim);
             g.setFont (juce::Font (juce::FontOptions (12.0f)));
-            g.drawText ("No sound: pick one with the arrows, the dice or the list below", a, juce::Justification::centred);
+            g.drawText ("No sound: pick one with the arrows or the dice", a, juce::Justification::centred);
         }
 
         // Le pas choisi : arrivee du riser, debut du downlifter / de l'impact
@@ -190,18 +191,19 @@ namespace dovaky
         addAndMakeVisible (title);
 
         help.setText (fr ("Risers, downlifters and impacts from your library, played with the beat when the host plays (space bar). "
-                          "Impact and downlifter start on the chosen step, the riser lands on it. The pattern repeats as many times "
-                          "as the sound needs (once every 2, 4, 8… bars)."),
+                          "Impact and downlifter start on the chosen step, the riser lands on it: click the timeline to choose. "
+                          "Drag a sound name into Ableton to drop the sample."),
                       juce::dontSendNotification);
         help.setFont (juce::Font (juce::FontOptions (12.5f)));
         help.setColour (juce::Label::textColourId, colours::textDim);
         help.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (help);
 
-        for (int s = 0; s < numFxTypes; ++s)
+        for (int s = 0; s < numFxSlots; ++s)
         {
             auto& c = slots[(size_t) s];
-            const auto colour = fxColour (s);
+            const int type = fxSlotType (s);
+            const auto colour = fxColour (type);
 
             c.power.setClickingTogglesState (true);
             c.power.setColour (juce::TextButton::buttonOnColourId, colour.withAlpha (0.85f));
@@ -209,7 +211,6 @@ namespace dovaky
             c.power.setTooltip ("Play this FX with the beat");
             c.power.onClick = [this, s]
             {
-                selectSlot (s);
                 const bool want = slots[(size_t) s].power.getToggleState();
                 if (want && processor.getFxSample (s) == nullptr)
                     processor.randomFx (s);
@@ -217,24 +218,9 @@ namespace dovaky
             };
             addAndMakeVisible (c.power);
 
-            c.name.setFont (juce::Font (juce::FontOptions (13.5f)));
-            c.name.setColour (juce::Label::textColourId, colours::text);
-            c.name.setMinimumHorizontalScale (0.7f);
-            c.name.setInterceptsMouseClicks (false, false);
-            addAndMakeVisible (c.name);
-
-            c.timing.setFont (juce::Font (juce::FontOptions (12.0f)));
-            c.timing.setColour (juce::Label::textColourId, colours::textDim);
-            c.timing.setInterceptsMouseClicks (false, false);
-            addAndMakeVisible (c.timing);
-
-            c.previous.onClick = [this, s] { selectSlot (s); processor.stepFx (s, -1); processor.previewFx (s); };
-            c.next.onClick = [this, s] { selectSlot (s); processor.stepFx (s, 1); processor.previewFx (s); };
-            c.dice.onClick = [this, s] { selectSlot (s); processor.randomFx (s); processor.previewFx (s); };
-            c.play.onClick = [this, s] { selectSlot (s); processor.previewFx (s); };
-            c.play.setIconColour (colour);
-            for (auto* b : { &c.previous, &c.next, &c.dice, &c.play })
-                addAndMakeVisible (b);
+            c.style.setTooltip ("Style of the sounds the arrows and the dice pick");
+            c.style.onOpen = [this, s] { openStylePicker (s); };
+            addAndMakeVisible (c.style);
 
             c.length.addItem ("Any length", 1);
             for (int i = 1; i < numFxLengthChoices; ++i)
@@ -245,52 +231,56 @@ namespace dovaky
             c.length.setTooltip ("Only sounds of about this length (at the project tempo)");
             c.length.onChange = [this, s]
             {
-                selectSlot (s);
                 processor.setFxLengthChoice (s, slots[(size_t) s].length.getSelectedId() - 1);
                 const auto candidates = processor.fxCandidates (s);
                 if (! candidates.isEmpty() && ! candidates.contains (processor.getFxFile (s)))
                     processor.randomFx (s);
-                rebuildList();
                 refresh();
             };
             // Impacts : sons courts, pas de filtre de duree
-            if (s != fxImpact)
+            if (type != fxImpact)
                 addAndMakeVisible (c.length);
 
-            c.volume.setSliderStyle (juce::Slider::LinearHorizontal);
-            c.volume.setRange (-30.0, 6.0, 0.5);
+            c.name.setFont (juce::Font (juce::FontOptions (13.5f)));
+            c.name.setColour (juce::Label::textColourId, colours::text);
+            c.name.setMinimumHorizontalScale (0.7f);
+            c.name.getFile = [this, s] { return processor.getFxFile (s); };
+            addAndMakeVisible (c.name);
+
+            c.timing.setFont (juce::Font (juce::FontOptions (12.0f)));
+            c.timing.setColour (juce::Label::textColourId, colours::textDim);
+            c.timing.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (c.timing);
+
+            c.previous.onClick = [this, s] { processor.stepFx (s, -1); processor.previewFx (s); };
+            c.next.onClick = [this, s] { processor.stepFx (s, 1); processor.previewFx (s); };
+            c.dice.onClick = [this, s] { processor.randomFx (s); processor.previewFx (s); };
+            c.play.onClick = [this, s]
+            {
+                if (processor.isFxPreviewing (s))
+                    processor.stopFx (s);
+                else
+                    processor.previewFx (s);
+            };
+            c.play.setIconColour (colour);
+            for (auto* b : { &c.previous, &c.next, &c.dice, &c.play })
+                addAndMakeVisible (b);
+
+            c.volume.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            c.volume.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            c.volume.setPopupDisplayEnabled (true, true, nullptr);
+            c.volume.setRange (-30.0, 6.0, 0.1);
             c.volume.setDoubleClickReturnValue (true, 0.0);
-            c.volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 18);
-            c.volume.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-            c.volume.setColour (juce::Slider::trackColourId, colour.withAlpha (0.7f));
-            c.volume.setColour (juce::Slider::thumbColourId, colour);
-            c.volume.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+            c.volume.setColour (juce::Slider::rotarySliderFillColourId, colour);
+            c.volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
             c.volume.setValue (processor.getFxVolumeDb (s), juce::dontSendNotification);
-            c.volume.updateText();
             c.volume.onValueChange = [this, s] { processor.setFxVolumeDb (s, (float) slots[(size_t) s].volume.getValue()); };
-            c.volume.setTooltip ("FX volume");
+            c.volume.setTooltip ("Volume of this FX");
             addAndMakeVisible (c.volume);
 
             c.timeline = std::make_unique<FxTimeline> (processor, s);
-            c.timeline->onPick = [this, s] { selectSlot (s); };
             addAndMakeVisible (*c.timeline);
         }
-
-        listTitle.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-        listTitle.setColour (juce::Label::textColourId, colours::textDim);
-        addAndMakeVisible (listTitle);
-
-        showAll.setTooltip (fr ("Also list the other FX (whooshes, sweeps, transitions…) of this length"));
-        showAll.setColour (juce::ToggleButton::textColourId, colours::textDim);
-        showAll.setColour (juce::ToggleButton::tickColourId, colours::accent);
-        showAll.onClick = [this] { rebuildList(); };
-        addAndMakeVisible (showAll);
-
-        list.setModel (this);
-        list.setRowHeight (26);
-        list.setColour (juce::ListBox::backgroundColourId, colours::background.withAlpha (0.6f));
-        list.setOutlineThickness (0);
-        addAndMakeVisible (list);
 
         closeButton.onClick = [this] { if (onClose) onClose(); };
         addAndMakeVisible (closeButton);
@@ -299,24 +289,36 @@ namespace dovaky
         lastBpm = processor.getHostBpm();
         lastBars = processor.getPatternBars();
         refresh();
-        rebuildList();
         startTimerHz (30);
     }
 
     FxPanel::~FxPanel()
     {
         processor.removeChangeListener (this);
-        list.setModel (nullptr);
     }
 
-    void FxPanel::selectSlot (int slot)
+    void FxPanel::openStylePicker (int slot)
     {
-        slot = juce::jlimit (0, numFxTypes - 1, slot);
-        if (slot == selected)
-            return;
-        selected = slot;
-        rebuildList();
-        repaint();
+        const int type = fxSlotType (slot);
+        auto& db = processor.getDatabase();
+        auto picker = std::make_unique<StylePicker> (db.getFxStyleFamilies (type), db.getFxFiles (type).size(),
+                                                     processor.getFxStyle (slot), fxColour (type),
+                                                     fr ("Style  \xc2\xb7  ") + fxSlotName (slot));
+        juce::Component::SafePointer<FxPanel> safe (this);
+        picker->onChange = [safe, slot] (const juce::String& filter)
+        {
+            if (safe != nullptr)
+                safe->processor.setFxStyle (slot, filter);
+        };
+        picker->onClose = [safe, slot] (const juce::String&, bool changed)
+        {
+            if (safe == nullptr || ! changed)
+                return;
+            safe->processor.randomFx (slot);   // un son du (des) style(s) choisi(s)
+            safe->processor.previewFx (slot);
+        };
+        auto* top = getTopLevelComponent();
+        juce::CallOutBox::launchAsynchronously (std::move (picker), top->getLocalArea (this, slots[(size_t) slot].style.getBounds()), top);
     }
 
     juce::String FxPanel::timingText (int slot) const
@@ -326,14 +328,14 @@ namespace dovaky
             return {};
         const int cycleSteps = juce::jmax (1, (int) std::round (t.cycle / beatsPerStep));
         const auto where = positionText (processor.getFxPosition (slot) % cycleSteps);
-        const auto verb = fxAlignsOnEnd (slot) ? juce::String ("Lands on ") : juce::String ("Starts on ");
+        const auto verb = fxAlignsOnEnd (fxSlotType (slot)) ? juce::String ("Lands on ") : juce::String ("Starts on ");
         return verb + where + juce::String::fromUTF8 ("  ·  ") + barsText (t.length) + " long"
              + juce::String::fromUTF8 ("  ·  once every ") + barsText (t.cycle);
     }
 
     void FxPanel::refresh()
     {
-        for (int s = 0; s < numFxTypes; ++s)
+        for (int s = 0; s < numFxSlots; ++s)
         {
             auto& c = slots[(size_t) s];
             const bool on = processor.isFxEnabled (s);
@@ -342,54 +344,17 @@ namespace dovaky
             const auto file = processor.getFxFile (s);
             c.name.setText (file == juce::File() ? juce::String::fromUTF8 ("— no sound —") : file.getFileNameWithoutExtension(),
                             juce::dontSendNotification);
-            c.name.setTooltip (file.getFullPathName());
+            c.name.setTooltip (file == juce::File() ? juce::String()
+                                                    : file.getFullPathName() + fr ("\nDrag the name into Ableton to drop the sample."));
+            const auto styleLabel = styleFilterLabel (processor.getFxStyle (s));
+            if (c.style.getText() != styleLabel)
+                c.style.setText (styleLabel, juce::dontSendNotification);
             c.length.setSelectedId (processor.getFxLengthChoice (s) + 1, juce::dontSendNotification);
             if (! c.volume.isMouseButtonDown())
                 c.volume.setValue (processor.getFxVolumeDb (s), juce::dontSendNotification);
             c.timing.setText (timingText (s), juce::dontSendNotification);
             c.timeline->repaint();
         }
-        list.repaint();
-    }
-
-    void FxPanel::rebuildList()
-    {
-        rows.clear();
-        const bool all = showAll.getToggleState();
-        auto& db = processor.getDatabase();
-        for (auto& file : processor.fxCandidates (selected, all))
-        {
-            Row row;
-            row.file = file;
-            row.name = file.getFileNameWithoutExtension();
-            SampleEntry entry;
-            if (db.getEntry (file, entry))
-            {
-                row.pack = entry.pack;
-                row.seconds = entry.seconds;
-            }
-            row.type = all ? db.getFxType (file) : selected;
-            rows.push_back (row);
-        }
-        const int bars = fxLengthBarsForChoice (processor.getFxLengthChoice (selected));
-        juce::String text = juce::String (all ? "ALL FX" : juce::String (fxTypeName (selected)).toUpperCase() + "S");
-        if (bars > 0)
-            text << juce::String::fromUTF8 ("  ·  ≈ ") << bars << (bars == 1 ? " BAR" : " BARS");
-        text << juce::String::fromUTF8 ("  ·  ") << (int) rows.size() << " SOUNDS";
-        listTitle.setText (text, juce::dontSendNotification);
-        list.updateContent();
-        list.repaint();
-
-        const int current = [this]
-        {
-            const auto file = processor.getFxFile (selected);
-            for (size_t i = 0; i < rows.size(); ++i)
-                if (rows[i].file == file)
-                    return (int) i;
-            return -1;
-        }();
-        if (current >= 0)
-            list.scrollToEnsureRowIsOnscreen (current);
     }
 
     void FxPanel::timerCallback()
@@ -398,86 +363,39 @@ namespace dovaky
         const int bars = processor.getPatternBars();
         if (std::abs (bpm - lastBpm) > 0.01 || bars != lastBars)
         {
-            // Le tempo change la duree des FX en mesures, donc le cycle et le filtre de duree
-            const bool bpmChanged = std::abs (bpm - lastBpm) > 0.5;
+            // Le tempo change la duree des FX en mesures, donc le cycle
             lastBpm = bpm;
             lastBars = bars;
             refresh();
-            if (bpmChanged)
-                rebuildList();
         }
-        if (processor.isHostPlaying())
-            for (auto& c : slots)
+        for (int s = 0; s < numFxSlots; ++s)
+        {
+            auto& c = slots[(size_t) s];
+            // Ecoute en cours : le bouton play devient stop
+            const bool previewing = processor.isFxPreviewing (s);
+            if (previewing != c.shownPreviewing)
+            {
+                c.shownPreviewing = previewing;
+                c.play.setIcon (previewing ? IconButton::Icon::stop : IconButton::Icon::play);
+                c.play.setTooltip (previewing ? "Stop" : "Listen");
+            }
+            if (processor.isHostPlaying())
                 c.timeline->repaint();
-    }
-
-    void FxPanel::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool)
-    {
-        if (row < 0 || row >= (int) rows.size())
-            return;
-        const auto& r = rows[(size_t) row];
-        const bool current = r.file == processor.getFxFile (selected);
-        if (current)
-        {
-            g.setColour (fxColour (selected).withAlpha (0.22f));
-            g.fillRect (0, 0, width, height);
         }
-        else if (row % 2 == 1)
-        {
-            g.setColour (juce::Colours::white.withAlpha (0.025f));
-            g.fillRect (0, 0, width, height);
-        }
-
-        auto area = juce::Rectangle<int> (0, 0, width, height).reduced (10, 0);
-        const double bpm = juce::jmax (1.0, processor.getHostBpm());
-        juce::String length;
-        if (r.seconds > 0.0f)
-            length = juce::String (r.seconds, 1) + juce::String::fromUTF8 (" s  ·  ") + barsText (r.seconds * bpm / 60.0);
-        g.setFont (juce::Font (juce::FontOptions (12.0f)));
-        g.setColour (colours::textDim);
-        g.drawText (length, area.removeFromRight (130), juce::Justification::centredRight);
-        if (r.type >= 0 && showAll.getToggleState())
-        {
-            g.setColour (fxColour (r.type));
-            g.drawText (fxTypeName (r.type), area.removeFromRight (90), juce::Justification::centredLeft);
-        }
-        else if (showAll.getToggleState())
-        {
-            g.drawText ("Other FX", area.removeFromRight (90), juce::Justification::centredLeft);
-        }
-        g.drawText (r.pack, area.removeFromRight (juce::jmin (300, area.getWidth() / 2)), juce::Justification::centredLeft, true);
-        g.setColour (current ? colours::text : colours::text.withAlpha (0.85f));
-        g.setFont (juce::Font (juce::FontOptions (13.0f, current ? juce::Font::bold : juce::Font::plain)));
-        g.drawText (r.name, area.reduced (0, 0).withTrimmedRight (10), juce::Justification::centredLeft, true);
-    }
-
-    void FxPanel::listBoxItemClicked (int row, const juce::MouseEvent&)
-    {
-        if (row < 0 || row >= (int) rows.size())
-            return;
-        if (processor.loadFx (selected, rows[(size_t) row].file))
-            processor.previewFx (selected);
-        refresh();
     }
 
     juce::Rectangle<int> FxPanel::slotBounds (int slot) const
     {
         auto r = cardBounds().reduced (22, 0);
-        r.removeFromTop (86);
-        return r.removeFromTop (118).translated (0, slot * 128);
+        r.removeFromTop (84);
+        const int h = (r.getHeight() - 16 - (numFxSlots - 1) * 6) / numFxSlots;
+        return r.removeFromTop (h).translated (0, slot * (h + 6));
     }
 
     void FxPanel::mouseDown (const juce::MouseEvent& e)
     {
-        if (! cardBounds().contains (e.getPosition()))
-        {
-            if (onClose)
-                onClose();
-            return;
-        }
-        for (int s = 0; s < numFxTypes; ++s)
-            if (slotBounds (s).contains (e.getPosition()))
-                selectSlot (s);
+        if (! cardBounds().contains (e.getPosition()) && onClose)
+            onClose();
     }
 
     void FxPanel::paint (juce::Graphics& g)
@@ -489,32 +407,22 @@ namespace dovaky
         g.setColour (colours::panelLight);
         g.drawRoundedRectangle (card, 12.0f, 1.0f);
 
-        for (int s = 0; s < numFxTypes; ++s)
+        for (int s = 0; s < numFxSlots; ++s)
         {
             const auto b = slotBounds (s).toFloat();
-            const auto colour = fxColour (s);
-            g.setColour (s == selected ? colours::panelLight.brighter (0.06f) : colours::panelLight.withAlpha (0.55f));
+            const auto colour = fxColour (fxSlotType (s));
+            g.setColour (colours::panelLight.withAlpha (0.55f));
             g.fillRoundedRectangle (b, 8.0f);
-            if (s == selected)
-            {
-                g.setColour (colour.withAlpha (0.8f));
-                g.drawRoundedRectangle (b.reduced (0.5f), 8.0f, 1.5f);
-            }
             g.setColour (colour);
             g.fillRoundedRectangle (b.withWidth (4.0f).reduced (0.0f, 10.0f), 2.0f);
-            g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
-            g.drawText (juce::String (fxTypeName (s)).toUpperCase(), juce::Rectangle<float> (b.getX() + 76.0f, b.getY() + 10.0f, 130.0f, 26.0f),
+            g.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
+            g.drawText (fxSlotName (s).toUpperCase(), juce::Rectangle<float> (b.getX() + 74.0f, b.getY() + 8.0f, 120.0f, 24.0f),
                         juce::Justification::centredLeft);
-        }
-
-        if (rows.empty())
-        {
+            // etiquette du potard de volume
+            const auto knob = slots[(size_t) s].volume.getBounds().toFloat();
             g.setColour (colours::textDim);
-            g.setFont (juce::Font (juce::FontOptions (13.0f)));
-            g.drawFittedText (juce::String ("No ") + fxTypeName (selected)
-                                  + " of this length in your library. Choose another length, tick \"All FX types\", "
-                                    "or download risers / impacts in Splice (they show up by themselves).",
-                              list.getBounds().reduced (40, 0), juce::Justification::centred, 3);
+            g.setFont (juce::Font (juce::FontOptions (10.0f)));
+            g.drawText ("VOL", knob.withY (knob.getBottom() - 2.0f).withHeight (12.0f), juce::Justification::centred);
         }
     }
 
@@ -524,44 +432,43 @@ namespace dovaky
         auto top = card.removeFromTop (30);
         closeButton.setBounds (top.removeFromRight (30));
         title.setBounds (top.removeFromLeft (60));
-        help.setBounds (card.removeFromTop (40).withTrimmedRight (20));
+        help.setBounds (card.removeFromTop (36).withTrimmedRight (20));
 
-        for (int s = 0; s < numFxTypes; ++s)
+        for (int s = 0; s < numFxSlots; ++s)
         {
             auto& c = slots[(size_t) s];
-            auto b = slotBounds (s).reduced (14, 10);
+            auto b = slotBounds (s).reduced (12, 7);
             b.removeFromLeft (4);
-            auto left = b.removeFromLeft (340);
-            b.removeFromLeft (16);
+            auto left = b.removeFromLeft (420);
+            b.removeFromLeft (14);
 
-            auto line1 = left.removeFromTop (26);
+            auto line1 = left.removeFromTop (24);
             c.power.setBounds (line1.removeFromLeft (52));
-            c.length.setBounds (line1.removeFromRight (110));
-            left.removeFromTop (6);
-            c.name.setBounds (left.removeFromTop (22));
-            left.removeFromTop (8);
-            auto line3 = left.removeFromTop (28);
+            line1.removeFromLeft (130);                          // nom de l'emplacement (dessine)
+            if (fxSlotType (s) != fxImpact)
+            {
+                c.length.setBounds (line1.removeFromRight (104));
+                line1.removeFromRight (6);
+            }
+            c.style.setBounds (line1);
+
+            left.removeFromTop (5);
+            auto knob = left.removeFromRight (52);
+            c.volume.setBounds (knob.withSizeKeepingCentre (40, 40).translated (0, -5));
+            left.removeFromRight (8);
+            c.name.setBounds (left.removeFromTop (20));
+            left.removeFromTop (3);
+            auto line3 = left.removeFromTop (26);
             for (auto* button : { &c.previous, &c.next, &c.dice })
             {
-                button->setBounds (line3.removeFromLeft (28));
+                button->setBounds (line3.removeFromLeft (26));
                 line3.removeFromLeft (4);
             }
             line3.removeFromLeft (8);
-            c.play.setBounds (line3.removeFromLeft (28));
-            line3.removeFromLeft (12);
-            c.volume.setBounds (line3);
+            c.play.setBounds (line3.removeFromLeft (26));
 
-            c.timing.setBounds (b.removeFromBottom (18));
-            b.removeFromBottom (2);
+            c.timing.setBounds (b.removeFromBottom (16));
             c.timeline->setBounds (b);
         }
-
-        auto bottom = cardBounds().reduced (22, 16);
-        bottom.setTop (slotBounds (numFxTypes - 1).getBottom() + 14);
-        auto header = bottom.removeFromTop (24);
-        showAll.setBounds (header.removeFromRight (140));
-        listTitle.setBounds (header);
-        bottom.removeFromTop (4);
-        list.setBounds (bottom);
     }
 }

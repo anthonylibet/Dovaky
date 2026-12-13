@@ -29,6 +29,9 @@ namespace dovaky
         int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
         juce::String linkTrack, linkSample;     // piste Ableton liee (creee par un export precedent) et son sample
         bool loop = false;                      // mode loop : "steps" = tranches jouees (on) ou mutees (off)
+        bool gateNotes = false;                 // notes MIDI de la duree du son, Simpler en Classic
+        bool rootOnC = false;                   // Simpler transpose pour mettre le son sur C, notes a la hauteur reelle
+        float detectedPitch = -1.0f;            // hauteur du sample (note MIDI fractionnaire, < 0 : inconnue)
 
         bool hasHits (int bars = numBars) const;
     };
@@ -37,6 +40,8 @@ namespace dovaky
     struct SimplerSettings
     {
         bool slicing = false;                   // mode loop : Simpler en Slicing, une tranche par 1/16
+        bool classic = false;                   // notes de la duree du son : mode Classic (la note tient le son)
+        double releaseMs = 0.0;                 // mode Classic : le fondu du plugin devient le Release
         int startFrame = 0;                     // marqueurs, en echantillons du fichier d'origine
         int endFrame = -1;                      // -1 : jusqu'a la fin du sample
         double attackMs = 0.0, fadeOutMs = 0.0; // Fade In / Fade Out du mode One-Shot
@@ -45,6 +50,21 @@ namespace dovaky
         std::vector<int> slices;                // mode loop : debut de chaque tranche
     };
     SimplerSettings simplerSettings (const LaneExport& lane, double bpm);
+
+    /** Duree entendue d'une piste one-shot, en temps : la longueur du shape, sinon le sample depuis son debut. */
+    double gateLengthBeats (const LaneExport& lane, double bpm);
+    /** Notes de cette duree, sans chevaucher la note suivante ni deborder de "clipBeats". */
+    void applyGateLengths (std::vector<NoteEvent>& notes, double lengthBeats, double clipBeats);
+
+    /** Racine sur C : la note MIDI jouee (hauteur reelle du son) et la transposition du Simpler (racine C3)
+        qui la fait sonner juste. ok = false si la hauteur du sample est inconnue. */
+    struct RootOnC
+    {
+        bool ok = false;
+        int note = simplerRootNote;   // note des coups de la piste
+        float transpose = 0.0f;       // demi-tons du Simpler (Transpose + Detune)
+    };
+    RootOnC rootOnCFor (const LaneExport& lane);
 
     /** Premiere note des tranches d'un Simpler en mode Slicing (C1). */
     constexpr int firstSliceNote = 36;

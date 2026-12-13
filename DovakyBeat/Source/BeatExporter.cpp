@@ -57,12 +57,23 @@ namespace dovaky
         // One-shot : hauteur de la piste (PITCH) + accordage dans le Transpose / Detune du Simpler,
         // les notes restent sur la note de base (le fichier MIDI seul, lui, garde la hauteur dans les notes).
         st.transpose = (float) lane.pitchSemitones + lane.tuneSemitones;
+        if (const auto root = rootOnCFor (lane); root.ok)
+            st.transpose = root.transpose;
         st.curve = lane.shape.curve;
         // Forme calculee a la frequence du sample : un echantillon "de sortie" y vaut "ratio" echantillons sources.
         const double ratio = laneRatio (lane);
         const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, frames, ratio);
         st.startFrame = shape.start;
         st.attackMs = shape.fadeIn / sr * 1000.0;
+        if (lane.gateNotes)
+        {
+            // Mode Classic : la note tient le son (sa duree = celle du shape), le fondu devient le Release ;
+            // pas de marqueur de fin, pour pouvoir rallonger les notes dans Ableton.
+            st.classic = true;
+            if (shape.isActive())
+                st.releaseMs = shape.fade / sr * 1000.0 * linearFadeEquivalent (lane.shape.curve);
+            return st;
+        }
         if (shape.isActive())
         {
             const int end = shape.start + (int) std::round (shape.length * ratio);
@@ -73,6 +84,52 @@ namespace dovaky
             st.fadeOutMs = shape.fade / sr * 1000.0 * linearFadeEquivalent (lane.shape.curve);
         }
         return st;
+    }
+
+    double gateLengthBeats (const LaneExport& lane, double bpm)
+    {
+        if (lane.shape.lengthBeats > 0.0)
+            return lane.shape.lengthBeats;
+        if (lane.shape.lengthMs > 0.0)
+            return lane.shape.lengthMs / 1000.0 * bpm / 60.0;
+        if (lane.sample == nullptr)
+            return beatsPerStep;
+        // Tout le sample depuis son debut, a la vitesse jouee (pitch compris)
+        const double sr = lane.sample->sampleRate;
+        const int frames = lane.sample->buffer.getNumSamples();
+        const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, frames, laneRatio (lane));
+        return juce::jmax (0.0, (frames - shape.start) / sr / laneRatio (lane)) * bpm / 60.0;
+    }
+
+    void applyGateLengths (std::vector<NoteEvent>& notes, double lengthBeats, double clipBeats)
+    {
+        std::sort (notes.begin(), notes.end(), [] (const NoteEvent& a, const NoteEvent& b) { return a.startBeats < b.startBeats; });
+        for (size_t i = 0; i < notes.size(); ++i)
+        {
+            const double limit = i + 1 < notes.size() ? notes[i + 1].startBeats : clipBeats;   // chaque coup coupe le precedent
+            notes[i].durationBeats = juce::jmax (1.0e-3, juce::jmin (lengthBeats, limit - notes[i].startBeats));
+        }
+    }
+
+    RootOnC rootOnCFor (const LaneExport& lane)
+    {
+        RootOnC r;
+        if (! lane.rootOnC || lane.loop || lane.sample == nullptr || lane.detectedPitch < 0.0f)
+            return r;
+        // Hauteur jouee par le plugin : celle du sample + PITCH + accordage. La note MIDI la porte (arrondie),
+        // et le Simpler (racine C3) est transpose pour que le sample sonne sur C : note n -> hauteur n.
+        const double heard = lane.detectedPitch + lane.pitchSemitones + lane.tuneSemitones;
+        int note = (int) std::round (heard);
+        double transpose = simplerRootNote - lane.detectedPitch + (heard - note);
+        // Transpose du Simpler : +/- 48 demi-tons ; au-dela, on decale la note d'une octave
+        while (transpose > 48.0) { transpose -= 12.0; note += 12; }
+        while (transpose < -48.0) { transpose += 12.0; note -= 12; }
+        if (note < 0 || note > 127)
+            return r;
+        r.ok = true;
+        r.note = note;
+        r.transpose = (float) transpose;
+        return r;
     }
 
     std::vector<NoteEvent> buildSliceNotes (const LaneExport& lane, float swing, int bars)
@@ -350,9 +407,16 @@ namespace dovaky
             const auto role = buildup ? buildUpRole (request, laneIndex) : BuildUpRole::keep;
 
             const auto& lane = original;
-            const auto notes = buildup ? buildUpNotes (lane, role, request.swing, request.bars, request.buildupBars)
+            auto notes = buildup ? buildUpNotes (lane, role, request.swing, request.bars, request.buildupBars)
                                        : (lane.loop ? buildSliceNotes (lane, request.swing, request.bars)
                                                     : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars));
+            if (! lane.loop && lane.gateNotes && lane.sample != nullptr)
+                applyGateLengths (notes, gateLengthBeats (lane, request.bpm), clipBeats);
+            // Racine sur C : les notes (fichier MIDI et clip) portent la hauteur reelle du son
+            const auto root = rootOnCFor (lane);
+            if (root.ok)
+                for (auto& n : notes)
+                    n.pitch = juce::jlimit (0, 127, n.pitch - (simplerRootNote + lane.pitchSemitones) + root.note);
 
             // Le sample d'origine, jamais modifie : debut, fin, fondus, hauteur et tranches sont des reglages du Simpler.
             juce::File sampleCopy;
@@ -405,7 +469,7 @@ namespace dovaky
             t->setProperty ("volumeDb", lane.volumeDb);
             t->setProperty ("gainDb", lane.gainDb);
             auto simplerNotes = notes;   // dans Ableton, la hauteur est dans le Simpler : notes sur la note de base
-            if (! lane.loop)
+            if (! lane.loop && ! root.ok)
                 for (auto& n : simplerNotes)
                     n.pitch = juce::jlimit (0, 127, n.pitch - lane.pitchSemitones);
             t->setProperty ("notes", notesToVar (simplerNotes));
@@ -413,7 +477,7 @@ namespace dovaky
             {
                 const auto st = simplerSettings (lane, request.bpm);
                 auto* simpler = new juce::DynamicObject();
-                simpler->setProperty ("mode", st.slicing ? "slicing" : "one-shot");
+                simpler->setProperty ("mode", st.slicing ? "slicing" : (st.classic ? "classic" : "one-shot"));
                 simpler->setProperty ("transpose", st.transpose);
                 if (st.slicing)
                 {
@@ -429,6 +493,8 @@ namespace dovaky
                     simpler->setProperty ("end", st.endFrame);
                     simpler->setProperty ("attackMs", st.attackMs);
                     simpler->setProperty ("fadeOutMs", st.fadeOutMs);
+                    if (st.classic)
+                        simpler->setProperty ("releaseMs", st.releaseMs);
                 }
                 t->setProperty ("simpler", juce::var (simpler));
             }
