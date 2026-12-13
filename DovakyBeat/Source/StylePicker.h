@@ -5,8 +5,9 @@
 
 namespace dovaky
 {
-    /** Grand panneau de choix du style d'une piste : une carte par famille (comme sur Splice), sur 3 colonnes.
-        Clic sur le titre d'une carte = toute la famille ; clic sur un style = ce style ; "All styles" en haut. */
+    /** Grand panneau de choix des styles d'une piste : une carte par famille (comme sur Splice), sur 3 colonnes.
+        Un clic coche / decoche un style (ou toute une famille avec le titre d'une carte) : plusieurs choix = l'un OU l'autre.
+        "All styles" decoche tout ; "Done" ou un clic a cote ferme le panneau. */
     class StylePicker : public juce::Component
     {
     public:
@@ -14,8 +15,12 @@ namespace dovaky
                      const juce::String& currentFilter, juce::Colour laneColour, const juce::String& title);
         ~StylePicker() override;
 
-        /** Appele avec le filtre choisi ("" = tous, "family:..." = une famille, sinon un style). */
-        std::function<void (const juce::String&)> onPick;
+        /** Appele a chaque changement avec le filtre ("" = tous, sinon styles / familles separes par "|"). */
+        std::function<void (const juce::String&)> onChange;
+        /** Appele a la fermeture avec le filtre final et s'il a change depuis l'ouverture. */
+        std::function<void (const juce::String&, bool changed)> onClose;
+
+        juce::String getFilter() const { return filter; }
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -25,11 +30,13 @@ namespace dovaky
 
     private:
         class Cards;
-        void pick (const juce::String& filter);
+        void toggle (const juce::String& part);
+        void setFilter (const juce::String& newFilter);
+        void close();
 
         juce::Colour colour;
-        juce::String titleText;
-        juce::TextButton allButton;
+        juce::String titleText, filter, initialFilter;
+        juce::TextButton allButton, doneButton;
         juce::Viewport viewport;
         std::unique_ptr<Cards> cards;
 
@@ -41,6 +48,11 @@ namespace dovaky
     {
     public:
         std::function<void()> onOpen;
-        void showPopup() override { if (onOpen) onOpen(); }
+        void showPopup() override
+        {
+            hidePopup();   // sinon le menu se croit encore ouvert et ignore les clics suivants
+            if (onOpen)
+                onOpen();
+        }
     };
 }

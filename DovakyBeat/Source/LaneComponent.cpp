@@ -299,12 +299,18 @@ namespace dovaky
                                                      processor.getStyle (lane), colour,
                                                      fr ("Style  \xc2\xb7  ") + processor.getLaneName (lane) + (loop ? " loops" : ""));
         juce::Component::SafePointer<LaneComponent> safe (this);
-        picker->onPick = [safe] (const juce::String& filter)
+        picker->onChange = [safe] (const juce::String& filter)
         {
             if (safe == nullptr)
                 return;
-            safe->processor.setStyle (safe->lane, filter);
-            safe->processor.randomSample (safe->lane);
+            safe->processor.setStyle (safe->lane, filter);   // compteur et selecteur a jour pendant le choix
+            safe->refresh();
+        };
+        picker->onClose = [safe] (const juce::String&, bool changed)
+        {
+            if (safe == nullptr || ! changed)
+                return;
+            safe->processor.randomSample (safe->lane);       // un son du (des) style(s) choisi(s)
             safe->refresh();
         };
         auto* top = getTopLevelComponent();
@@ -324,15 +330,6 @@ namespace dovaky
 
         style.setTooltip (fr ("Style: Splice tags, or guessed from the pack name"));
         style.onOpen = [this] { openStylePicker(); };
-        style.onChange = [this]
-        {
-            const int index = style.getSelectedItemIndex();
-            if (index < 0 || index >= styleIds.size())
-                return;
-            processor.setStyle (lane, styleIds[index]);
-            processor.randomSample (lane);
-            refresh();
-        };
         addAndMakeVisible (style);
 
         sampleName.setFont (juce::Font (juce::FontOptions (13.5f)));
@@ -464,43 +461,17 @@ namespace dovaky
 
     void LaneComponent::rebuildStyles()
     {
+        // Le selecteur affiche seulement le(s) nom(s) ; le panneau montre les familles et les nombres de sons.
         const auto current = processor.getStyle (lane);
-        const auto families = processor.getDatabase().getStyleFamilies (processor.getCategory (lane), processor.isLoopMode (lane));
+        const auto label = styleFilterLabel (current);
+        if (style.getText() != label)
+            style.setText (label, juce::dontSendNotification);
 
-        // Familles (choisir la famille = tous ses styles), puis leurs styles en retrait.
-        juce::StringArray ids { juce::String() };
-        juce::StringArray labels { juce::String ("All styles") };
-        for (auto& f : families)
-        {
-            ids.add (familyFilter (f.family));
-            labels.add (f.family.toUpperCase() + "  (" + juce::String (f.count) + ")");
-            if (f.styles.size() == 1 && f.styles[0].second == f.count)
-                continue;   // un seul style : la famille suffit
-            for (auto& [name, count] : f.styles)
-            {
-                ids.add (name);
-                labels.add (juce::String (juce::CharPointer_UTF8 ("    \xc2\xb7 ")) + styleDisplayName (name) + "  (" + juce::String (count) + ")");
-            }
-        }
-        if (current.isNotEmpty() && ! ids.contains (current))
-        {
-            ids.add (current);
-            labels.add (styleFilterLabel (current) + "  (0)");
-        }
-
-        if (ids != styleIds || style.getNumItems() != labels.size())
-        {
-            styleIds = ids;
-            style.clear (juce::dontSendNotification);
-            for (int i = 0; i < labels.size(); ++i)
-                style.addItem (labels[i], i + 1);
-        }
-        else
-        {
-            for (int i = 0; i < labels.size(); ++i)
-                style.changeItemText (i + 1, labels[i]);
-        }
-        style.setSelectedItemIndex (juce::jmax (0, styleIds.indexOf (current)), juce::dontSendNotification);
+        juce::StringArray names;
+        for (auto& p : styleFilterParts (current))
+            names.add (p.startsWith ("family:") ? p.fromFirstOccurrenceOf ("family:", false, false) : styleDisplayName (p));
+        style.setTooltip (names.isEmpty() ? fr ("Style: every style. Click to choose one or several styles")
+                                          : fr ("Styles: ") + names.joinIntoString (", ") + fr (" (sounds of any of them). Click to change"));
     }
 
     void LaneComponent::refresh()
@@ -523,8 +494,7 @@ namespace dovaky
         }
         else
         {
-            sampleName.setText (file.getFileNameWithoutExtension() + (known && entry.pack.isNotEmpty() ? fr ("  ·  ") + entry.pack : juce::String()),
-                                juce::dontSendNotification);
+            sampleName.setText (file.getFileNameWithoutExtension(), juce::dontSendNotification);   // le pack est dans l'infobulle
             juce::String tip = file.getFullPathName();
             if (known)
             {

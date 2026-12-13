@@ -90,7 +90,6 @@ namespace dovaky
         juce::Label volumeLabel, pitchLabel, shapeLabel;
         WaveThumbnail thumbnail;
         StepGrid grid;
-        juce::StringArray styleIds;   // index du menu -> style ("" = tous)
 
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttachment, pitchAttachment;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment, soloAttachment;

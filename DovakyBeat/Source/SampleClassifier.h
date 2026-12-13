@@ -49,10 +49,16 @@ namespace dovaky
     /** Filtre de style d'un ancien projet -> filtre actuel (anciennes familles, anciens noms), "" s'il n'existe plus. */
     juce::String migrateStyleFilter (const juce::String& filter);
 
-    /** Filtre de style d'une piste : "" = tous, "family:House" = toute une famille, sinon un style precis. */
+    /** Filtre de style d'une piste : "" = tous, "family:House / Techno" = toute une famille, sinon un style precis.
+        Plusieurs elements separes par "|" : un son passe s'il correspond a l'un d'eux (OU). */
     inline juce::String familyFilter (const juce::String& family) { return "family:" + family; }
     bool styleFilterMatches (const juce::String& filter, const juce::StringArray& styles);
+    /** Texte du selecteur : "All styles", "Tech House, Techno", "Tech House, Techno +2"... */
     juce::String styleFilterLabel (const juce::String& filter);
+    juce::StringArray styleFilterParts (const juce::String& filter);
+    juce::String joinStyleFilter (const juce::StringArray& parts);
+    /** Ajoute "part" au filtre, ou l'enleve s'il y est deja. */
+    juce::String toggleStyleFilter (const juce::String& filter, const juce::String& part);
 
     /** Mots descriptifs du nom de fichier ("punchy", "distorted", "909"...). */
     juce::StringArray descriptorTags (const juce::String& fileName);

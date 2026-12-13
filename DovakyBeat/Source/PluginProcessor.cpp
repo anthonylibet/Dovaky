@@ -402,6 +402,13 @@ namespace dovaky
         // Le style suit le changement de type s'il y a des sons de ce style ; sinon sa famille ; sinon tous styles.
         if (style.isEmpty())
             return {};
+        if (style.contains ("|"))   // plusieurs styles : on garde chacun (ou sa famille) s'il a des sons
+        {
+            juce::StringArray kept;
+            for (auto& p : styleFilterParts (style))
+                kept.add (styleToKeep (p, category, loops));
+            return joinStyleFilter (kept);
+        }
         if (! database->getFiles (category, style, {}, {}, loops).isEmpty())
             return style;
         if (! style.startsWith ("family:"))

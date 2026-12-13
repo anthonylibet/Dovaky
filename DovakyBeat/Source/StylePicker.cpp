@@ -13,9 +13,15 @@ namespace dovaky
     {
     public:
         Cards (const std::vector<SampleDatabase::StyleFamilyCount>& f, const juce::String& current, juce::Colour c)
-            : families (f), currentFilter (current), colour (c)
+            : families (f), selected (styleFilterParts (current)), colour (c)
         {
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+
+        void setSelection (const juce::String& filter)
+        {
+            selected = styleFilterParts (filter);
+            repaint();
         }
 
         std::function<void (const juce::String&)> onPick;
@@ -55,7 +61,7 @@ namespace dovaky
         {
             for (auto& [area, id] : cardsArea)
             {
-                const bool selectedFamily = id == currentFilter;
+                const bool selectedFamily = selected.contains (id);
                 g.setColour (colours::panelLight);
                 g.fillRoundedRectangle (area.toFloat(), 8.0f);
                 g.setColour (selectedFamily ? colour : colours::cellOffAlt);
@@ -65,20 +71,20 @@ namespace dovaky
             for (size_t i = 0; i < items.size(); ++i)
             {
                 const auto& it = items[i];
-                const bool selected = it.id == currentFilter;
+                const bool isSelected = selected.contains (it.id);
                 const bool hover = (int) i == hovered;
                 auto r = it.area.toFloat();
 
-                if (selected || hover)
+                if (isSelected || hover)
                 {
-                    g.setColour (selected ? colour.withAlpha (0.28f) : juce::Colours::white.withAlpha (0.07f));
+                    g.setColour (isSelected ? colour.withAlpha (0.28f) : juce::Colours::white.withAlpha (0.07f));
                     g.fillRoundedRectangle (r, 5.0f);
                 }
 
                 const auto countText = juce::String (it.count);
                 if (it.header)
                 {
-                    g.setColour (selected ? colour : colours::text);
+                    g.setColour (isSelected ? colour : colours::text);
                     g.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
                     g.drawText (it.label, r.reduced (8.0f, 0.0f), juce::Justification::centredLeft, true);
                     g.setColour (colours::textDim);
@@ -89,7 +95,7 @@ namespace dovaky
                 }
                 else
                 {
-                    g.setColour (selected ? colour : colours::text.withAlpha (0.92f));
+                    g.setColour (isSelected ? colour : colours::text.withAlpha (0.92f));
                     g.setFont (juce::Font (juce::FontOptions (13.5f)));
                     const auto countWidth = 30.0f;
                     g.drawFittedText (it.label, r.reduced (8.0f, 0.0f).withTrimmedRight (countWidth).toNearestInt(),
@@ -132,7 +138,7 @@ namespace dovaky
         }
 
         std::vector<SampleDatabase::StyleFamilyCount> families;
-        juce::String currentFilter;
+        juce::StringArray selected;
         juce::Colour colour;
         std::vector<std::pair<juce::Rectangle<int>, juce::String>> cardsArea;
         std::vector<Item> items;
@@ -141,17 +147,20 @@ namespace dovaky
 
     StylePicker::StylePicker (const std::vector<SampleDatabase::StyleFamilyCount>& families, int totalSounds,
                               const juce::String& currentFilter, juce::Colour laneColour, const juce::String& title)
-        : colour (laneColour), titleText (title)
+        : colour (laneColour), titleText (title), filter (currentFilter), initialFilter (currentFilter)
     {
         allButton.setButtonText ("All styles  (" + juce::String (totalSounds) + ")");
-        allButton.setClickingTogglesState (false);
-        allButton.setToggleState (currentFilter.isEmpty(), juce::dontSendNotification);
         allButton.setColour (juce::TextButton::buttonOnColourId, colour.withAlpha (0.35f));
-        allButton.onClick = [this] { pick ({}); };
+        allButton.setTooltip ("Clear the selection: every style");
+        allButton.onClick = [this] { setFilter ({}); };
         addAndMakeVisible (allButton);
 
+        doneButton.setButtonText ("Done");
+        doneButton.onClick = [this] { close(); };
+        addAndMakeVisible (doneButton);
+
         cards = std::make_unique<Cards> (families, currentFilter, colour);
-        cards->onPick = [this] (const juce::String& id) { pick (id); };
+        cards->onPick = [this] (const juce::String& id) { toggle (id); };
         viewport.setViewedComponent (cards.get(), false);
         viewport.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport);
@@ -159,36 +168,61 @@ namespace dovaky
         const int contentWidth = panelWidth - 32 - viewport.getScrollBarThickness();
         const int contentHeight = families.empty() ? 40 : cards->layout (contentWidth);
         cards->setSize (contentWidth, contentHeight);
-        setSize (panelWidth, juce::jmin (maxPanelHeight, 16 + 40 + 12 + contentHeight + 16));
+        setSize (panelWidth, juce::jmin (maxPanelHeight, 16 + 40 + 22 + 10 + contentHeight + 16));
+        setFilter (currentFilter);
     }
 
     StylePicker::~StylePicker()
     {
         viewport.setViewedComponent (nullptr, false);
+        if (onClose)
+            onClose (filter, filter != initialFilter);
     }
 
-    void StylePicker::pick (const juce::String& filter)
+    void StylePicker::toggle (const juce::String& part)
     {
-        auto callback = onPick;
+        setFilter (toggleStyleFilter (filter, part));
+    }
+
+    void StylePicker::setFilter (const juce::String& newFilter)
+    {
+        const bool changed = newFilter != filter;
+        filter = newFilter;
+        allButton.setToggleState (filter.isEmpty(), juce::dontSendNotification);
+        if (cards != nullptr)
+            cards->setSelection (filter);
+        repaint();
+        if (changed && onChange)
+            onChange (filter);
+    }
+
+    void StylePicker::close()
+    {
         if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
             box->dismiss();
-        if (callback)
-            callback (filter);
     }
 
     void StylePicker::paint (juce::Graphics& g)
     {
         g.fillAll (colours::panel);
-        auto r = getLocalBounds().reduced (16).removeFromTop (40);
+        auto r = getLocalBounds().reduced (16);
+        auto header = r.removeFromTop (40);
         g.setColour (colour);
         g.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
-        g.drawText (titleText, r, juce::Justification::centredLeft, true);
-        if (cards != nullptr && cards->getHeight() <= 40 && viewport.getViewPositionY() == 0)
+        g.drawText (titleText, header, juce::Justification::centredLeft, true);
+
+        const int count = styleFilterParts (filter).size();
+        g.setColour (colours::textDim);
+        g.setFont (juce::Font (juce::FontOptions (12.5f)));
+        g.drawText (juce::String ("Click several styles to combine them (sounds of any of them). Click a card title for the whole family.")
+                        + (count > 1 ? fr ("   \xe2\x80\x94   ") + juce::String (count) + " selected" : juce::String()),
+                    r.removeFromTop (22), juce::Justification::centredLeft, true);
+
+        if (cards != nullptr && cards->getHeight() <= 40)
         {
-            g.setColour (colours::textDim);
             g.setFont (juce::Font (juce::FontOptions (13.0f)));
             g.drawText ("No style found for this sound type yet (scan your library in Settings).",
-                        getLocalBounds().reduced (16).withTrimmedTop (52), juce::Justification::topLeft, true);
+                        r.withTrimmedTop (10), juce::Justification::topLeft, true);
         }
     }
 
@@ -196,8 +230,11 @@ namespace dovaky
     {
         auto r = getLocalBounds().reduced (16);
         auto header = r.removeFromTop (40);
+        doneButton.setBounds (header.removeFromRight (90).reduced (0, 4));
+        header.removeFromRight (8);
         allButton.setBounds (header.removeFromRight (180).reduced (0, 4));
-        r.removeFromTop (12);
+        r.removeFromTop (22);
+        r.removeFromTop (10);
         viewport.setBounds (r);
     }
 }

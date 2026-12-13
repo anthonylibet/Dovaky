@@ -185,6 +185,21 @@ public:
         expect (styleFilterMatches ("trap", { "trap" }) && styleFilterMatches ({}, {}));
         expectEquals (styleFilterLabel (familyFilter ("House / Techno")), juce::String ("House / Techno"));
         expectEquals (styleFilterLabel ("tech house"), juce::String ("Tech House"));
+
+        beginTest ("plusieurs styles combines en OU");
+        auto multi = toggleStyleFilter ({}, "tech house");
+        multi = toggleStyleFilter (multi, "techno");
+        expectEquals (multi, juce::String ("tech house|techno"));
+        expect (styleFilterMatches (multi, { "techno" }) && styleFilterMatches (multi, { "tech house", "minimal techno" }));
+        expect (! styleFilterMatches (multi, { "trap" }));
+        expect (styleFilterMatches ("trap|" + familyFilter ("House / Techno"), { "afro house" }));
+        expectEquals (styleFilterLabel (multi), juce::String ("Tech House, Techno"));
+        expectEquals (styleFilterLabel ("tech house|techno|trap|house"), juce::String ("Tech House, Techno +2"));
+        expectEquals (styleFilterLabel ({}), juce::String ("All styles"));
+        expectEquals (toggleStyleFilter (multi, "tech house"), juce::String ("techno"));
+        expectEquals (toggleStyleFilter ("techno", "techno"), juce::String());
+        expect (styleFilterParts ("a| b |a||") == juce::StringArray { "a", "b" });
+        expectEquals (migrateStyleFilter ("afrobeats|family:Techno"), "afropop & afrobeats|" + familyFilter ("House / Techno"));
         expectEquals (juce::String (categoryInfo (catBass).name), juce::String ("Bass"));
         expectEquals (juce::String (categoryInfo (catVocal).label), juce::String ("Vocal"));
 
@@ -369,6 +384,8 @@ public:
             expect (! families.empty() && families.front().family == "House / Techno");
             expectEquals (db.getFiles (catKick, familyFilter ("House / Techno")).size(), 1);
             expectEquals (db.getFiles (catKick, familyFilter ("Hip Hop / R&B")).size(), 0);
+            expectEquals (db.getFiles (catKick, "trap|techno").size(), 1);   // OU : le kick techno passe
+            expectEquals (db.getFiles (catKick, "trap|drill").size(), 0);
 
             beginTest ("styles donnes par Claude pour les banques sans style");
             expect (db.getPacksWithoutStyle() == juce::StringArray { "Mystery Pack" });
@@ -2018,6 +2035,8 @@ static int snapshot (const juce::File& png, SnapshotView view)
     proc.setSamePack (0, true);
     proc.setTuned (0, true);
     proc.setFilter (1, "punchy");
+    proc.setStyle (0, "tech house|techno");   // plusieurs styles (OU) : le selecteur affiche leurs noms
+    proc.setStyle (6, familyFilter ("Bass Music"));
     for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 3.0f }, { "l1_fade", 30.0f }, { "l1_start", 8.0f }, { "l1_fcurve", -100.0f },
                               { "key", 20.0f } })
     {
@@ -2042,7 +2061,7 @@ static int snapshot (const juce::File& png, SnapshotView view)
         {
             // Le panneau des styles ouvert sous le menu de style de la piste Kick
             g.fillAll (juce::Colours::black.withAlpha (0.35f));
-            StylePicker picker (sampleStyleFamilies(), 3512, "tech house", laneColour (0), fr ("Style  \xc2\xb7  Kick"));
+            StylePicker picker (sampleStyleFamilies(), 3512, "tech house|techno|afro house", laneColour (0), fr ("Style  \xc2\xb7  Kick"));
             picker.setTopLeftPosition (150, 140);
             g.setColour (juce::Colours::black.withAlpha (0.5f));
             g.fillRoundedRectangle (picker.getBounds().toFloat().expanded (6.0f).translated (0.0f, 6.0f), 14.0f);

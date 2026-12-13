@@ -457,8 +457,43 @@ namespace dovaky
         return style;
     }
 
+    juce::StringArray styleFilterParts (const juce::String& filter)
+    {
+        juce::StringArray parts;
+        parts.addTokens (filter, "|", "");
+        parts.trim();
+        parts.removeEmptyStrings();
+        parts.removeDuplicates (false);
+        return parts;
+    }
+
+    juce::String joinStyleFilter (const juce::StringArray& parts)
+    {
+        auto p = parts;
+        p.removeEmptyStrings();
+        p.removeDuplicates (false);
+        return p.joinIntoString ("|");
+    }
+
+    juce::String toggleStyleFilter (const juce::String& filter, const juce::String& part)
+    {
+        auto parts = styleFilterParts (filter);
+        if (parts.contains (part))
+            parts.removeString (part);
+        else
+            parts.add (part);
+        return joinStyleFilter (parts);
+    }
+
     juce::String migrateStyleFilter (const juce::String& filter)
     {
+        if (filter.contains ("|"))
+        {
+            juce::StringArray parts;
+            for (auto& p : styleFilterParts (filter))
+                parts.add (migrateStyleFilter (p));
+            return joinStyleFilter (parts);
+        }
         if (filter.isEmpty())
             return {};
         if (filter.startsWith ("family:"))
@@ -485,6 +520,13 @@ namespace dovaky
     {
         if (filter.isEmpty())
             return true;
+        if (filter.contains ("|"))   // plusieurs styles / familles : l'un OU l'autre
+        {
+            for (auto& p : styleFilterParts (filter))
+                if (styleFilterMatches (p, styles))
+                    return true;
+            return false;
+        }
         if (filter.startsWith ("family:"))
         {
             const auto family = filter.fromFirstOccurrenceOf ("family:", false, false);
@@ -498,7 +540,13 @@ namespace dovaky
 
     juce::String styleFilterLabel (const juce::String& filter)
     {
-        return filter.startsWith ("family:") ? filter.fromFirstOccurrenceOf ("family:", false, false) : styleDisplayName (filter);
+        const auto parts = styleFilterParts (filter);
+        if (parts.isEmpty())
+            return "All styles";
+        juce::StringArray names;
+        for (auto& p : parts)
+            names.add (p.startsWith ("family:") ? p.fromFirstOccurrenceOf ("family:", false, false) : styleDisplayName (p));
+        return names.size() <= 2 ? names.joinIntoString (", ") : names[0] + ", " + names[1] + " +" + juce::String (names.size() - 2);
     }
 
     juce::String canonicalStyle (const juce::String& text)
