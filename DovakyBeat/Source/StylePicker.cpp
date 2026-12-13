@@ -168,7 +168,7 @@ namespace dovaky
         const int contentWidth = panelWidth - 32 - viewport.getScrollBarThickness();
         const int contentHeight = families.empty() ? 40 : cards->layout (contentWidth);
         cards->setSize (contentWidth, contentHeight);
-        setSize (panelWidth, juce::jmin (maxPanelHeight, 16 + 40 + 22 + 10 + contentHeight + 16));
+        setSize (panelWidth, juce::jmin (maxPanelHeight, 16 + 40 + 10 + contentHeight + 16));
         setFilter (currentFilter);
     }
 
@@ -211,13 +211,6 @@ namespace dovaky
         g.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
         g.drawText (titleText, header, juce::Justification::centredLeft, true);
 
-        const int count = styleFilterParts (filter).size();
-        g.setColour (colours::textDim);
-        g.setFont (juce::Font (juce::FontOptions (12.5f)));
-        g.drawText (juce::String ("Click several styles to combine them (sounds of any of them). Click a card title for the whole family.")
-                        + (count > 1 ? fr ("   \xe2\x80\x94   ") + juce::String (count) + " selected" : juce::String()),
-                    r.removeFromTop (22), juce::Justification::centredLeft, true);
-
         if (cards != nullptr && cards->getHeight() <= 40)
         {
             g.setFont (juce::Font (juce::FontOptions (13.0f)));
@@ -233,7 +226,6 @@ namespace dovaky
         doneButton.setBounds (header.removeFromRight (90).reduced (0, 4));
         header.removeFromRight (8);
         allButton.setBounds (header.removeFromRight (180).reduced (0, 4));
-        r.removeFromTop (22);
         r.removeFromTop (10);
         viewport.setBounds (r);
     }
