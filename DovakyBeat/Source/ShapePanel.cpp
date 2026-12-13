@@ -1,4 +1,5 @@
 #include "ShapePanel.h"
+#include <numeric>
 
 namespace dovaky
 {
@@ -50,6 +51,7 @@ namespace dovaky
         {
             g.endS = g.fadeS = g.length;
         }
+        g.attackS = juce::jlimit (g.startS, g.endS, g.startS + shape.fadeIn * g.ratio);
         return g;
     }
 
@@ -81,9 +83,10 @@ namespace dovaky
         {
             if (s < g.startS || s >= g.endS)
                 return 0.0f;
+            const float attack = s < g.attackS ? (float) ((s - g.startS) / juce::jmax (1.0, g.attackS - g.startS)) : 1.0f;
             if (s < g.fadeS || g.endS - g.fadeS < 1.0)
-                return 1.0f;
-            return fadeCurveGain (g.curve, (float) ((g.endS - s) / (g.endS - g.fadeS)));
+                return attack;
+            return attack * fadeCurveGain (g.curve, (float) ((g.endS - s) / (g.endS - g.fadeS)));
         }
     }
 
@@ -92,7 +95,7 @@ namespace dovaky
         : processor (p), lane (laneIndex), colour (laneColour (laneIndex))
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
-        setTooltip (fr ("Forme du son : clique pour régler le début, la fin et le fondu"));
+        setTooltip ("Sound shape: click to edit start, attack, length and fade");
     }
 
     void WaveThumbnail::refreshIfChanged()
@@ -100,7 +103,8 @@ namespace dovaky
         const auto g = computeShapeGeometry (processor, lane);
         const auto key = juce::String::toHexString ((juce::pointer_sized_int) g.sample.get()) + ":"
                        + juce::String (juce::roundToInt (g.startS)) + ":" + juce::String (juce::roundToInt (g.endS)) + ":"
-                       + juce::String (juce::roundToInt (g.fadeS)) + ":" + juce::String (g.curve)
+                       + juce::String (juce::roundToInt (g.fadeS)) + ":" + juce::String (g.curve) + ":"
+                       + juce::String (juce::roundToInt (g.attackS))
                        + (processor.isLoopMode (lane) ? ":loop" : ":shot");
         if (key != lastKey)
         {
@@ -108,10 +112,10 @@ namespace dovaky
             const bool loop = processor.isLoopMode (lane);
             setMouseCursor (loop ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
             const double bpm = processor.getLoopBpm (lane);
-            setTooltip (! loop ? fr ("Forme du son : clique pour régler le début, la fin et le fondu")
-                               : (bpm > 0.0 ? fr ("Loop : ") + juce::String (bpm, bpm == std::floor (bpm) ? 0 : 1) + " BPM, "
-                                                  + juce::String (processor.getLoopBeats (lane)) + fr (" temps, calée au tempo du projet")
-                                            : fr ("Mode loop : pas de boucle chargée")));
+            setTooltip (! loop ? juce::String ("Sound shape: click to edit start, attack, length and fade")
+                               : (bpm > 0.0 ? "Loop: " + juce::String (bpm, bpm == std::floor (bpm) ? 0 : 1) + " BPM, "
+                                                  + juce::String (processor.getLoopBeats (lane)) + " beats, synced to the project tempo"
+                                            : juce::String ("Loop mode: no loop loaded")));
             repaint();
         }
     }
@@ -192,7 +196,7 @@ namespace dovaky
 
     juce::Rectangle<float> ShapeWaveView::waveArea() const
     {
-        return getLocalBounds().toFloat().reduced (12.0f, 0.0f).withTrimmedTop (22.0f).withTrimmedBottom (20.0f);
+        return getLocalBounds().toFloat().reduced (12.0f, 0.0f).withTrimmedTop (40.0f).withTrimmedBottom (20.0f);
     }
 
     float ShapeWaveView::sampleToX (double s, const Geometry& g) const
@@ -228,6 +232,32 @@ namespace dovaky
         }
     }
 
+    juce::String noteValueLabel (int thirtySeconds)
+    {
+        // 32 triples-croches = une ronde (une mesure en 4/4)
+        if (thirtySeconds % 32 == 0)
+            return juce::String (thirtySeconds / 32) + (thirtySeconds == 32 ? " bar" : " bars");
+        const int g = std::gcd (thirtySeconds, 32);
+        return juce::String (thirtySeconds / g) + "/" + juce::String (32 / g);
+    }
+
+    float ShapeWaveView::envelopeY (double s, const Geometry& g, float top, float bottom) const
+    {
+        return bottom - (bottom - top) * envelopeAt (s, g);
+    }
+
+    juce::Point<float> ShapeWaveView::curveHandle (const Geometry& g) const
+    {
+        const auto a = waveArea();
+        const double mid = (g.fadeS + g.endS) * 0.5;
+        return { sampleToX (mid, g), envelopeY (mid, g, a.getY() + 6.0f, a.getBottom() - 2.0f) };
+    }
+
+    bool ShapeWaveView::hasCurveHandle (const Geometry& g) const
+    {
+        return sampleToX (g.endS, g) - sampleToX (g.fadeS, g) > 24.0f;
+    }
+
     void ShapeWaveView::paint (juce::Graphics& gr)
     {
         auto bounds = getLocalBounds().toFloat();
@@ -240,7 +270,7 @@ namespace dovaky
         {
             gr.setColour (colours::textDim);
             gr.setFont (juce::Font (juce::FontOptions (15.0f)));
-            gr.drawText (fr ("Aucun son sur cette piste"), bounds, juce::Justification::centred);
+            gr.drawText ("No sound on this track", bounds, juce::Justification::centred);
             return;
         }
 
@@ -251,35 +281,41 @@ namespace dovaky
         const double sr = g.sample->sampleRate;
         const double sourcePerBeat = 60.0 / g.bpm * sr * g.ratio;
 
-        // Grille des temps (depuis le debut du son) : traits forts = temps, legers = double-croches
-        gr.setFont (juce::Font (juce::FontOptions (10.0f)));
-        for (int k = 0;; ++k)
+        // Grille en valeurs de notes depuis le debut du son (1/32 si on a la place, sinon 1/16),
+        // avec les valeurs ecrites en haut : 1/16, 1/8, 3/16, 1/4... 1 bar.
+        const double px32 = sampleToX (g.startS + sourcePerBeat / 8.0, g) - sampleToX (g.startS, g);
+        const int stepIn32 = px32 >= 7.0 ? 1 : (px32 * 2.0 >= 7.0 ? 2 : (px32 * 4.0 >= 7.0 ? 4 : 8));
+        gr.setColour (colours::panel.withAlpha (0.6f));
+        gr.fillRect (juce::Rectangle<float> (a.getX(), a.getY() - 19.0f, a.getWidth(), 17.0f));
+        gr.setFont (juce::Font (juce::FontOptions (10.5f)));
+        float lastLabelRight = -1.0e9f;
+        for (int k = stepIn32;; k += stepIn32)
         {
-            const double s = g.startS + k * sourcePerBeat / 4.0;
-            if (s > g.length || k > 400)
+            const double s = g.startS + k * sourcePerBeat / 8.0;
+            if (s > g.length || k > 4096)
                 break;
             const float x = sampleToX (s, g);
-            const bool beat = k % 4 == 0;
-            gr.setColour (colours::panelLight.withAlpha (beat ? 0.9f : 0.35f));
+            const float strength = k % 32 == 0 ? 1.0f : (k % 8 == 0 ? 0.8f : (k % 2 == 0 ? 0.45f : 0.22f));
+            gr.setColour (colours::panelLight.withAlpha (strength));
             gr.drawVerticalLine ((int) x, a.getY(), a.getBottom());
-            if (beat && k > 0)
+
+            const auto label = noteValueLabel (k);
+            const float w = (float) label.length() * 6.0f + 6.0f;
+            if (x - w * 0.5f > lastLabelRight + 4.0f && (k % 2 == 0 || px32 >= 22.0))
             {
-                gr.setColour (colours::textDim);
-                gr.drawText (juce::String (k / 4) + " t", (int) x + 3, (int) a.getY() + 2, 30, 12, juce::Justification::left);
+                gr.setColour (k % 8 == 0 ? colours::text.withAlpha (0.8f) : colours::textDim);
+                gr.drawText (label, juce::Rectangle<float> (x - w * 0.5f, a.getY() - 17.0f, w, 13.0f), juce::Justification::centred);
+                lastLabelRight = x + w * 0.5f;
             }
         }
 
         // Forme d'onde : originale en gris, resultat (avec l'enveloppe) en couleur
-        const float mid = a.getCentreY(), half = a.getHeight() * 0.48f;
+        const float mid = a.getCentreY(), half = a.getHeight() * 0.46f;
         for (int x = 0; x < width; ++x)
         {
             const auto [lo, hi] = peaks[(size_t) x];
             const float px = a.getX() + (float) x;
-            const double s = (x + 0.5) / width * g.length;
-            float gain = 0.0f;
-            if (s >= g.startS && s <= g.endS)
-                gain = s < g.fadeS ? 1.0f : fadeCurveGain (g.curve, (float) ((g.endS - s) / juce::jmax (1.0, g.endS - g.fadeS)));
-
+            const float gain = envelopeAt ((x + 0.5) / width * g.length, g);
             gr.setColour (colours::textDim.withAlpha (0.28f));
             gr.drawVerticalLine ((int) px, mid - hi * half, mid - lo * half + 1.0f);
             if (gain > 0.0f)
@@ -290,21 +326,22 @@ namespace dovaky
         }
 
         // Zones coupees
-        const float startX = sampleToX (g.startS, g), endX = sampleToX (g.endS, g), fadeX = sampleToX (g.fadeS, g);
+        const float startX = sampleToX (g.startS, g), endX = sampleToX (g.endS, g), fadeX = sampleToX (g.fadeS, g),
+                    attackX = sampleToX (g.attackS, g);
         gr.setColour (juce::Colours::black.withAlpha (0.35f));
         gr.fillRect (juce::Rectangle<float> (a.getX(), a.getY(), startX - a.getX(), a.getHeight()));
         gr.fillRect (juce::Rectangle<float> (endX, a.getY(), a.getRight() - endX, a.getHeight()));
 
-        // Enveloppe
+        // Enveloppe : attaque, plateau, fondu
         juce::Path env;
         const float top = a.getY() + 6.0f, bottom = a.getBottom() - 2.0f;
-        env.startNewSubPath (startX, top);
-        env.lineTo (fadeX, top);
-        for (int i = 1; i <= 48; ++i)
+        env.startNewSubPath (startX, g.attackS > g.startS + 0.5 ? bottom : top);
+        for (int i = 0; i <= 96; ++i)
         {
-            const float t = (float) i / 48.0f;
-            env.lineTo (fadeX + (endX - fadeX) * t, bottom - (bottom - top) * fadeCurveGain (g.curve, 1.0f - t));
+            const double s = g.startS + (g.endS - g.startS) * i / 96.0;
+            env.lineTo (sampleToX (s, g), envelopeY (juce::jmin (s, g.endS - 0.5), g, top, bottom));
         }
+        env.lineTo (endX, bottom);
         gr.setColour (colours::text);
         gr.strokePath (env, juce::PathStrokeType (2.0f));
 
@@ -312,22 +349,33 @@ namespace dovaky
         auto drawLine = [&] (float x, const juce::String& label, bool alignRight)
         {
             gr.setColour (colours::text);
-            gr.fillRect (juce::Rectangle<float> (x - 1.0f, a.getY() - 4.0f, 2.0f, a.getHeight() + 4.0f));
+            gr.fillRect (juce::Rectangle<float> (x - 1.0f, 18.0f, 2.0f, a.getBottom() - 18.0f));
             gr.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
             const auto r = alignRight ? juce::Rectangle<float> (x - 64.0f, 2.0f, 60.0f, 16.0f)
                                       : juce::Rectangle<float> (x + 4.0f, 2.0f, 60.0f, 16.0f);
             gr.drawText (label, r, alignRight ? juce::Justification::right : juce::Justification::left);
         };
-        drawLine (startX, fr ("Début"), false);
-        drawLine (endX, "Fin", true);
+        drawLine (startX, "Start", false);
+        drawLine (endX, "End", true);
 
-        gr.setColour (colour);
-        gr.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ fadeX, top }));
-        gr.setColour (colours::text);
-        gr.drawEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ fadeX, top }), 1.5f);
-        gr.setFont (juce::Font (juce::FontOptions (11.0f)));
-        if (endX - fadeX > 40.0f || g.fadeS < g.endS - 1.0)
-            gr.drawText ("Fondu", juce::Rectangle<float> (fadeX - 66.0f, top + 6.0f, 58.0f, 14.0f), juce::Justification::right);
+        auto drawDot = [&] (juce::Point<float> p, juce::Colour fill, const juce::String& label, bool labelLeft)
+        {
+            gr.setColour (fill);
+            gr.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre (p));
+            gr.setColour (colours::text);
+            gr.drawEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre (p), 1.5f);
+            if (label.isNotEmpty())
+            {
+                gr.setFont (juce::Font (juce::FontOptions (11.0f)));
+                gr.drawText (label, labelLeft ? juce::Rectangle<float> (p.x - 68.0f, p.y + 6.0f, 60.0f, 14.0f)
+                                              : juce::Rectangle<float> (p.x + 8.0f, p.y + 6.0f, 60.0f, 14.0f),
+                             labelLeft ? juce::Justification::right : juce::Justification::left);
+            }
+        };
+        drawDot ({ attackX, top }, colours::text.withAlpha (0.9f), "Attack", false);
+        drawDot ({ fadeX, top }, colour, "Fade", true);
+        if (hasCurveHandle (g))
+            drawDot (curveHandle (g), colours::background, {}, false);
 
         // Axe du temps (ms du sample d'origine)
         gr.setColour (colours::textDim);
@@ -350,9 +398,14 @@ namespace dovaky
         if (! g.valid())
             return Handle::none;
         const auto a = waveArea();
-        const float startX = sampleToX (g.startS, g), endX = sampleToX (g.endS, g), fadeX = sampleToX (g.fadeS, g);
-        if (p.getDistanceFrom ({ fadeX, a.getY() + 6.0f }) < 11.0f)
+        const float startX = sampleToX (g.startS, g), endX = sampleToX (g.endS, g), fadeX = sampleToX (g.fadeS, g),
+                    attackX = sampleToX (g.attackS, g), top = a.getY() + 6.0f;
+        if (p.getDistanceFrom ({ fadeX, top }) < 11.0f)
             return Handle::fade;
+        if (p.getDistanceFrom ({ attackX, top }) < 11.0f)
+            return Handle::attack;
+        if (hasCurveHandle (g) && p.getDistanceFrom (curveHandle (g)) < 11.0f)
+            return Handle::curve;
         if (std::abs (p.x - endX) < handleTolerance)
             return Handle::end;
         if (std::abs (p.x - startX) < handleTolerance)
@@ -364,8 +417,9 @@ namespace dovaky
     {
         const auto h = handleAt (e.position);
         setMouseCursor (h == Handle::none ? juce::MouseCursor::NormalCursor
-                                          : (h == Handle::fade ? juce::MouseCursor::DraggingHandCursor
-                                                               : juce::MouseCursor::LeftRightResizeCursor));
+                      : h == Handle::curve ? juce::MouseCursor::UpDownResizeCursor
+                      : (h == Handle::fade || h == Handle::attack) ? juce::MouseCursor::DraggingHandCursor
+                                                                    : juce::MouseCursor::LeftRightResizeCursor);
     }
 
     void ShapeWaveView::setParam (const juce::String& suffix, float value)
@@ -383,25 +437,55 @@ namespace dovaky
         }
     }
 
+    juce::StringArray ShapeWaveView::paramsFor (Handle h)
+    {
+        switch (h)
+        {
+            case Handle::start:  return { "start" };
+            case Handle::end:    return { "len", "lenms" };
+            case Handle::fade:   return { "fade" };
+            case Handle::attack: return { "attack" };
+            case Handle::curve:  return { "fcurve" };
+            case Handle::none:   break;
+        }
+        return {};
+    }
+
     void ShapeWaveView::mouseDown (const juce::MouseEvent& e)
     {
         dragging = handleAt (e.position);
-        switch (dragging)
-        {
-            case Handle::start: gesture ("start", true); break;
-            case Handle::end:   gesture ("len", true); gesture ("lenms", true); break;
-            case Handle::fade:  gesture ("fade", true); break;
-            case Handle::none:  break;
-        }
+        dragStartCurve = processor.getShapeSettings (lane).curve;
+        for (auto& id : paramsFor (dragging))
+            gesture (id, true);
     }
 
     void ShapeWaveView::mouseDrag (const juce::MouseEvent& e)
     {
-        if (dragging != Handle::none)
-            dragTo (e.position.x);
+        if (dragging == Handle::curve)
+        {
+            // Vers le haut : le son tient puis tombe ; vers le bas : il chute vite
+            setParam ("fcurve", juce::jlimit (-100.0f, 100.0f, (dragStartCurve - (float) e.getDistanceFromDragStartY() / 80.0f) * 100.0f));
+            repaint();
+        }
+        else if (dragging != Handle::none)
+        {
+            dragTo (e.position.x, e.mods.isShiftDown());
+        }
     }
 
-    void ShapeWaveView::dragTo (float x)
+    int ShapeWaveView::nearestTempoChoice (double beats)
+    {
+        int best = 0;
+        double bestDistance = 1.0e9;
+        for (int c = 0; c < numTempoLengthChoices; ++c)
+        {
+            const double d = std::abs (std::log (beats / lengthChoiceBeats (c)));
+            if (d < bestDistance) { bestDistance = d; best = c; }
+        }
+        return best;
+    }
+
+    void ShapeWaveView::dragTo (float x, bool snap)
     {
         const auto g = computeGeometry();
         if (! g.valid())
@@ -417,36 +501,31 @@ namespace dovaky
         else if (dragging == Handle::end)
         {
             const float pixelsToEnd = sampleToX (g.length, g) - x;
-            if (pixelsToEnd < 4.0f)
+            const double seconds = juce::jmax (0.005, (s - g.startS) / g.ratio / sr);   // duree reellement entendue
+            if (snap)
+            {
+                // Maj : la fin se cale sur la valeur de note la plus proche (1/32 ... 1 bar)
+                setParam ("len", (float) nearestTempoChoice (seconds * g.bpm / 60.0));
+            }
+            else if (pixelsToEnd < 4.0f)
             {
                 setParam ("len", (float) fullLengthChoice);            // jusqu'a la fin du sample
             }
             else
             {
-                const double seconds = juce::jmax (0.005, (s - g.startS) / g.ratio / sr);   // duree reellement entendue
-                if (snapToTempo)
-                {
-                    const double beats = seconds * g.bpm / 60.0;
-                    int best = 0;
-                    double bestDistance = 1.0e9;
-                    for (int c = 0; c < numTempoLengthChoices; ++c)
-                    {
-                        const double d = std::abs (std::log (beats / lengthChoiceBeats (c)));
-                        if (d < bestDistance) { bestDistance = d; best = c; }
-                    }
-                    setParam ("len", (float) best);
-                }
-                else
-                {
-                    setParam ("lenms", (float) (seconds * 1000.0));
-                    setParam ("len", (float) freeLengthChoice);
-                }
+                setParam ("lenms", (float) (seconds * 1000.0));
+                setParam ("len", (float) freeLengthChoice);
             }
         }
         else if (dragging == Handle::fade)
         {
             const double span = juce::jmax (1.0, g.endS - g.startS);
             setParam ("fade", (float) juce::jlimit (0.0, 100.0, (g.endS - s) / span * 100.0));
+        }
+        else if (dragging == Handle::attack)
+        {
+            const double limit = juce::jmax (g.startS, g.fadeS);
+            setParam ("attack", (float) ((juce::jlimit (g.startS, limit, s) - g.startS) / g.ratio / sr * 1000.0));
         }
         repaint();
     }
@@ -455,23 +534,30 @@ namespace dovaky
     {
         if (dragging == Handle::none)
             return;
-        switch (dragging)
-        {
-            case Handle::start: gesture ("start", false); break;
-            case Handle::end:   gesture ("len", false); gesture ("lenms", false); break;
-            case Handle::fade:  gesture ("fade", false); break;
-            case Handle::none:  break;
-        }
+        for (auto& id : paramsFor (dragging))
+            gesture (id, false);
         dragging = Handle::none;
         processor.preview (lane);   // on entend tout de suite le resultat
     }
 
-    void ShapeWaveView::mouseDoubleClick (const juce::MouseEvent&)
+    void ShapeWaveView::mouseDoubleClick (const juce::MouseEvent& e)
+    {
+        if (handleAt (e.position) == Handle::curve)
+        {
+            setParam ("fcurve", 0.0f);   // double-clic sur la courbe : lineaire
+            repaint();
+            return;
+        }
+        resetShape (processor, lane);
+        repaint();
+    }
+
+    void resetShape (DovakyBeatProcessor& processor, int lane)
     {
         for (auto [suffix, value] : { std::pair<const char*, float> { "start", 0.0f }, { "len", (float) fullLengthChoice },
-                                      { "fade", 0.0f }, { "curve", (float) curveLinear } })
-            setParam (suffix, value);
-        repaint();
+                                      { "fade", 0.0f }, { "fcurve", 0.0f }, { "attack", 0.0f } })
+            if (auto* param = processor.apvts.getParameter (DovakyBeatProcessor::paramId (lane, suffix)))
+                param->setValueNotifyingHost (param->convertTo0to1 (value));
     }
 
     //==============================================================================
@@ -488,47 +574,78 @@ namespace dovaky
 
         help.setFont (juce::Font (juce::FontOptions (12.5f)));
         help.setColour (juce::Label::textColourId, colours::textDim);
-        help.setText (fr ("Tire les traits « Début » et « Fin » et le rond « Fondu ». Double-clic sur la forme d'onde : tout remettre à zéro. "
-                          "Le son exporté vers Ableton (Session ou Arrangement) a exactement cette forme."),
+        help.setText ("Drag the Start and End lines, the Attack and Fade dots, and the dot on the fade (up / down) to bend its curve. "
+                      "Hold Shift while dragging End to snap it to the note grid. Double-click the waveform: reset. "
+                      "The sound sent to Ableton has exactly this shape.",
                       juce::dontSendNotification);
         help.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (help);
 
         addAndMakeVisible (wave);
 
-        curveLabel.setText ("COURBE DU FONDU", juce::dontSendNotification);
-        curveLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-        curveLabel.setColour (juce::Label::textColourId, colours::textDim);
-        addAndMakeVisible (curveLabel);
-
-        for (int c = 0; c < numFadeCurves; ++c)
+        lengthLabel.setText ("LENGTH", juce::dontSendNotification);
+        for (auto* l : { &lengthLabel, &attackLabel, &curveLabel })
         {
-            auto& b = curveButtons[(size_t) c];
-            b.setButtonText (juce::String::fromUTF8 (fadeCurveName (c)));
-            b.setRadioGroupId (2001);
-            b.setClickingTogglesState (true);
+            l->setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+            l->setColour (juce::Label::textColourId, colours::textDim);
+            addAndMakeVisible (*l);
+        }
+        attackLabel.setText ("ATTACK", juce::dontSendNotification);
+        curveLabel.setText ("FADE CURVE", juce::dontSendNotification);
+
+        // Valeurs de note en un clic (et sample entier / duree libre)
+        const int order[] = { 0, 1, 2, 3, 4, 5, 6, 7, fullLengthChoice, freeLengthChoice };
+        for (int i = 0; i < numLengthChoices; ++i)
+        {
+            const int choice = order[i];
+            auto& b = lengthButtons[(size_t) i];
+            b.setButtonText (juce::String::fromUTF8 (lengthChoiceName (choice)));
             b.setColour (juce::TextButton::buttonOnColourId, colour.darker (0.2f));
-            b.onClick = [this, c]
+            b.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+            b.setTooltip (choice == fullLengthChoice ? juce::String ("Play the whole sample")
+                        : choice == freeLengthChoice ? juce::String ("Free length in milliseconds (drag End)")
+                                                     : "Cut the sound after a " + juce::String::fromUTF8 (lengthChoiceName (choice))
+                                                           + " note (follows the tempo)");
+            b.onClick = [this, choice]
             {
-                if (auto* param = processor.apvts.getParameter (DovakyBeatProcessor::paramId (lane, "curve")))
-                    param->setValueNotifyingHost (param->convertTo0to1 ((float) c));
+                if (choice == freeLengthChoice)
+                {
+                    // On garde la duree entendue : passer en libre ne change pas le son
+                    const auto g = wave.computeGeometry();
+                    if (g.valid())
+                        wave.setParam ("lenms", (float) juce::jmax (5.0, (g.endS - g.startS) / g.ratio / g.sample->sampleRate * 1000.0));
+                }
+                wave.setParam ("len", (float) choice);
                 processor.preview (lane);
             };
+            lengthChoiceOf[(size_t) i] = choice;
             addAndMakeVisible (b);
         }
 
-        const int choice = (int) std::round (processor.apvts.getRawParameterValue (DovakyBeatProcessor::paramId (lane, "len"))->load());
-        wave.snapToTempo = choice != freeLengthChoice;
-        snap.setButtonText (fr ("Caler la fin sur le tempo"));
-        snap.setToggleState (wave.snapToTempo, juce::dontSendNotification);
-        snap.setColour (juce::ToggleButton::textColourId, colours::text);
-        snap.setColour (juce::ToggleButton::tickColourId, colour);
-        snap.setTooltip (fr ("Activé : la fin tombe sur 1/16, 1/8, 1/4… 2 temps (suit le tempo). Désactivé : fin libre, en millisecondes."));
-        snap.onClick = [this] { wave.snapToTempo = snap.getToggleState(); };
-        addAndMakeVisible (snap);
+        for (auto* sl : { &attackSlider, &curveSlider })
+        {
+            sl->setSliderStyle (juce::Slider::LinearHorizontal);
+            sl->setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 20);
+            sl->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            sl->setColour (juce::Slider::trackColourId, colour);
+            sl->onDragEnd = [this] { processor.preview (lane); };
+            addAndMakeVisible (*sl);
+        }
+        attackAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            processor.apvts, DovakyBeatProcessor::paramId (lane, "attack"), attackSlider);
+        curveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            processor.apvts, DovakyBeatProcessor::paramId (lane, "fcurve"), curveSlider);
+        attackSlider.textFromValueFunction = [] (double v) { return msText (v); };
+        attackSlider.setTooltip ("Attack: the sound fades in over this time (0 = instant)");
+        curveSlider.textFromValueFunction = [] (double v) { return juce::roundToInt (v) == 0 ? juce::String ("linear") : juce::String (juce::roundToInt (v)); };
+        curveSlider.setTooltip ("Fade curve: below 0 the sound drops fast with a long soft tail, above 0 it holds then drops at the end");
+        curveSlider.setDoubleClickReturnValue (true, 0.0);
+        attackSlider.setDoubleClickReturnValue (true, 0.0);
+        attackSlider.updateText();
+        curveSlider.updateText();
 
-        resetButton.setButtonText (fr ("Réinitialiser"));
-        resetButton.onClick = [this] { resetShape(); };
+        resetButton.setButtonText ("Reset");
+        resetButton.onClick = [this] { resetShape (processor, lane); wave.repaint(); };
         addAndMakeVisible (resetButton);
 
         play.setIconColour (colour);
@@ -547,41 +664,33 @@ namespace dovaky
         stopTimer();
     }
 
-    void ShapePanel::resetShape()
-    {
-        for (auto [suffix, value] : { std::pair<const char*, float> { "start", 0.0f }, { "len", (float) fullLengthChoice },
-                                      { "fade", 0.0f }, { "curve", (float) curveLinear } })
-            if (auto* param = processor.apvts.getParameter (DovakyBeatProcessor::paramId (lane, suffix)))
-                param->setValueNotifyingHost (param->convertTo0to1 (value));
-        wave.repaint();
-    }
-
     void ShapePanel::updateTexts()
     {
         const auto file = processor.getSampleFile (lane);
-        title.setText (fr ("Forme du son  ·  ") + processor.getLaneName (lane)
-                           + (file != juce::File() ? fr ("  ·  ") + file.getFileNameWithoutExtension() : juce::String()),
+        title.setText ("Sound shape  " + juce::String::fromUTF8 ("·") + "  " + processor.getLaneName (lane)
+                           + (file != juce::File() ? "  " + juce::String::fromUTF8 ("·") + "  " + file.getFileNameWithoutExtension() : juce::String()),
                        juce::dontSendNotification);
 
         const auto s = processor.getShapeSettings (lane);
         const auto g = wave.computeGeometry();
+        const int choice = (int) std::round (processor.apvts.getRawParameterValue (DovakyBeatProcessor::paramId (lane, "len"))->load());
         juce::String text;
         if (g.valid())
         {
+            const auto dot = juce::String::fromUTF8 ("   ·   ");
             const double sr = g.sample->sampleRate;
             const double heardMs = (g.endS - g.startS) / g.ratio / sr * 1000.0;
-            const int choice = (int) std::round (processor.apvts.getRawParameterValue (DovakyBeatProcessor::paramId (lane, "len"))->load());
             juce::String duration;
             if (s.lengthBeats > 0.0 && g.endS < g.length)
-                duration = juce::String::fromUTF8 (lengthChoiceName (choice)) + " (" + msText (heardMs) + fr (" à ")
+                duration = juce::String::fromUTF8 (lengthChoiceName (choice)) + " (" + msText (heardMs) + " at "
                            + juce::String (juce::roundToInt (g.bpm)) + " BPM)";
             else if (s.lengthMs > 0.0 && g.endS < g.length)
-                duration = fr ("libre, ") + msText (heardMs);
+                duration = "free, " + msText (heardMs);
             else
-                duration = fr ("jusqu'à la fin (") + msText (heardMs) + ")";
+                duration = "full (" + msText (heardMs) + ")";
 
-            text << fr ("Début ") << msText (s.startMs) << fr ("   ·   Durée ") << duration
-                 << fr ("   ·   Fondu ") << juce::String (juce::roundToInt (s.fadePercent)) << " %";
+            text << "Start " << msText (s.startMs) << dot << "Attack " << msText (s.attackMs) << dot << "Length " << duration
+                 << dot << "Fade " << juce::String (juce::roundToInt (s.fadePercent)) << " %";
         }
         if (text != lastInfo)
         {
@@ -589,8 +698,8 @@ namespace dovaky
             info.setText (text, juce::dontSendNotification);
         }
 
-        for (int c = 0; c < numFadeCurves; ++c)
-            curveButtons[(size_t) c].setToggleState (c == s.curve, juce::dontSendNotification);
+        for (size_t i = 0; i < lengthButtons.size(); ++i)
+            lengthButtons[i].setToggleState (lengthChoiceOf[i] == choice, juce::dontSendNotification);
     }
 
     void ShapePanel::timerCallback()
@@ -601,7 +710,7 @@ namespace dovaky
 
     juce::Rectangle<int> ShapePanel::cardBounds() const
     {
-        return getLocalBounds().withSizeKeepingCentre (juce::jmin (1100, getWidth() - 60), juce::jmin (520, getHeight() - 60));
+        return getLocalBounds().withSizeKeepingCentre (juce::jmin (1140, getWidth() - 60), juce::jmin (580, getHeight() - 60));
     }
 
     void ShapePanel::paint (juce::Graphics& g)
@@ -625,24 +734,33 @@ namespace dovaky
 
         r.removeFromTop (4);
         info.setBounds (r.removeFromTop (22));
-        r.removeFromTop (10);
+        r.removeFromTop (8);
+
+        // Valeurs de note en haut, au-dessus de la forme d'onde
+        auto lengths = r.removeFromTop (32);
+        lengthLabel.setBounds (lengths.removeFromLeft (64));
+        for (size_t i = 0; i < lengthButtons.size(); ++i)
+        {
+            if (lengthChoiceOf[i] == fullLengthChoice)
+                lengths.removeFromLeft (14);   // Full / Free a part des valeurs de note
+            lengthButtons[i].setBounds (lengths.removeFromLeft (lengthChoiceOf[i] >= fullLengthChoice ? 64 : 58).reduced (0, 2));
+            lengths.removeFromLeft (5);
+        }
+        r.removeFromTop (8);
 
         auto bottom = r.removeFromBottom (40);
         help.setBounds (r.removeFromBottom (38));
         r.removeFromBottom (8);
         wave.setBounds (r);
 
-        curveLabel.setBounds (bottom.removeFromLeft (120));
-        for (auto& b : curveButtons)
-        {
-            b.setBounds (bottom.removeFromLeft (96).reduced (0, 4));
-            bottom.removeFromLeft (6);
-        }
-        bottom.removeFromLeft (18);
-        snap.setBounds (bottom.removeFromLeft (230));
+        attackLabel.setBounds (bottom.removeFromLeft (60));
+        attackSlider.setBounds (bottom.removeFromLeft (250).reduced (0, 6));
+        bottom.removeFromLeft (24);
+        curveLabel.setBounds (bottom.removeFromLeft (84));
+        curveSlider.setBounds (bottom.removeFromLeft (250).reduced (0, 6));
         play.setBounds (bottom.removeFromRight (40).reduced (2));
         bottom.removeFromRight (10);
-        resetButton.setBounds (bottom.removeFromRight (130).reduced (0, 4));
+        resetButton.setBounds (bottom.removeFromRight (110).reduced (0, 4));
     }
 
     void ShapePanel::mouseDown (const juce::MouseEvent& e)

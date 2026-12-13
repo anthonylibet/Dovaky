@@ -43,6 +43,7 @@ namespace dovaky
         const int available = src.getNumSamples() - shape.start;
         const int length = shape.isActive() ? juce::jlimit (1, available, (int) std::round (shape.length * ratio)) : available;
         const int fade = shape.isActive() ? juce::jlimit (1, length, (int) std::round (shape.fade * ratio)) : 0;
+        const int attack = juce::jlimit (0, length, (int) std::round (shape.fadeIn * ratio));
         juce::AudioBuffer<float> out (src.getNumChannels(), juce::jmax (1, length));
         for (int ch = 0; ch < src.getNumChannels(); ++ch)
         {
@@ -50,6 +51,8 @@ namespace dovaky
             auto* d = out.getWritePointer (ch);
             for (int i = length - fade; i < length; ++i)
                 d[i] *= fadeCurveGain (shape.curve, (float) (length - i) / (float) fade);
+            for (int i = 0; i < attack; ++i)
+                d[i] *= (float) (i + 1) / (float) (attack + 1);
         }
         return out;
     }
@@ -365,8 +368,8 @@ namespace dovaky
                     // Son faconne et/ou accorde : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
                     // (La normalisation, elle, passe par le gain du Simpler : le niveau du fichier ne change pas.)
                     juce::StringArray changes;
-                    if (shaped) changes.add ("forme");
-                    if (tuned)  changes.add (fr ("accordé"));
+                    if (shaped) changes.add ("shaped");
+                    if (tuned)  changes.add ("tuned");
                     const auto suffix = " (" + changes.joinIntoString (", ") + ").wav";
                     sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
                     if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))

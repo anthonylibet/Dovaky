@@ -97,9 +97,9 @@ namespace dovaky
         {
             const auto message = json.getProperty ("error", {}).getProperty ("message", "").toString();
             if (httpStatus == 401)
-                result.error = fr ("Clé API refusée (401). Vérifie la clé dans Bibliothèque.");
+                result.error = fr ("API key rejected (401). Check the key in Settings > Sample library.");
             else if (httpStatus == 0)
-                result.error = fr ("Pas de connexion à api.anthropic.com.");
+                result.error = fr ("No connection to api.anthropic.com.");
             else
                 result.error = "Erreur API " + juce::String (httpStatus) + (message.isNotEmpty() ? " : " + message : juce::String());
             return result;
@@ -107,7 +107,7 @@ namespace dovaky
 
         if (json.getProperty ("stop_reason", "").toString() == "refusal")
         {
-            result.error = fr ("Claude a refusé la demande.");
+            result.error = fr ("Claude declined the request.");
             return result;
         }
 
@@ -121,7 +121,7 @@ namespace dovaky
         auto* packs = data.getProperty ("packs", {}).getArray();
         if (packs == nullptr)
         {
-            result.error = fr ("Réponse de Claude illisible.");
+            result.error = fr ("Unreadable answer from Claude.");
             return result;
         }
 
@@ -176,7 +176,7 @@ namespace dovaky
         ClaudeStylesResult total;
         if (apiKey.trim().isEmpty())
         {
-            total.error = fr ("Ajoute ta clé API Anthropic dans Bibliothèque.");
+            total.error = fr ("Add your Anthropic API key in Settings > Sample library.");
             return total;
         }
 

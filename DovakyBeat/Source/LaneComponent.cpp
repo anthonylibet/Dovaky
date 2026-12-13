@@ -183,13 +183,13 @@ namespace dovaky
         public:
             FilterPopup (const juce::String& text, juce::Colour colour)
             {
-                title.setText (fr ("Filtre par mots"), juce::dontSendNotification);
+                title.setText (fr ("Word filter"), juce::dontSendNotification);
                 title.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
                 title.setColour (juce::Label::textColourId, colour);
                 addAndMakeVisible (title);
 
-                help.setText (fr ("Ne garde que les sons dont les tags ou le chemin contiennent tous ces mots "
-                                  "(ex. punchy 909). Entrée : un son au hasard."), juce::dontSendNotification);
+                help.setText (fr ("Only keeps sounds whose tags or path contain all of these words "
+                                  "(e.g. punchy 909). Enter: pick a random sound."), juce::dontSendNotification);
                 help.setFont (juce::Font (juce::FontOptions (12.0f)));
                 help.setColour (juce::Label::textColourId, colours::textDim);
                 help.setJustificationType (juce::Justification::topLeft);
@@ -203,7 +203,7 @@ namespace dovaky
                 editor.onEscapeKey = [this] { dismiss(); };
                 addAndMakeVisible (editor);
 
-                clear.setButtonText (fr ("Effacer"));
+                clear.setButtonText (juce::String ("Clear"));
                 clear.onClick = [this] { editor.setText ({}, juce::sendNotification); editor.grabKeyboardFocus(); };
                 addAndMakeVisible (clear);
                 setSize (330, 128);
@@ -260,16 +260,15 @@ namespace dovaky
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
         : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), thumbnail (p, laneIndex), grid (p, laneIndex)
     {
-        for (int c = 0; c < numCategories; ++c)
-            category.addItem (juce::String::fromUTF8 (categoryInfo (c).label), c + 1);
+        rebuildCategories();
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
         category.setColour (juce::ComboBox::textColourId, colour);
         category.setColour (juce::ComboBox::backgroundColourId, colours::background);
-        category.setTooltip (fr ("Type de son de cette piste"));
+        category.setTooltip (fr ("Sound type of this track"));
         category.onChange = [this] { processor.setCategory (lane, category.getSelectedId() - 1); refresh(); };
         addAndMakeVisible (category);
 
-        style.setTooltip (fr ("Style : tags Splice, ou deviné d'après le nom de la banque"));
+        style.setTooltip (fr ("Style: Splice tags, or guessed from the pack name"));
         style.onChange = [this]
         {
             const int index = style.getSelectedItemIndex();
@@ -316,10 +315,10 @@ namespace dovaky
         addAndMakeVisible (tune);
 
         loopButton.setClickingTogglesState (true);
-        loopButton.setTooltip (fr ("SHOT / LOOP : clique pour basculer.\n"
-                                   "SHOT : un son déclenché par le pattern.\n"
-                                   "LOOP : une boucle calée au tempo ; la grille montre sa forme d'onde, "
-                                   "clique un 1/16 pour le couper."));
+        loopButton.setTooltip (fr ("SHOT / LOOP: click to switch.\n"
+                                   "SHOT: a one-shot sound triggered by the pattern.\n"
+                                   "LOOP: a loop synced to the tempo; the grid shows its waveform, "
+                                   "click a 1/16 to mute it."));
         loopButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
         loopButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         loopButton.onClick = [this]
@@ -373,6 +372,20 @@ namespace dovaky
         refresh();
     }
 
+    void LaneComponent::rebuildCategories()
+    {
+        // Les types (loops) ne sont proposes qu'en mode loop.
+        const bool loop = processor.isLoopMode (lane);
+        if (category.getNumItems() > 0 && categoriesForLoop == loop)
+            return;
+        categoriesForLoop = loop;
+        category.clear (juce::dontSendNotification);
+        for (int c = 0; c < numCategories; ++c)
+            if (loop || ! isLoopOnlyCategory (c))
+                category.addItem (juce::String::fromUTF8 (categoryInfo (c).label), c + 1);
+        category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
+    }
+
     void LaneComponent::rebuildStyles()
     {
         const auto current = processor.getStyle (lane);
@@ -416,6 +429,7 @@ namespace dovaky
 
     void LaneComponent::refresh()
     {
+        rebuildCategories();
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
         loopButton.setToggleState (processor.isLoopMode (lane), juce::dontSendNotification);
         loopButton.setButtonText (processor.isLoopMode (lane) ? "LOOP" : "SHOT");
@@ -438,10 +452,10 @@ namespace dovaky
             juce::String tip = file.getFullPathName();
             if (known)
             {
-                tip << "\n" << fr ("Banque : ") << entry.pack;
-                tip << "\n" << fr ("Styles : ") << (entry.styles.isEmpty() ? fr ("inconnu") : entry.styles.joinIntoString (", "));
-                tip << "\n" << fr ("Tags : ") << (entry.tags.isEmpty() ? juce::String ("-") : entry.tags.joinIntoString (", "));
-                tip << "\n" << (entry.source == "splice" ? fr ("Infos : app Splice") : fr ("Infos : déduites du nom"));
+                tip << "\n" << fr ("Pack: ") << entry.pack;
+                tip << "\n" << fr ("Styles: ") << (entry.styles.isEmpty() ? juce::String ("unknown") : entry.styles.joinIntoString (", "));
+                tip << "\n" << fr ("Tags: ") << (entry.tags.isEmpty() ? juce::String ("-") : entry.tags.joinIntoString (", "));
+                tip << "\n" << (entry.source == "splice" ? fr ("Info: Splice app") : fr ("Info: guessed from the name"));
             }
             sampleName.setTooltip (tip);
         }
@@ -461,13 +475,13 @@ namespace dovaky
         samePack.setToggleState (processor.isSamePack (lane), juce::dontSendNotification);
         samePack.setEnabled (pack.isNotEmpty() || processor.isSamePack (lane));
         samePack.setTooltip (pack.isEmpty()
-            ? fr ("Rester dans le même pack (son hors bibliothèque : pack inconnu)")
-            : fr ("Rester dans le pack « ") + pack + fr (" » : ◀ ▶ et 🎲 ne choisissent que dans ce pack")
-              + (processor.isSamePack (lane) && total > 0 ? fr (" (") + juce::String (total) + fr (" sons)") : juce::String()));
+            ? fr ("Stay in the same pack (sound outside the library: unknown pack)")
+            : fr ("Stay in the pack “") + pack + fr ("”: ◀ ▶ and 🎲 only pick from this pack")
+              + (processor.isSamePack (lane) && total > 0 ? fr (" (") + juce::String (total) + fr (" sounds)") : juce::String()));
         const auto words = processor.getFilter (lane).trim();
         filterButton.setToggleState (words.isNotEmpty(), juce::dontSendNotification);
-        filterButton.setTooltip (words.isEmpty() ? fr ("Filtre par mots (ex. punchy, 909)")
-                                                 : fr ("Filtre : « ") + words + fr (" » (clic pour modifier)"));
+        filterButton.setTooltip (words.isEmpty() ? fr ("Word filter (e.g. punchy, 909)")
+                                                 : fr ("Filter: “") + words + fr ("” (click to edit)"));
         updateTuneButton();
     }
 
@@ -481,9 +495,9 @@ namespace dovaky
 
         const float normDb = processor.getNormalizeGainDb (lane);
         const auto volumeTip = processor.isNormalizing() && processor.getSampleFile (lane) != juce::File()
-                                   ? fr ("Volume de la piste. Normalisation du sample : ")
+                                   ? fr ("Track volume. Sample normalization: ")
                                          + (normDb >= 0.0f ? "+" : "") + juce::String (normDb, 1) + " dB"
-                                   : juce::String ("Volume de la piste");
+                                   : juce::String ("Track volume");
         if (volume.getTooltip() != volumeTip)
             volume.setTooltip (volumeTip);
     }

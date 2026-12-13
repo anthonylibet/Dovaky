@@ -59,13 +59,12 @@ namespace dovaky
         addAndMakeVisible (transport);
 
 
-        randomKitButton.setButtonText ("Random kit");
-        randomKitButton.setTooltip ("New sounds (in each track's style) for every unlocked track");
+        randomKitButton.setLabel ("Random kit");
         randomKitButton.onClick = [this] { processor.randomKit(); };
         addAndMakeVisible (randomKitButton);
 
         settingsButton.setButtonText ("Settings");
-        settingsButton.setTooltip ("Sample library, export folder");
+        settingsButton.setTooltip ("Sample library, loudness normalization, export folder");
         settingsButton.onClick = [this] { showSettingsMenu(); };
         addAndMakeVisible (settingsButton);
 
@@ -99,14 +98,6 @@ namespace dovaky
         keyBox.onChange = [this] { processor.refreshTuning(); updateKeyStatus(); };
         addAndMakeVisible (keyBox);
 
-        normalizeButton.setButtonText ("Normalize");
-        normalizeButton.setClickingTogglesState (true);
-        normalizeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
-        normalizeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        normalizeButton.setTooltip ("Brings every sample to the same perceived loudness (EBU R128 on the attack) "
-                                    "without clipping. Then balance with the VOL knobs. Also applied in Ableton.");
-        normalizeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.apvts, "normalize", normalizeButton);
-        addAndMakeVisible (normalizeButton);
 
         keyStatus.setFont (juce::Font (juce::FontOptions (12.0f)));
         keyStatus.setMinimumHorizontalScale (0.75f);
@@ -224,6 +215,7 @@ namespace dovaky
         juce::PopupMenu menu;
         menu.addSectionHeader ("Settings");
         menu.addItem (1, juce::String::fromUTF8 ("Sample library\u2026"));
+        menu.addItem (3, "Normalize loudness", true, processor.isNormalizing());
         menu.addItem (2, "Open export folder");
         juce::Component::SafePointer<DovakyBeatEditor> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton),
@@ -233,6 +225,13 @@ namespace dovaky
                                     return;
                                 if (result == 1)
                                     safe->openLibrary();
+                                else if (result == 3)
+                                {
+                                    // Meme volume percu pour tous les samples (EBU R128 sur l'attaque), sans saturer
+                                    if (auto* param = safe->processor.apvts.getParameter ("normalize"))
+                                        param->setValueNotifyingHost (safe->processor.isNormalizing() ? 0.0f : 1.0f);
+                                    safe->refreshAll();
+                                }
                                 else if (result == 2)
                                 {
                                     const auto folder = safe->processor.getLastExport().folder;
@@ -455,9 +454,7 @@ namespace dovaky
         header.removeFromRight (4);
         keyLabel.setBounds (header.removeFromRight (36));
         header.removeFromRight (20);
-        normalizeButton.setBounds (header.removeFromRight (104).reduced (0, 4));
-        header.removeFromRight (8);
-        randomKitButton.setBounds (header.removeFromRight (112).reduced (0, 4));
+        randomKitButton.setBounds (header.removeFromRight (136).reduced (0, 4));
         header.removeFromRight (16);
         transport.setBounds (header);
 

@@ -58,10 +58,10 @@ namespace dovaky
         int start = 0;
         int length = -1;
         int fade = 0;
-        int curve = curveLinear;
-        int fadeIn = 0;   // tranches de boucle : fondu d'entree, croise avec le fondu de sortie de la tranche precedente
+        float curve = curveLinear;
+        int fadeIn = 0;   // attaque (one-shots) ; tranches de boucle : fondu croise avec la tranche precedente
         bool isActive() const { return length >= 0; }
-        bool changesSound() const { return start > 0 || length >= 0; }
+        bool changesSound() const { return start > 0 || length >= 0 || fadeIn > 0; }
     };
 
     /** Calcule la forme d'un son. increment = echantillons sources lus par echantillon de sortie (pitch compris). */

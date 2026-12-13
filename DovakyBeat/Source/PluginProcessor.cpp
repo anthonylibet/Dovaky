@@ -34,7 +34,8 @@ namespace dovaky
             fadeParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "fade"));
             lenMsParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "lenms"));
             startParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "start"));
-            curveParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "curve"));
+            curveParams[(size_t) l]  = apvts.getRawParameterValue (paramId (l, "fcurve"));
+            attackParams[(size_t) l] = apvts.getRawParameterValue (paramId (l, "attack"));
             tuneParams[(size_t) l]   = apvts.getRawParameterValue (paramId (l, "tune"));
             tuneShifts[(size_t) l] = 0.0f;
             for (auto& s : loopSteps[(size_t) l])
@@ -62,10 +63,10 @@ namespace dovaky
 
         for (int l = 0; l < numLanes; ++l)
         {
-            const auto name = "Piste " + juce::String (l + 1);
+            const auto name = "Track " + juce::String (l + 1);
             layout.add (std::make_unique<juce::AudioParameterFloat> (
                 juce::ParameterID { paramId (l, "vol"), 1 }, name + " Volume",
-                juce::NormalisableRange<float> (-48.0f, 6.0f, 0.1f, 2.0f), 0.0f,
+                juce::NormalisableRange<float> (-48.0f, 6.0f, 0.1f, 2.0f), defaultLaneVolumeDb (l),
                 juce::AudioParameterFloatAttributes().withLabel ("dB")));
             layout.add (std::make_unique<juce::AudioParameterInt> (
                 juce::ParameterID { paramId (l, "pitch"), 1 }, name + " Pitch", -12, 12, 0,
@@ -77,26 +78,28 @@ namespace dovaky
             for (int c = 0; c < numLengthChoices; ++c)
                 lengths.add (juce::String::fromUTF8 (lengthChoiceName (c)));
             layout.add (std::make_unique<juce::AudioParameterChoice> (
-                juce::ParameterID { paramId (l, "len"), 2 }, fr ("Piste ") + juce::String (l + 1) + fr (" Durée"), lengths, fullLengthChoice));
+                juce::ParameterID { paramId (l, "len"), 2 }, name + " Length", lengths, fullLengthChoice));
             layout.add (std::make_unique<juce::AudioParameterFloat> (
-                juce::ParameterID { paramId (l, "fade"), 2 }, name + " Fondu",
+                juce::ParameterID { paramId (l, "fade"), 2 }, name + " Fade",
                 juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
                 juce::AudioParameterFloatAttributes().withLabel ("%")));
             layout.add (std::make_unique<juce::AudioParameterFloat> (
-                juce::ParameterID { paramId (l, "lenms"), 3 }, fr ("Piste ") + juce::String (l + 1) + fr (" Durée libre"),
+                juce::ParameterID { paramId (l, "lenms"), 3 }, name + " Free length",
                 juce::NormalisableRange<float> (5.0f, 4000.0f, 1.0f, 0.35f), 250.0f,
                 juce::AudioParameterFloatAttributes().withLabel ("ms")));
             layout.add (std::make_unique<juce::AudioParameterFloat> (
-                juce::ParameterID { paramId (l, "start"), 3 }, fr ("Piste ") + juce::String (l + 1) + fr (" Début"),
+                juce::ParameterID { paramId (l, "start"), 3 }, name + " Start",
                 juce::NormalisableRange<float> (0.0f, 1000.0f, 0.1f, 0.35f), 0.0f,
                 juce::AudioParameterFloatAttributes().withLabel ("ms")));
-            juce::StringArray curves;
-            for (int c = 0; c < numFadeCurves; ++c)
-                curves.add (juce::String::fromUTF8 (fadeCurveName (c)));
-            layout.add (std::make_unique<juce::AudioParameterChoice> (
-                juce::ParameterID { paramId (l, "curve"), 3 }, name + " Courbe du fondu", curves, curveLinear));
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { paramId (l, "fcurve"), 6 }, name + " Fade curve",
+                juce::NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f));
+            layout.add (std::make_unique<juce::AudioParameterFloat> (
+                juce::ParameterID { paramId (l, "attack"), 6 }, name + " Attack",
+                juce::NormalisableRange<float> (0.0f, 1000.0f, 0.1f, 0.35f), 0.0f,
+                juce::AudioParameterFloatAttributes().withLabel ("ms")));
             layout.add (std::make_unique<juce::AudioParameterBool> (
-                juce::ParameterID { paramId (l, "tune"), 4 }, name + " Accorder", false));
+                juce::ParameterID { paramId (l, "tune"), 4 }, name + " Tune", false));
         }
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (
@@ -340,6 +343,8 @@ namespace dovaky
             return;
         l.modeFiles[l.loopMode.load() ? 1 : 0] = l.file;
         l.loopMode = loop;
+        if (! loop && isLoopOnlyCategory (l.category))
+            l.category = defaultLaneCategory (lane);   // Drums / Tops n'existent qu'en boucle
         l.style = styleToKeep (l.style, l.category, loop);
         const auto remembered = l.modeFiles[loop ? 1 : 0];
         if (remembered == juce::File() || ! loadSample (lane, remembered))
@@ -455,7 +460,8 @@ namespace dovaky
         s.lengthBeats = lengthChoiceBeats (choice);
         s.lengthMs = choice == freeLengthChoice ? (double) lenMsParams[i]->load() : 0.0;
         s.fadePercent = fadeParams[i]->load();
-        s.curve = (int) std::round (curveParams[i]->load());
+        s.curve = curveParams[i]->load() / 100.0f;
+        s.attackMs = attackParams[i]->load();
         return s;
     }
 
@@ -736,8 +742,8 @@ namespace dovaky
     {
         bool fromAbleton = false;
         const auto project = getProjectKey (fromAbleton);
-        const auto keyText = project.valid() ? project.name() + (fromAbleton ? fr (", lue dans Ableton") : juce::String())
-                                             : fr ("inconnue");
+        const auto keyText = project.valid() ? project.name() + (fromAbleton ? fr (", read from Ableton") : juce::String())
+                                             : juce::String ("unknown");
 
         for (int l = 0; l < numLanes; ++l)
         {
@@ -749,8 +755,8 @@ namespace dovaky
             if (sample == nullptr || ! isTunableCategory (category) || lanes[(size_t) l].loopMode.load())
             {
                 info.description = lanes[(size_t) l].loopMode.load()
-                                       ? fr ("Accorder : pour les one-shots seulement (pas en mode loop)")
-                                       : fr ("Accorder sur la tonalité du projet : pour les kicks, 808, toms, basses et voix");
+                                       ? fr ("Tune: one-shots only (not in loop mode)")
+                                       : fr ("Tune to the project key: for kicks, 808s, toms, bass and vocals");
             }
             else
             {
@@ -766,14 +772,14 @@ namespace dovaky
 
                 juce::String reason;
                 info.shift = tuningShift (pitch, category, project, info.ok, reason);
-                const auto shiftText = (info.shift >= 0.0f ? "+" : "") + juce::String (info.shift, 1).replaceCharacter ('.', ',')
-                                     + fr (" demi-ton");
+                const auto shiftText = (info.shift >= 0.0f ? "+" : "") + juce::String (info.shift, 1)
+                                     + " st";
                 if (! info.ok)
-                    info.description = fr ("Accorder : impossible pour ce son (") + reason + ")";
+                    info.description = fr ("Tune: not possible for this sound (") + reason + ")";
                 else if (info.enabled)
-                    info.description = fr ("Accordé sur ") + keyText + " : " + shiftText + "\n" + reason;
+                    info.description = fr ("Tuned to ") + keyText + " : " + shiftText + "\n" + reason;
                 else
-                    info.description = fr ("Accorder sur la tonalité du projet (") + keyText + fr (") : ") + shiftText + "\n" + reason;
+                    info.description = fr ("Tune to the project key (") + keyText + juce::String ("): ") + shiftText + "\n" + reason;
             }
 
             tuneShifts[(size_t) l] = info.enabled && info.ok ? info.shift : 0.0f;

@@ -97,8 +97,16 @@ namespace dovaky
         g.setColour (bg);
         g.fillRoundedRectangle (r, 5.0f);
 
-        const auto s = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
-        const auto box = juce::Rectangle<float> (s, s).withCentre (r.getCentre());
+        const auto iconArea = label.isEmpty() ? r : r.withWidth (r.getHeight()).translated (6.0f, 0.0f);
+        const auto s = juce::jmin (iconArea.getWidth(), iconArea.getHeight()) * 0.5f;
+        const auto box = juce::Rectangle<float> (s, s).withCentre (iconArea.getCentre());
+        if (label.isNotEmpty())
+        {
+            g.setColour (isEnabled() ? colours::text : colours::text.withAlpha (0.35f));
+            g.setFont (juce::Font (juce::FontOptions (juce::jmin (14.0f, r.getHeight() * 0.52f), juce::Font::bold)));
+            g.drawText (label, r.withTrimmedLeft (iconArea.getRight() - r.getX() + 2.0f).withTrimmedRight (8.0f),
+                        juce::Justification::centred);
+        }
         g.setColour (isEnabled() ? colour : colour.withAlpha (0.35f));
 
         juce::Path p;

@@ -286,12 +286,12 @@ namespace dovaky
         ok = false;
         if (! isTunableCategory (category))
         {
-            reason = fr ("seulement pour les kicks, 808, toms, basses et voix");
+            reason = fr ("only for kicks, 808s, toms, bass and vocals");
             return 0.0f;
         }
         if (! project.valid())
         {
-            reason = fr ("tonalité du projet inconnue : choisis-la dans TONALITÉ");
+            reason = fr ("project key unknown: pick it in KEY");
             return 0.0f;
         }
 
@@ -301,16 +301,16 @@ namespace dovaky
             if (info.key.valid())
             {
                 ok = true;
-                reason = fr ("note du son : ") + juce::String (pitchClassName (info.key.pitchClass)) + fr (" (Splice / nom du fichier)");
+                reason = fr ("sound's note: ") + juce::String (pitchClassName (info.key.pitchClass)) + fr (" (Splice / file name)");
                 return wrapShift ((float) (project.pitchClass - info.key.pitchClass));
             }
             if (info.detectedMidi > 0.0f)
             {
                 ok = true;
-                reason = fr ("note détectée : ") + midiNoteName (info.detectedMidi);
+                reason = fr ("detected note: ") + midiNoteName (info.detectedMidi);
                 return wrapShift ((float) project.pitchClass - info.detectedMidi);
             }
-            reason = fr ("pas de note claire dans ce son");
+            reason = fr ("no clear note in this sound");
             return 0.0f;
         }
 
@@ -324,7 +324,7 @@ namespace dovaky
             MusicalKey shown = info.key;
             shown.minor = sourceMinor;
             shown.modeKnown = true;
-            reason = fr ("tonalité du son : ") + shown.name() + fr (" (Splice / nom du fichier)");
+            reason = fr ("sound's key: ") + shown.name() + fr (" (Splice / file name)");
             return wrapShift ((float) (targetMajor - sourceMajor));
         }
 
@@ -342,11 +342,11 @@ namespace dovaky
                     best = shift;
             }
             ok = true;
-            reason = fr ("note détectée : ") + midiNoteName (info.detectedMidi);
+            reason = fr ("detected note: ") + midiNoteName (info.detectedMidi);
             return best;
         }
 
-        reason = fr ("pas de note claire dans ce son");
+        reason = fr ("no clear note in this sound");
         return 0.0f;
     }
 }

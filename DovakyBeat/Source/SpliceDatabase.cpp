@@ -94,7 +94,7 @@ namespace dovaky
 
         if (! database.existsAsFile())
         {
-            error = fr ("Base Splice introuvable : ") + database.getFullPathName();
+            error = fr ("Splice database not found: ") + database.getFullPathName();
             return false;
         }
 
@@ -116,7 +116,7 @@ namespace dovaky
         Db db;
         if (sqlite3_open_v2 (copy.getFullPathName().toRawUTF8(), &db.handle, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK)
         {
-            error = fr ("Impossible d'ouvrir la base Splice");
+            error = fr ("Cannot open the Splice database");
             return false;
         }
 
@@ -124,7 +124,7 @@ namespace dovaky
         const auto pathCol = firstPresent (cols, { "local_path", "path", "file_path" });
         if (pathCol.isEmpty())
         {
-            error = fr ("Format de base Splice inconnu (pas de table samples / local_path)");
+            error = fr ("Unknown Splice database format (no samples / local_path table)");
             return false;
         }
 
@@ -161,7 +161,7 @@ namespace dovaky
         Statement st;
         if (sqlite3_prepare_v2 (db.handle, sql.toRawUTF8(), -1, &st.handle, nullptr) != SQLITE_OK)
         {
-            error = fr ("Lecture de la base Splice impossible : ") + juce::String::fromUTF8 (sqlite3_errmsg (db.handle));
+            error = fr ("Cannot read the Splice database: ") + juce::String::fromUTF8 (sqlite3_errmsg (db.handle));
             return false;
         }
 

@@ -41,11 +41,14 @@ namespace dovaky
         IconButton (Icon icon, const juce::String& tooltip);
         void setIcon (Icon i) { icon = i; repaint(); }
         void setIconColour (juce::Colour c) { colour = c; repaint(); }
+        /** Texte a droite de l'icone (bouton plus large). */
+        void setLabel (const juce::String& text) { label = text; repaint(); }
 
         void paintButton (juce::Graphics&, bool highlighted, bool down) override;
 
     private:
         Icon icon;
         juce::Colour colour = colours::text;
+        juce::String label;
     };
 }

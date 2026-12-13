@@ -56,6 +56,8 @@ namespace dovaky
 
     private:
         void rebuildStyles();
+        void rebuildCategories();
+        bool categoriesForLoop = false;
         void openFilter();
         void updateTuneButton();
 
@@ -66,14 +68,14 @@ namespace dovaky
 
         juce::ComboBox category, style;
         juce::Label sampleName, position;
-        IconButton prev { IconButton::Icon::previous, fr ("Sample précédent") },
-                   next { IconButton::Icon::next,     fr ("Sample suivant") },
-                   dice { IconButton::Icon::dice,     fr ("Sample au hasard (dans ce style)") },
-                   play { IconButton::Icon::play,     fr ("Écouter") },
-                   lock { IconButton::Icon::lock,     fr ("Verrouiller : le kit au hasard ne change pas ce son") },
-                   samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") },
-                   filterButton { IconButton::Icon::filter, fr ("Filtre par mots") },
-                   tune { IconButton::Icon::tune, fr ("Accorder sur la tonalité du projet") };
+        IconButton prev { IconButton::Icon::previous, "Previous sample" },
+                   next { IconButton::Icon::next,     "Next sample" },
+                   dice { IconButton::Icon::dice,     "Random sample (in this style)" },
+                   play { IconButton::Icon::play,     "Listen" },
+                   lock { IconButton::Icon::lock,     "Lock: Random kit keeps this sound" },
+                   samePack { IconButton::Icon::pack, "Stay in the same pack" },
+                   filterButton { IconButton::Icon::filter, "Word filter" },
+                   tune { IconButton::Icon::tune, "Tune to the project key" };
         juce::TextButton mute { "M" }, loopButton { "SHOT" };
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel, shapeLabel;

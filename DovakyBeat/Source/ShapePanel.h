@@ -11,8 +11,6 @@ namespace dovaky
     public:
         ShapeWaveView (DovakyBeatProcessor& p, int laneIndex);
 
-        bool snapToTempo = true;
-
         void paint (juce::Graphics&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -26,36 +24,47 @@ namespace dovaky
             SampleData::Ptr sample;
             double ratio = 1.0, bpm = 120.0;
             int length = 0;
-            double startS = 0, endS = 0, fadeS = 0;
-            int curve = curveLinear;
+            double startS = 0, endS = 0, fadeS = 0, attackS = 0;
+            float curve = curveLinear;
             bool valid() const { return sample != nullptr && length > 1; }
         };
         Geometry computeGeometry() const;
+        void setParam (const juce::String& suffix, float value);
+        /** Valeur de note (indice de "len") la plus proche d'une duree en temps. */
+        static int nearestTempoChoice (double beats);
 
     private:
-        enum class Handle { none, start, end, fade };
+        enum class Handle { none, start, end, fade, attack, curve };
+        static juce::StringArray paramsFor (Handle);
+        float envelopeY (double s, const Geometry& g, float top, float bottom) const;
+        juce::Point<float> curveHandle (const Geometry& g) const;
+        bool hasCurveHandle (const Geometry& g) const;
 
         juce::Rectangle<float> waveArea() const;
         float sampleToX (double s, const Geometry& g) const;
         double xToSample (float x, const Geometry& g) const;
         Handle handleAt (juce::Point<float> p) const;
-        void setParam (const juce::String& suffix, float value);
         void gesture (const juce::String& suffix, bool begin);
-        void dragTo (float x);
+        void dragTo (float x, bool snapToNotes);
         void rebuildPeaks (const Geometry& g, int width);
 
         DovakyBeatProcessor& processor;
         const int lane;
         const juce::Colour colour;
         Handle dragging = Handle::none;
+        float dragStartCurve = 0.0f;
 
         SampleData* peaksFor = nullptr;
         int peaksWidth = 0;
         std::vector<std::pair<float, float>> peaks;   // min / max par colonne de pixels
     };
 
-    /** Forme courante d'une piste (sample, debut / fondu / fin en echantillons sources). */
+    /** Forme courante d'une piste (sample, debut / attaque / fondu / fin en echantillons sources). */
     ShapeWaveView::Geometry computeShapeGeometry (DovakyBeatProcessor& processor, int lane);
+    /** Remet la forme d'une piste a zero (sample entier, sans attaque ni fondu). */
+    void resetShape (DovakyBeatProcessor& processor, int lane);
+    /** "1/16", "3/16", "1/4", "1 bar"... pour un nombre de triples-croches. */
+    juce::String noteValueLabel (int thirtySeconds);
 
     /** Vignette a droite de chaque piste : forme d'onde du son tel qu'il sera joue.
         Un clic ouvre l'editeur de forme. */
@@ -102,7 +111,6 @@ namespace dovaky
         void timerCallback() override;
         void updateTexts();
         juce::Rectangle<int> cardBounds() const;
-        void resetShape();
 
         DovakyBeatProcessor& processor;
         const int lane;
@@ -110,12 +118,14 @@ namespace dovaky
 
         juce::Label title, info, help;
         ShapeWaveView wave;
-        juce::Label curveLabel;
-        std::array<juce::TextButton, numFadeCurves> curveButtons;
-        juce::ToggleButton snap;
+        juce::Label lengthLabel, attackLabel, curveLabel;
+        std::array<juce::TextButton, numLengthChoices> lengthButtons;
+        std::array<int, numLengthChoices> lengthChoiceOf {};
+        juce::Slider attackSlider, curveSlider;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attackAttachment, curveAttachment;
         juce::TextButton resetButton;
-        IconButton play { IconButton::Icon::play, fr ("Écouter") },
-                   close { IconButton::Icon::close, fr ("Fermer") };
+        IconButton play { IconButton::Icon::play, "Listen" },
+                   close { IconButton::Icon::close, "Close" };
 
         juce::String lastInfo;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShapePanel)

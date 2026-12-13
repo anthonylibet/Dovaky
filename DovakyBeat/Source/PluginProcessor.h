@@ -181,7 +181,7 @@ namespace dovaky
         juce::Random random;
 
         std::array<std::atomic<float>*, numLanes> volumeParams {}, pitchParams {}, muteParams {}, lenParams {}, fadeParams {},
-                                                   lenMsParams {}, startParams {}, curveParams {};
+                                                   lenMsParams {}, startParams {}, curveParams {}, attackParams {};
         std::atomic<float>* swingParam = nullptr;
         std::atomic<float>* lengthParam = nullptr;
         std::atomic<float>* keyParam = nullptr;

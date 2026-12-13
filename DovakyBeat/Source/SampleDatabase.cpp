@@ -119,15 +119,15 @@ namespace dovaky
             const auto packs = db.getPacksWithoutStyle();
             if (packs.isEmpty())
             {
-                db.setClaudeStatus (fr ("Toutes les banques ont déjà un style."));
+                db.setClaudeStatus (fr ("Every pack already has a style."));
                 return;
             }
 
-            db.setClaudeStatus (fr ("Claude analyse ") + juce::String (packs.size()) + fr (" banques…"));
+            db.setClaudeStatus (fr ("Claude is analysing ") + juce::String (packs.size()) + fr (" packs…"));
             const auto result = askClaudeForPackStyles (key, model, packs,
                 [this] (int done, int total)
                 {
-                    db.setClaudeStatus (fr ("Claude analyse les banques… lot ") + juce::String (juce::jmin (done + 1, total))
+                    db.setClaudeStatus (fr ("Claude is analysing the packs… batch ") + juce::String (juce::jmin (done + 1, total))
                                         + " / " + juce::String (total));
                 },
                 [this] { return threadShouldExit(); });
@@ -141,8 +141,8 @@ namespace dovaky
                 if (! st.isEmpty())
                     ++styled;
 
-            db.setClaudeStatus (result.ok ? fr ("Claude a trouvé un style pour ") + juce::String (styled) + " / "
-                                                + juce::String (packs.size()) + fr (" banques.")
+            db.setClaudeStatus (result.ok ? fr ("Claude found a style for ") + juce::String (styled) + " / "
+                                                + juce::String (packs.size()) + fr (" packs.")
                                           : result.error);
         }
 

@@ -180,6 +180,7 @@ namespace dovaky
 
         const double remainingOut = (sourceLength - shape.start) / increment;   // ce qui reste a jouer, en sortie
         const double fadeFraction = juce::jlimit (0.0, 1.0, (double) settings.fadePercent / 100.0);
+        shape.fadeIn = juce::jlimit (0, juce::jmax (0, (int) remainingOut), (int) std::round (settings.attackMs * 0.001 * outputSampleRate));
 
         double length = -1.0;
         if (settings.lengthBeats > 0.0)
@@ -201,6 +202,7 @@ namespace dovaky
         shape.length = juce::jmax (1, (int) std::round (length));
         const double fade = juce::jmax (outputSampleRate * 0.003, fadeFraction * length);
         shape.fade = juce::jlimit (1, shape.length, (int) std::round (fade));
+        shape.fadeIn = juce::jmin (shape.fadeIn, shape.length);
         return shape;
     }
 

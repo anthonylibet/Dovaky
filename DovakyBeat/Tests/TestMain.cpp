@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "ShapePanel.h"
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
 #include "Patterns.h"
@@ -40,6 +41,17 @@ namespace
             return info;
         }
     };
+
+    /** Niveaux exacts : pas de normalisation, toutes les pistes a 0 dB (le kit demarre a -3 / -6 dB). */
+    void exactLevels (DovakyBeatProcessor& proc)
+    {
+        proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);
+        for (int l = 0; l < numLanes; ++l)
+        {
+            auto* vol = proc.apvts.getParameter (DovakyBeatProcessor::paramId (l, "vol"));
+            vol->setValueNotifyingHost (vol->convertTo0to1 (0.0f));
+        }
+    }
 
     /** Positions (en echantillons) des fronts montants au-dessus de 0.05. */
     std::vector<std::pair<int, float>> onsets (const juce::AudioBuffer<float>& b)
@@ -560,7 +572,7 @@ public:
         const auto impulse = writeTestSample (dir, "impulse.wav", 64, 1.0f, true);
 
         DovakyBeatProcessor proc;
-        proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+        exactLevels (proc);   // niveaux exacts
         FakeHead head;
         proc.setPlayHead (&head);
         proc.prepareToPlay (48000.0, 512);
@@ -600,6 +612,15 @@ public:
                 expectEquals (hits[(size_t) i].first, expected[i]);
             expectWithinAbsoluteError (hits[0].second, 1.0f, 1e-4f);            // accent
             expectWithinAbsoluteError (hits[1].second, 1.0f, 1e-4f);              // normal : velocite max
+        }
+
+        beginTest ("volumes de depart : kick et clap -3 dB, hats -6 dB");
+        {
+            DovakyBeatProcessor fresh;
+            const float expected[] = { -3.0f, -3.0f, -6.0f, -6.0f, 0.0f, 0.0f, 0.0f };
+            for (int l = 0; l < numLanes; ++l)
+                expectWithinAbsoluteError (fresh.apvts.getRawParameterValue (DovakyBeatProcessor::paramId (l, "vol"))->load(),
+                                           expected[l], 0.001f);
         }
 
         beginTest ("tailles de bloc irregulieres : aucun coup double ni manque");
@@ -702,9 +723,12 @@ public:
         sh = makeVoiceShape (beats (0.0, 50.0f), 120.0, 48000.0, 48000.0, 1000, 1.0);
         expectEquals (sh.length, 1000);
         expectEquals (sh.fade, 500);
-        expectEquals (juce::String (lengthChoiceName (fullLengthChoice)), juce::String ("Entier"));
-        expectEquals (juce::String (lengthChoiceName (freeLengthChoice)), juce::String ("Libre"));
-        expectEquals (lengthChoiceBeats (4), 0.5);
+        expectEquals (juce::String (lengthChoiceName (fullLengthChoice)), juce::String ("Full"));
+        expectEquals (juce::String (lengthChoiceName (freeLengthChoice)), juce::String ("Free"));
+        expectEquals (lengthChoiceBeats (3), 0.5);
+        expectEquals (juce::String (lengthChoiceName (0)), juce::String ("1/32"));
+        expectEquals (lengthChoiceBeats (0), 0.125);
+        expectEquals (lengthChoiceBeats (1), 0.25);
 
         beginTest ("debut decale, duree libre en ms, courbes de fondu");
         {
@@ -726,8 +750,49 @@ public:
             expectWithinAbsoluteError (fadeCurveGain (curveSlow, 0.5f), 0.875f, 1e-6f);
             expectEquals (fadeCurveGain (curveFast, 1.0f), 1.0f);
             expectEquals (fadeCurveGain (curveSlow, 0.0f), 0.0f);
+            expectWithinAbsoluteError (fadeCurveGain (-0.5f, 0.5f), 0.25f, 1e-6f);   // courbe libre : x^2
+            expectWithinAbsoluteError (fadeCurveGain (0.5f, 0.5f), 0.75f, 1e-6f);    // 1 - (1-x)^2
             expect (ShapeSettings {}.isNeutral());
             expect (! st.isNeutral());
+        }
+
+        beginTest ("editeur de forme : valeurs de note");
+        expectEquals (noteValueLabel (2), juce::String ("1/16"));
+        expectEquals (noteValueLabel (6), juce::String ("3/16"));
+        expectEquals (noteValueLabel (8), juce::String ("1/4"));
+        expectEquals (noteValueLabel (32), juce::String ("1 bar"));
+        expectEquals (noteValueLabel (64), juce::String ("2 bars"));
+        expectEquals (ShapeWaveView::nearestTempoChoice (0.13), 0);   // 1/32
+        expectEquals (ShapeWaveView::nearestTempoChoice (0.26), 1);   // 1/16
+        expectEquals (ShapeWaveView::nearestTempoChoice (1.1), 5);    // 1/4
+        expectEquals (ShapeWaveView::nearestTempoChoice (9.0), 7);    // 1 bar
+
+        beginTest ("attaque");
+        {
+            ShapeSettings st;
+            st.attackMs = 10.0;                          // 480 echantillons
+            expect (! st.isNeutral());
+            sh = makeVoiceShape (st, 120.0, 48000.0, 48000.0, 48000, 1.0);
+            expectEquals (sh.fadeIn, 480);
+            expect (sh.changesSound());
+            st.lengthMs = 5.0;                           // attaque plus longue que le son : bornee
+            sh = makeVoiceShape (st, 120.0, 48000.0, 48000.0, 48000, 1.0);
+            expect (sh.fadeIn <= sh.length);
+
+            LaneExport lane;
+            auto data = new SampleData();
+            data->sampleRate = 48000.0;
+            data->buffer.setSize (1, 4800);
+            for (int i = 0; i < 4800; ++i)
+                data->buffer.setSample (0, i, 1.0f);
+            lane.sample = data;
+            lane.shape.attackMs = 10.0;
+            expect (lane.isShaped (120.0));
+            const auto out = renderShapedSample (lane, 120.0);
+            expectEquals (out.getNumSamples(), 4800);
+            expect (out.getSample (0, 0) < 0.01f, "l'export commence en silence");
+            expectWithinAbsoluteError (out.getSample (0, 240), 0.5f, 0.01f);   // milieu de l'attaque
+            expectWithinAbsoluteError (out.getSample (0, 1000), 1.0f, 1e-6f);
         }
 
         beginTest ("sample exporte : debut, duree et courbe appliques");
@@ -760,13 +825,13 @@ public:
         beginTest ("duree et fondu dans le plugin (kick qui s'arrete a la moitie du temps)");
         {
             DovakyBeatProcessor proc;
-            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+            exactLevels (proc);   // niveaux exacts
             FakeHead head;
             head.playing = false;
             proc.setPlayHead (&head);
             proc.prepareToPlay (48000.0, 512);
             expect (proc.loadSample (0, writeTestSample (dir, "long.wav", 48000, 0.5f, false)));
-            setParam (proc, "l1_len", 4.0f);              // 1/2 temps
+            setParam (proc, "l1_len", 3.0f);              // 1/2 temps
 
             auto hit = [&]
             {
@@ -787,7 +852,7 @@ public:
             expectWithinAbsoluteError (out.getSample (0, 9000), 0.25f, 1e-3f);   // milieu du fondu
             expectWithinAbsoluteError (out.getSample (0, 12100), 0.0f, 1e-6f);
 
-            setParam (proc, "l1_curve", (float) curveSlow);
+            setParam (proc, "l1_fcurve", 100.0f);
             out = hit();
             expectWithinAbsoluteError (out.getSample (0, 9000), 0.5f * 0.875f, 1e-3f);   // courbe lente : tient plus longtemps
 
@@ -802,16 +867,25 @@ public:
             out = hit();
             expectWithinAbsoluteError (out.getSample (0, 100), 0.5f, 1e-3f);
             expectWithinAbsoluteError (out.getSample (0, 600), 0.0f, 1e-6f);
+            setParam (proc, "l1_start", 0.0f);
+            setParam (proc, "l1_attack", 10.0f);             // 10 ms = 480 echantillons
+            out = hit();
+            expect (out.getSample (0, 0) < 0.01f, "l'attaque part du silence");
+            expectWithinAbsoluteError (out.getSample (0, 240), 0.25f, 0.01f);
+            expectWithinAbsoluteError (out.getSample (0, 1000), 0.5f, 1e-3f);
+            setParam (proc, "l1_attack", 0.0f);
+            setParam (proc, "l1_start", 990.0f);
+
             const auto st = proc.getShapeSettings (0);
             expectWithinAbsoluteError (st.startMs, 990.0, 0.5);
             expectWithinAbsoluteError (st.lengthMs, 100.0, 0.5);
-            expectEquals (st.curve, (int) curveSlow);
+            expectWithinAbsoluteError (st.curve, curveSlow, 1e-6f);
         }
 
         beginTest ("boucle sur 1 mesure / 4 mesures");
         {
             DovakyBeatProcessor proc;
-            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+            exactLevels (proc);   // niveaux exacts
             FakeHead head;
             proc.setPlayHead (&head);
             proc.prepareToPlay (48000.0, 512);
@@ -868,7 +942,7 @@ public:
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
             expectEquals (res.numTracks, 1);
-            expect (res.sampleFiles[0].getFileName().contains ("(forme)"));
+            expect (res.sampleFiles[0].getFileName().contains ("(shaped)"));
             std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (res.sampleFiles[0]));
             expect (reader != nullptr);
             if (reader != nullptr)
@@ -949,7 +1023,7 @@ public:
         beginTest ("fleches et hasard restent dans le pack");
         {
             DovakyBeatProcessor proc;
-            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+            exactLevels (proc);   // niveaux exacts
             auto& db = proc.getDatabase();
             db.addFolder (dir.getChildFile ("Splice"));
             db.scanNow();
@@ -1110,7 +1184,7 @@ public:
         beginTest ("le kick joue vraiment a la bonne hauteur");
         {
             DovakyBeatProcessor proc;
-            proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+            exactLevels (proc);   // niveaux exacts
             FakeHead head;
             head.playing = false;
             proc.setPlayHead (&head);
@@ -1185,7 +1259,7 @@ public:
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
             if (res.sampleFiles.size() == 1)
-                expect (res.sampleFiles[0].getFileName().contains (fr ("(accordé)")), res.sampleFiles[0].getFileName());
+                expect (res.sampleFiles[0].getFileName().contains ("(tuned)"), res.sampleFiles[0].getFileName());
         }
 
         dir.deleteRecursively();
@@ -1385,7 +1459,7 @@ public:
 
         beginTest ("plugin : chaque 1/16 joue sa tranche, au tempo du projet");
         DovakyBeatProcessor proc;
-        proc.apvts.getParameter ("normalize")->setValueNotifyingHost (0.0f);   // niveaux exacts
+        exactLevels (proc);   // niveaux exacts
         FakeHead head;
         proc.setPlayHead (&head);
         proc.prepareToPlay (48000.0, 512);
@@ -1618,7 +1692,7 @@ static int snapshot (const juce::File& png, SnapshotView view)
     proc.setSamePack (0, true);
     proc.setTuned (0, true);
     proc.setFilter (1, "punchy");
-    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 4.0f }, { "l1_fade", 30.0f }, { "l1_start", 8.0f }, { "l1_curve", (float) curveFast },
+    for (auto [id, value] : { std::pair<const char*, float> { "l1_len", 3.0f }, { "l1_fade", 30.0f }, { "l1_start", 8.0f }, { "l1_fcurve", -100.0f }, { "l1_attack", 3.0f },
                               { "key", 20.0f } })
     {
         auto* param = proc.apvts.getParameter (id);

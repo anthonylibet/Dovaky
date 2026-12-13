@@ -14,14 +14,14 @@ namespace dovaky
 
     LibraryPanel::LibraryPanel (SampleDatabase& db) : database (db)
     {
-        title.setText (fr ("Bibliothèque de sons"), juce::dontSendNotification);
+        title.setText (fr ("Sample library"), juce::dontSendNotification);
         styleLabel (title, 20.0f, colours::text, true);
         addAndMakeVisible (title);
 
-        help.setText (fr ("Le plugin analyse tes dossiers (Splice par défaut) et trie les one-shots (batterie, basses, voix) : kick, clap, snare, "
-                          "hats, percs, 808… Les boucles sont ignorées. Pour les sons téléchargés avec l'app Splice, il reprend "
-                          "les tags et le genre de Splice ; sinon il déduit le style du nom de la banque. Rescan automatique "
-                          "toutes les 30 s : un son téléchargé dans Splice apparaît tout seul."),
+        help.setText (fr ("The plugin scans your folders (Splice by default) and sorts the one-shots (drums, bass, vocals): kick, clap, snare, "
+                          "hats, percs, 808… and the drum / top loops for LOOP mode. For sounds downloaded with the Splice app it uses "
+                          "Splice's tags and genre; otherwise it guesses the style from the pack name. Automatic rescan "
+                          "every 30 s: a sound downloaded in Splice shows up by itself."),
                       juce::dontSendNotification);
         styleLabel (help, 13.0f, colours::textDim);
         addAndMakeVisible (help);
@@ -32,14 +32,14 @@ namespace dovaky
         progress.setColour (juce::ProgressBar::foregroundColourId, colours::accent);
         progress.setColour (juce::ProgressBar::backgroundColourId, colours::panelLight);
 
-        foldersTitle.setText ("DOSSIERS", juce::dontSendNotification);
+        foldersTitle.setText ("FOLDERS", juce::dontSendNotification);
         styleLabel (foldersTitle, 11.5f, colours::textDim, true);
         addAndMakeVisible (foldersTitle);
 
-        addButton.setButtonText (fr ("+ Ajouter un dossier"));
+        addButton.setButtonText (fr ("+ Add a folder"));
         addButton.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> (fr ("Choisis un dossier de samples (ex : ton dossier Splice)"),
+            chooser = std::make_unique<juce::FileChooser> (fr ("Choose a sample folder (e.g. your Splice folder)"),
                                                            juce::File::getSpecialLocation (juce::File::userHomeDirectory));
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
                                   [this] (const juce::FileChooser& fc)
@@ -50,8 +50,8 @@ namespace dovaky
         };
         addAndMakeVisible (addButton);
 
-        spliceFolderButton.setButtonText (fr ("Chercher Splice"));
-        spliceFolderButton.setTooltip (fr ("Ajoute ~/Splice ou Documents/Splice s'ils existent"));
+        spliceFolderButton.setButtonText (fr ("Find Splice"));
+        spliceFolderButton.setTooltip (fr ("Adds ~/Splice or Documents/Splice if they exist"));
         spliceFolderButton.onClick = [this]
         {
             for (auto& f : SampleDatabase::defaultSpliceFolders())
@@ -60,18 +60,18 @@ namespace dovaky
         };
         addAndMakeVisible (spliceFolderButton);
 
-        rescanButton.setButtonText ("Analyser maintenant");
+        rescanButton.setButtonText ("Scan now");
         rescanButton.onClick = [this] { database.rescan(); };
         addAndMakeVisible (rescanButton);
 
         styleLabel (spliceLabel, 13.0f, colours::text);
         addAndMakeVisible (spliceLabel);
-        spliceDbButton.setButtonText (fr ("Choisir sounds.db…"));
-        spliceDbButton.setTooltip (fr ("Base de l'app Splice (tags, genres). Trouvée automatiquement en général ; "
-                                       "sinon : Splice > Préférences > Télécharger les logs, puis users/default/<toi>/sounds.db"));
+        spliceDbButton.setButtonText (fr ("Choose sounds.db…"));
+        spliceDbButton.setTooltip (fr ("Splice app database (tags, genres). Usually found automatically; "
+                                       "otherwise: Splice > Preferences > Download logs, then users/default/<you>/sounds.db"));
         spliceDbButton.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> (fr ("Base Splice (sounds.db)"),
+            chooser = std::make_unique<juce::FileChooser> (fr ("Splice database (sounds.db)"),
                                                            juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.db");
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                                   [this] (const juce::FileChooser& fc)
@@ -82,14 +82,14 @@ namespace dovaky
         };
         addAndMakeVisible (spliceDbButton);
 
-        claudeLabel.setText (fr ("Banques sans style : Claude peut les deviner d'après leur nom. Seuls les noms des banques "
-                                 "sont envoyés, avec ta clé API Anthropic (stockée sur cet ordinateur)."),
+        claudeLabel.setText (fr ("Packs without a style: Claude can guess them from their names. Only the pack names "
+                                 "are sent, with your Anthropic API key (stored on this computer)."),
                              juce::dontSendNotification);
         styleLabel (claudeLabel, 13.0f, colours::textDim);
         addAndMakeVisible (claudeLabel);
 
         apiKey.setPasswordCharacter ((juce::juce_wchar) 0x2022);
-        apiKey.setTextToShowWhenEmpty (fr ("Clé API Anthropic (sk-ant-…)"), colours::textDim);
+        apiKey.setTextToShowWhenEmpty (fr ("Anthropic API key (sk-ant-…)"), colours::textDim);
         apiKey.setText (database.getSettings().getValue ("claudeKey"), juce::dontSendNotification);
         apiKey.setFont (juce::Font (juce::FontOptions (13.0f)));
         addAndMakeVisible (apiKey);
@@ -135,14 +135,14 @@ namespace dovaky
         for (auto& folder : database.getFolders())
         {
             auto* l = folderLabels.add (new juce::Label());
-            l->setText (folder.getFullPathName() + (folder.isDirectory() ? "" : fr ("   (introuvable)")), juce::dontSendNotification);
+            l->setText (folder.getFullPathName() + (folder.isDirectory() ? "" : fr ("   (not found)")), juce::dontSendNotification);
             l->setFont (juce::Font (juce::FontOptions (13.0f)));
             l->setColour (juce::Label::textColourId, folder.isDirectory() ? colours::text : juce::Colour (0xffff6b6b));
             l->setColour (juce::Label::backgroundColourId, colours::panelLight);
             l->setMinimumHorizontalScale (0.6f);
             addAndMakeVisible (l);
 
-            auto* b = removeButtons.add (new IconButton (IconButton::Icon::close, fr ("Retirer ce dossier")));
+            auto* b = removeButtons.add (new IconButton (IconButton::Icon::close, fr ("Remove this folder")));
             b->onClick = [this, folder] { database.removeFolder (folder); };
             addAndMakeVisible (b);
         }
@@ -151,7 +151,7 @@ namespace dovaky
         juce::String text;
         if (database.getFolders().isEmpty())
         {
-            text = fr ("Aucun dossier : ajoute ton dossier Splice.");
+            text = fr ("No folder: add your Splice folder.");
         }
         else
         {
@@ -164,25 +164,25 @@ namespace dovaky
             if (s.loops > 0)
                 text << fr ("  ·  ") << s.loops << " loops";
             if (s.total > 0)
-                text << "\n" << s.withStyle * 100 / s.total << fr (" % avec un style  ·  ") << s.fromSplice
-                     << fr (" tagués par Splice  ·  ") << s.packs << " banques";
+                text << "\n" << s.withStyle * 100 / s.total << fr (" % with a style  ·  ") << s.fromSplice
+                     << fr (" tagged by Splice  ·  ") << s.packs << " packs";
             if (database.isScanning())
-                text << fr ("\nAnalyse en cours…");
+                text << fr ("\nScanning…");
         }
         counts.setText (text, juce::dontSendNotification);
 
         if (s.spliceDatabase.existsAsFile())
-            spliceLabel.setText (fr ("Base Splice : ") + juce::String (s.spliceEntries) + fr (" sons connus  —  ")
+            spliceLabel.setText (fr ("Splice database: ") + juce::String (s.spliceEntries) + fr (" known sounds  —  ")
                                      + s.spliceDatabase.getFullPathName(), juce::dontSendNotification);
         else
             spliceLabel.setText (s.spliceError.isNotEmpty() ? s.spliceError
-                                                            : fr ("Base Splice (sounds.db) non trouvée : styles déduits des noms de banques."),
+                                                            : fr ("Splice database (sounds.db) not found: styles guessed from pack names."),
                                  juce::dontSendNotification);
 
         const bool running = database.isClaudeRunning();
         claudeButton.setEnabled (! running && s.packsWithoutStyle > 0);
-        claudeButton.setButtonText (running ? fr ("Claude travaille…")
-                                            : fr ("Deviner avec Claude (") + juce::String (s.packsWithoutStyle) + " banques)");
+        claudeButton.setButtonText (running ? fr ("Claude is working…")
+                                            : fr ("Guess with Claude (") + juce::String (s.packsWithoutStyle) + " packs)");
         claudeStatus.setText (database.getClaudeStatus(), juce::dontSendNotification);
 
         resized();

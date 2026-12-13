@@ -58,7 +58,8 @@ namespace dovaky
         juce::TooltipWindow tooltips { this, 600 };
 
         juce::Label transport;
-        juce::TextButton randomKitButton, settingsButton;
+        IconButton randomKitButton { IconButton::Icon::dice, "New sounds (in each track's style) for every unlocked track" };
+        juce::TextButton settingsButton;
         juce::Slider swing;
         juce::Label swingLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swingAttachment;
@@ -71,8 +72,6 @@ namespace dovaky
         juce::TextButton copyBarButton, clearButton;
 
         juce::Label keyLabel, keyStatus;
-        juce::TextButton normalizeButton;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeAttachment;
         juce::ComboBox keyBox;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment;
         int currentBar = 0;
