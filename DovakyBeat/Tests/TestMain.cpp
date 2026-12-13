@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "ShapePanel.h"
+#include "StylePicker.h"
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
 #include "Patterns.h"
@@ -1939,7 +1940,35 @@ static juce::File writeSyntheticHit (const juce::File& dir, const juce::String& 
     return file;
 }
 
-enum class SnapshotView { main, library, shape };
+enum class SnapshotView { main, library, shape, styles };
+
+/** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
+static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
+{
+    const std::vector<std::pair<juce::String, int>> styles = {
+        { "tech house", 412 }, { "house", 388 }, { "techno", 301 }, { "deep house", 164 }, { "afro house", 122 },
+        { "melodic techno", 97 }, { "minimal techno", 61 }, { "uk garage", 58 }, { "amapiano", 44 }, { "hard techno", 39 },
+        { "nu disco", 31 }, { "bass house", 28 }, { "progressive house", 22 }, { "trap", 356 }, { "hip hop", 298 },
+        { "drill", 87 }, { "boom bap", 66 }, { "lo-fi hip hop", 59 }, { "r&b", 41 }, { "reggaeton", 35 }, { "future bass", 29 },
+        { "pop", 143 }, { "edm", 121 }, { "afropop & afrobeats", 76 }, { "future house", 48 }, { "trance", 33 },
+        { "drum and bass", 131 }, { "dubstep", 84 }, { "breakbeat", 47 }, { "jungle", 25 }, { "ambient", 38 },
+        { "synthwave", 27 }, { "downtempo", 24 }, { "funk", 19 }, { "rock", 15 }, { "cinematic", 21 } };
+    std::vector<SampleDatabase::StyleFamilyCount> result;
+    for (auto& family : styleFamilies())
+    {
+        SampleDatabase::StyleFamilyCount f;
+        f.family = family;
+        for (auto& st : styles)
+            if (styleFamily (st.first) == family)
+            {
+                f.styles.push_back (st);
+                f.count += st.second;
+            }
+        if (f.count > 0)
+            result.push_back (f);
+    }
+    return result;
+}
 
 static int snapshot (const juce::File& png, SnapshotView view)
 {
@@ -2009,6 +2038,18 @@ static int snapshot (const juce::File& png, SnapshotView view)
         juce::Graphics g (image);
         g.addTransform (juce::AffineTransform::scale (2.0f));
         editor->paintEntireComponent (g, true);
+        if (view == SnapshotView::styles)
+        {
+            // Le panneau des styles ouvert sous le menu de style de la piste Kick
+            g.fillAll (juce::Colours::black.withAlpha (0.35f));
+            StylePicker picker (sampleStyleFamilies(), 3512, "tech house", laneColour (0), fr ("Style  \xc2\xb7  Kick"));
+            picker.setTopLeftPosition (150, 140);
+            g.setColour (juce::Colours::black.withAlpha (0.5f));
+            g.fillRoundedRectangle (picker.getBounds().toFloat().expanded (6.0f).translated (0.0f, 6.0f), 14.0f);
+            g.reduceClipRegion (picker.getBounds());
+            g.setOrigin (picker.getPosition());
+            picker.paintEntireComponent (g, true);
+        }
     }
     juce::PNGImageFormat format;
     png.deleteFile();
@@ -2026,6 +2067,7 @@ int main (int argc, char** argv)
     {
         const juce::String mode (argv[1]);
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
+                                                             : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape
                                                                                           : SnapshotView::main);
     }

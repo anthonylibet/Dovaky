@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "Look.h"
 #include "ShapePanel.h"
+#include "StylePicker.h"
 
 namespace dovaky
 {
@@ -64,6 +65,7 @@ namespace dovaky
         void rebuildCategories();
         bool categoriesForLoop = false;
         void openFilter();
+        void openStylePicker();
         void updateTuneButton();
 
         DovakyBeatProcessor& processor;
@@ -71,7 +73,8 @@ namespace dovaky
         const juce::Colour colour;
         bool dragHover = false;
 
-        juce::ComboBox category, style;
+        juce::ComboBox category;
+        StyleBox style;   // ouvre le grand panneau des styles
         juce::Label sampleName, position;
         IconButton prev { IconButton::Icon::previous, "Previous sample" },
                    next { IconButton::Icon::next,     "Next sample" },

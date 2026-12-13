@@ -49,6 +49,7 @@ set(DOVAKY_SOURCES
     Source/PluginEditor.cpp
     Source/LaneComponent.cpp
     Source/LibraryPanel.cpp
+    Source/StylePicker.cpp
     Source/ShapePanel.cpp
     Source/Tuning.cpp
     Source/Look.cpp)

@@ -290,6 +290,27 @@ namespace dovaky
         juce::CallOutBox::launchAsynchronously (std::move (popup), filterButton.getScreenBounds(), nullptr);
     }
 
+    void LaneComponent::openStylePicker()
+    {
+        const bool loop = processor.isLoopMode (lane);
+        const int category = processor.getCategory (lane);
+        auto& db = processor.getDatabase();
+        auto picker = std::make_unique<StylePicker> (db.getStyleFamilies (category, loop), db.getFiles (category, {}, {}, {}, loop).size(),
+                                                     processor.getStyle (lane), colour,
+                                                     fr ("Style  \xc2\xb7  ") + processor.getLaneName (lane) + (loop ? " loops" : ""));
+        juce::Component::SafePointer<LaneComponent> safe (this);
+        picker->onPick = [safe] (const juce::String& filter)
+        {
+            if (safe == nullptr)
+                return;
+            safe->processor.setStyle (safe->lane, filter);
+            safe->processor.randomSample (safe->lane);
+            safe->refresh();
+        };
+        auto* top = getTopLevelComponent();
+        juce::CallOutBox::launchAsynchronously (std::move (picker), top->getLocalArea (this, style.getBounds()), top);
+    }
+
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
         : processor (p), lane (laneIndex), colour (laneColour (laneIndex)), thumbnail (p, laneIndex), grid (p, laneIndex)
     {
@@ -302,6 +323,7 @@ namespace dovaky
         addAndMakeVisible (category);
 
         style.setTooltip (fr ("Style: Splice tags, or guessed from the pack name"));
+        style.onOpen = [this] { openStylePicker(); };
         style.onChange = [this]
         {
             const int index = style.getSelectedItemIndex();
