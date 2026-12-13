@@ -109,40 +109,84 @@ namespace dovaky
             return -1;
         }
 
-        struct StyleAlias { const char* match; const char* canonical; };
+        /** Familles et styles de Splice (splice.com/sounds/genres), dans leur ordre et avec leurs noms.
+            Les styles hors Splice (Hardcore, Electro House) sont ranges dans la famille la plus proche.
+            Le style canonique est le nom en minuscules ("tech house"). */
+        const std::vector<std::pair<const char*, std::vector<const char*>>>& familyTable()
+        {
+            static const std::vector<std::pair<const char*, std::vector<const char*>>> table = {
+                { "Hip Hop / R&B", { "Hip Hop", "Trap", "R&B", "Pluggnb", "Rage", "Drill", "UK Drill", "Lo-Fi Hip Hop",
+                                     "Boom Bap", "Brazilian Funk", "Soul", "Neo Soul", "Future Soul", "Reggaeton",
+                                     "Dancehall", "Jersey Club", "Moombahton", "Future Bass", "Glitch Hop" } },
+                { "House / Techno", { "Techno", "House", "Tech House", "Deep House", "Nu Disco", "Afro House", "Amapiano",
+                                      "Disco", "Electro", "Minimal Techno", "Dub Techno", "Hard Techno", "UK Garage",
+                                      "Speed Garage", "Rave", "Melodic Techno", "French House", "Acid House", "Bass House",
+                                      "Progressive House", "Melodic House", "Big Room House", "Hardstyle", "Hardcore" } },
+                { "Pop / EDM", { "Pop", "EDM", "Indie Pop", "Afropop & Afrobeats", "Hyperpop", "Synth-Pop", "K-Pop",
+                                 "Bedroom Pop", "Dream Pop", "Drift Phonk", "Trap EDM", "Trance", "Psytrance", "Eurodance",
+                                 "Future House", "Fidget House", "Tropical House", "Electro House" } },
+                { "Bass Music", { "Drum and Bass", "Jungle", "Jump Up DnB", "Drumstep", "Breakbeat", "Dubstep",
+                                  "Tearout Dubstep", "Grime", "Leftfield Bass" } },
+                { "Electronic", { "Downtempo", "Ambient", "Synthwave", "Chillout", "Indie Electronic", "Chillwave", "IDM",
+                                  "Experimental", "Industrial", "Chiptune", "Trip Hop", "Footwork" } },
+                { "Live Sounds", { "Rock", "Indie Rock", "Indie Dance", "Jazz", "Blues", "Gospel", "Heavy Metal", "Funk",
+                                   "Dub", "Reggae", "Afrobeat", "Folk", "Country", "Classical", "Shoegaze", "Emo", "Punk",
+                                   "Post-Punk", "Bossa Nova", "Cumbia", "Salsa", "Flamenco", "Samba" } },
+                { "Global", { "African", "Asian", "Brazilian", "Caribbean", "Indian", "Latin American", "Middle Eastern",
+                              "South Asian" } },
+                { "Cinematic / FX", { "Cinematic", "Game Audio" } },
+            };
+            return table;
+        }
 
-        /** Alias et graphies courantes -> style canonique. Les plus longs d'abord. */
+        struct StyleAlias { juce::String match, canonical; };
+
+        /** Alias et graphies courantes -> style canonique (chaque style se reconnait aussi a son propre nom).
+            Tries du plus long au plus court : "tech house" est reconnu avant "house". */
         const std::vector<StyleAlias>& styleAliases()
         {
-            static const std::vector<StyleAlias> aliases = {
-                { "melodic techno", "melodic techno" }, { "hard techno", "hard techno" }, { "minimal techno", "minimal techno" },
-                { "industrial techno", "hard techno" }, { "peak time", "techno" }, { "acid techno", "techno" },
-                { "tech house", "tech house" }, { "deep house", "deep house" }, { "afro house", "afro house" },
-                { "progressive house", "progressive house" }, { "electro house", "electro house" }, { "future house", "future house" },
-                { "bass house", "bass house" }, { "big room", "big room house" }, { "tropical house", "tropical house" },
-                { "acid house", "acid house" }, { "jackin", "house" }, { "garage house", "house" },
-                { "drum and bass", "drum and bass" }, { "drum n bass", "drum and bass" }, { "drum & bass", "drum and bass" },
-                { "dnb", "drum and bass" }, { "d&b", "drum and bass" }, { "liquid", "drum and bass" }, { "neurofunk", "drum and bass" },
-                { "uk garage", "uk garage" }, { "ukg", "uk garage" }, { "2 step", "uk garage" }, { "2step", "uk garage" },
-                { "uk drill", "drill" }, { "ny drill", "drill" }, { "drill", "drill" },
-                { "lo fi", "lo-fi hip hop" }, { "lofi", "lo-fi hip hop" }, { "lo-fi", "lo-fi hip hop" },
-                { "boom bap", "boom bap" }, { "boombap", "boom bap" }, { "hip hop", "hip hop" }, { "hiphop", "hip hop" },
-                { "hip-hop", "hip hop" }, { "rap", "hip hop" }, { "trap", "trap" }, { "phonk", "phonk" }, { "rage", "trap" },
-                { "r&b", "r&b" }, { "rnb", "r&b" }, { "r n b", "r&b" },
-                { "afrobeats", "afrobeats" }, { "afrobeat", "afrobeats" }, { "afro", "afrobeats" }, { "amapiano", "amapiano" },
-                { "reggaeton", "reggaeton" }, { "dembow", "reggaeton" }, { "dancehall", "dancehall" }, { "baile funk", "baile funk" },
-                { "funk carioca", "baile funk" }, { "jersey club", "jersey club" }, { "footwork", "footwork" }, { "juke", "footwork" },
-                { "future bass", "future bass" }, { "dubstep", "dubstep" }, { "riddim", "dubstep" }, { "brostep", "dubstep" },
-                { "trance", "trance" }, { "psytrance", "psytrance" }, { "psy trance", "psytrance" }, { "hardstyle", "hardstyle" },
-                { "hardcore", "hardcore" }, { "gabber", "hardcore" }, { "breakbeat", "breakbeat" }, { "breaks", "breakbeat" },
-                { "jungle", "jungle" }, { "electro", "electro" }, { "edm", "edm" }, { "festival", "edm" },
-                { "nu disco", "nu-disco" }, { "nu-disco", "nu-disco" }, { "disco", "disco" }, { "funk", "funk" }, { "soul", "soul" },
-                { "synthwave", "synthwave" }, { "retrowave", "synthwave" }, { "pop", "pop" }, { "k-pop", "pop" }, { "kpop", "pop" },
-                { "ambient", "ambient" }, { "cinematic", "cinematic" }, { "trip hop", "trip hop" }, { "downtempo", "downtempo" },
-                { "garage", "uk garage" }, { "grime", "grime" }, { "house", "house" }, { "techno", "techno" }, { "minimal", "minimal techno" },
-                { "latin", "latin" }, { "jazz", "jazz" }, { "rock", "rock" }, { "indie", "indie dance" }, { "idm", "idm" },
-                { "experimental", "experimental" }, { "glitch", "experimental" }, { "industrial", "industrial" },
-            };
+            static const std::vector<StyleAlias> aliases = []
+            {
+                std::vector<StyleAlias> list = {
+                    // Hip Hop / R&B
+                    { "hiphop", "hip hop" }, { "rap", "hip hop" }, { "rnb", "r&b" }, { "r n b", "r&b" }, { "r b", "r&b" },
+                    { "plugg", "pluggnb" }, { "plug n b", "pluggnb" }, { "ny drill", "drill" }, { "lo fi", "lo-fi hip hop" },
+                    { "lofi", "lo-fi hip hop" }, { "lo fi hip hop", "lo-fi hip hop" }, { "boombap", "boom bap" },
+                    { "baile funk", "brazilian funk" }, { "funk carioca", "brazilian funk" }, { "funk brasileiro", "brazilian funk" },
+                    { "neosoul", "neo soul" }, { "dembow", "reggaeton" }, { "moombah", "moombahton" },
+                    // House / Techno
+                    { "peak time", "techno" }, { "acid techno", "techno" }, { "industrial techno", "hard techno" },
+                    { "minimal", "minimal techno" }, { "jackin", "house" }, { "garage house", "house" }, { "nudisco", "nu disco" },
+                    { "ukg", "uk garage" }, { "2 step", "uk garage" }, { "2step", "uk garage" }, { "garage", "uk garage" },
+                    { "big room", "big room house" }, { "melodic house & techno", "melodic techno" }, { "gabber", "hardcore" },
+                    { "afro tech", "afro house" },
+                    // Pop / EDM
+                    { "afrobeats", "afropop & afrobeats" }, { "afropop", "afropop & afrobeats" }, { "afro pop", "afropop & afrobeats" },
+                    { "afropop afrobeats", "afropop & afrobeats" }, { "afro", "afropop & afrobeats" },
+                    { "synthpop", "synth-pop" }, { "kpop", "k-pop" }, { "phonk", "drift phonk" }, { "festival", "edm" },
+                    { "psy trance", "psytrance" }, { "goa", "psytrance" },
+                    // Bass Music
+                    { "drum n bass", "drum and bass" }, { "drum & bass", "drum and bass" }, { "dnb", "drum and bass" },
+                    { "d&b", "drum and bass" }, { "liquid", "drum and bass" }, { "neurofunk", "drum and bass" },
+                    { "jump up", "jump up dnb" }, { "breaks", "breakbeat" }, { "riddim", "dubstep" }, { "brostep", "dubstep" },
+                    { "tearout", "tearout dubstep" },
+                    // Electronic
+                    { "chill out", "chillout" }, { "chill", "chillout" }, { "glitch", "experimental" }, { "juke", "footwork" },
+                    { "8 bit", "chiptune" }, { "8bit", "chiptune" }, { "retrowave", "synthwave" }, { "triphop", "trip hop" },
+                    // Live Sounds
+                    { "metal", "heavy metal" }, { "post punk", "post-punk" }, { "indie", "indie dance" }, { "orchestral", "classical" },
+                    // Global
+                    { "latin", "latin american" }, { "arabic", "middle eastern" }, { "bollywood", "indian" },
+                    // Cinematic / FX
+                    { "trailer", "cinematic" }, { "video game", "game audio" },
+                };
+                for (auto& [family, styles] : familyTable())
+                    for (auto* style : styles)
+                        list.push_back ({ juce::String (style).toLowerCase(), juce::String (style).toLowerCase() });
+                std::stable_sort (list.begin(), list.end(), [] (const StyleAlias& x, const StyleAlias& y)
+                                  { return x.match.length() > y.match.length(); });
+                return list;
+            }();
             return aliases;
         }
 
@@ -374,33 +418,12 @@ namespace dovaky
         static const juce::StringArray styles = []
         {
             juce::StringArray s;
-            for (auto& a : styleAliases())
-                s.addIfNotAlreadyThere (a.canonical);
-            s.sort (true);
+            for (auto& [family, styles] : familyTable())
+                for (auto* style : styles)
+                    s.add (juce::String (style).toLowerCase());
             return s;
         }();
         return styles;
-    }
-
-    namespace
-    {
-        const std::vector<std::pair<const char*, std::vector<const char*>>>& familyTable()
-        {
-            static const std::vector<std::pair<const char*, std::vector<const char*>>> table = {
-                { "House", { "house", "deep house", "tech house", "afro house", "progressive house", "electro house",
-                             "future house", "bass house", "big room house", "tropical house", "acid house" } },
-                { "Techno", { "techno", "melodic techno", "hard techno", "minimal techno", "industrial" } },
-                { "Hip-Hop", { "hip hop", "trap", "drill", "boom bap", "lo-fi hip hop", "phonk", "grime" } },
-                { "Bass Music", { "dubstep", "drum and bass", "jungle", "uk garage", "breakbeat", "future bass",
-                                  "footwork", "jersey club" } },
-                { "Afro & Latin", { "afrobeats", "amapiano", "reggaeton", "dancehall", "baile funk", "latin" } },
-                { "Pop, R&B & Soul", { "pop", "r&b", "soul", "funk", "disco", "nu-disco", "jazz", "rock" } },
-                { "EDM & Trance", { "edm", "trance", "psytrance", "hardstyle", "hardcore", "electro", "synthwave",
-                                    "indie dance" } },
-                { "Chill & Experimental", { "ambient", "cinematic", "trip hop", "downtempo", "idm", "experimental" } },
-            };
-            return table;
-        }
     }
 
     const juce::StringArray& styleFamilies()
@@ -420,9 +443,42 @@ namespace dovaky
     {
         for (auto& [family, styles] : familyTable())
             for (auto* s : styles)
-                if (style == s)
+                if (style.equalsIgnoreCase (s))
                     return family;
         return "Other";
+    }
+
+    juce::String styleDisplayName (const juce::String& style)
+    {
+        for (auto& [family, styles] : familyTable())
+            for (auto* s : styles)
+                if (style.equalsIgnoreCase (s))
+                    return s;
+        return style;
+    }
+
+    juce::String migrateStyleFilter (const juce::String& filter)
+    {
+        if (filter.isEmpty())
+            return {};
+        if (filter.startsWith ("family:"))
+        {
+            const auto family = filter.fromFirstOccurrenceOf ("family:", false, false);
+            if (styleFamilies().contains (family))
+                return filter;
+            // Familles des versions precedentes -> familles de Splice
+            static const std::pair<const char*, const char*> renamed[] = {
+                { "House", "House / Techno" }, { "Techno", "House / Techno" }, { "Hip-Hop", "Hip Hop / R&B" },
+                { "Afro & Latin", "Global" }, { "Pop, R&B & Soul", "Pop / EDM" }, { "EDM & Trance", "Pop / EDM" },
+                { "Chill & Experimental", "Electronic" },
+            };
+            for (auto& [from, to] : renamed)
+                if (family == from)
+                    return familyFilter (to);
+            return {};
+        }
+        const auto canonical = canonicalStyle (filter);
+        return canonical.isNotEmpty() ? canonical : filter;
     }
 
     bool styleFilterMatches (const juce::String& filter, const juce::StringArray& styles)
@@ -442,7 +498,7 @@ namespace dovaky
 
     juce::String styleFilterLabel (const juce::String& filter)
     {
-        return filter.startsWith ("family:") ? filter.fromFirstOccurrenceOf ("family:", false, false) : filter;
+        return filter.startsWith ("family:") ? filter.fromFirstOccurrenceOf ("family:", false, false) : styleDisplayName (filter);
     }
 
     juce::String canonicalStyle (const juce::String& text)

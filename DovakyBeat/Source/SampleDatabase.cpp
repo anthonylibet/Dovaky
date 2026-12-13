@@ -9,7 +9,8 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 7;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte
+        constexpr int cacheVersion = 8;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte,
+                                          // 8 : styles de Splice
         constexpr double featureSecondsOneShot = 1.0, featureSecondsLoop = 2.0;
         constexpr double maxLoopSeconds = 40.0;
 
@@ -323,7 +324,7 @@ namespace dovaky
             const auto path = item.file.getFullPathName();
             auto old = oldCache.find (path);
             const bool sameFile = old != oldCache.end() && old->second.modified == item.modified;
-            if (sameFile && ! spliceChanged && ! old->second.needsFeatures)
+            if (sameFile && ! spliceChanged && ! old->second.needsFeatures && ! old->second.staleStyles)
                 newCache[path] = old->second;
             else   // l'empreinte d'un fichier inchange est reprise telle quelle (seuls les tags Splice ont pu changer)
                 newCache[path] = { item.modified, analyse (item.file, item.root, splice,
@@ -535,7 +536,9 @@ namespace dovaky
     {
         if (e.styles.isEmpty())
             if (auto it = packStyles.find (e.pack); it != packStyles.end())
-                e.styles = it->second;
+                for (auto& st : it->second)   // styles donnes par Claude avant le passage aux noms de Splice
+                    if (auto c = canonicalStyle (st); c.isNotEmpty())
+                        e.styles.addIfNotAlreadyThere (c);
     }
 
     //==============================================================================
@@ -767,8 +770,8 @@ namespace dovaky
     {
         const auto json = juce::JSON::parse (dataDirectory.getChildFile ("library.json"));
         const int version = (int) json.getProperty ("version", 0);
-        if (version != cacheVersion && version != 6)
-            return;   // version 6 : tout est repris, il ne manque que la date et l'empreinte (relues au prochain scan)
+        if (version != cacheVersion && version != 6 && version != 7)
+            return;   // versions 6 et 7 : reprises ; le prochain scan refait les styles (et l'empreinte pour la 6)
 
         const juce::ScopedLock sl (lock);
         cacheSpliceStamp = json.getProperty ("spliceStamp", "").toString();
@@ -793,6 +796,7 @@ namespace dovaky
                     for (auto& x : *fa)
                         c.entry.features.push_back ((float) (double) x);
                 c.needsFeatures = version < 7 && c.entry.category >= 0;
+                c.staleStyles = version < 8 && c.entry.category >= 0;
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }

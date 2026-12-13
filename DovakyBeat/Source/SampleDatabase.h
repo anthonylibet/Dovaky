@@ -120,7 +120,7 @@ namespace dovaky
         void applyPackStyles (SampleEntry& e) const;
         void setClaudeStatus (const juce::String& s);
 
-        struct CacheEntry { juce::int64 modified; SampleEntry entry; bool needsFeatures = false; };
+        struct CacheEntry { juce::int64 modified; SampleEntry entry; bool needsFeatures = false, staleStyles = false; };
 
         juce::File dataDirectory;
         std::unique_ptr<juce::PropertiesFile> settings;

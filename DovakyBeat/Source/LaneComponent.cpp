@@ -429,6 +429,17 @@ namespace dovaky
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
     }
 
+    namespace
+    {
+        juce::String displayNames (const juce::StringArray& styles)
+        {
+            juce::StringArray names;
+            for (auto& st : styles)
+                names.add (styleDisplayName (st));
+            return names.joinIntoString (", ");
+        }
+    }
+
     void LaneComponent::rebuildStyles()
     {
         const auto current = processor.getStyle (lane);
@@ -446,7 +457,7 @@ namespace dovaky
             for (auto& [name, count] : f.styles)
             {
                 ids.add (name);
-                labels.add (juce::String (juce::CharPointer_UTF8 ("    \xc2\xb7 ")) + name + "  (" + juce::String (count) + ")");
+                labels.add (juce::String (juce::CharPointer_UTF8 ("    \xc2\xb7 ")) + styleDisplayName (name) + "  (" + juce::String (count) + ")");
             }
         }
         if (current.isNotEmpty() && ! ids.contains (current))
@@ -496,7 +507,7 @@ namespace dovaky
             if (known)
             {
                 tip << "\n" << fr ("Pack: ") << entry.pack;
-                tip << "\n" << fr ("Styles: ") << (entry.styles.isEmpty() ? juce::String ("unknown") : entry.styles.joinIntoString (", "));
+                tip << "\n" << fr ("Styles: ") << (entry.styles.isEmpty() ? juce::String ("unknown") : displayNames (entry.styles));
                 tip << "\n" << fr ("Tags: ") << (entry.tags.isEmpty() ? juce::String ("-") : entry.tags.joinIntoString (", "));
                 tip << "\n" << (entry.source == "splice" ? fr ("Info: Splice app") : fr ("Info: guessed from the name"));
             }

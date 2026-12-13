@@ -141,16 +141,49 @@ public:
         expect (canonicalStyle ("vocal").isEmpty());
 
         beginTest ("familles de styles");
-        expectEquals (styleFamily ("deep house"), juce::String ("House"));
+        expectEquals (styleFamily ("deep house"), juce::String ("House / Techno"));
         expectEquals (styleFamily ("drum and bass"), juce::String ("Bass Music"));
-        expectEquals (styleFamily ("trap"), juce::String ("Hip-Hop"));
+        expectEquals (styleFamily ("trap"), juce::String ("Hip Hop / R&B"));
+        // Rangement de Splice
+        expectEquals (styleFamily ("amapiano"), juce::String ("House / Techno"));
+        expectEquals (styleFamily ("uk garage"), juce::String ("House / Techno"));
+        expectEquals (styleFamily ("hardstyle"), juce::String ("House / Techno"));
+        expectEquals (styleFamily ("future bass"), juce::String ("Hip Hop / R&B"));
+        expectEquals (styleFamily ("reggaeton"), juce::String ("Hip Hop / R&B"));
+        expectEquals (styleFamily ("future house"), juce::String ("Pop / EDM"));
+        expectEquals (styleFamily ("trance"), juce::String ("Pop / EDM"));
+        expectEquals (styleFamily ("footwork"), juce::String ("Electronic"));
+        expectEquals (styleFamily ("indie dance"), juce::String ("Live Sounds"));
+        expectEquals (styleFamily ("latin american"), juce::String ("Global"));
+        expectEquals (styleFamily ("game audio"), juce::String ("Cinematic / FX"));
+        expect (styleFamilies() == juce::StringArray { "Hip Hop / R&B", "House / Techno", "Pop / EDM", "Bass Music", "Electronic",
+                                                        "Live Sounds", "Global", "Cinematic / FX", "Other" });
+        expectEquals (styleDisplayName ("afropop & afrobeats"), juce::String ("Afropop & Afrobeats"));
+        expectEquals (styleDisplayName ("jump up dnb"), juce::String ("Jump Up DnB"));
+        // Genres tels que Splice les ecrit dans sounds.db, et noms de banques
+        expectEquals (canonicalStyle ("tech-house"), juce::String ("tech house"));
+        expectEquals (canonicalStyle ("afropop-afrobeats"), juce::String ("afropop & afrobeats"));
+        expectEquals (canonicalStyle ("Lo-Fi Hip Hop"), juce::String ("lo-fi hip hop"));
+        expectEquals (canonicalStyle ("baile funk"), juce::String ("brazilian funk"));
+        expectEquals (canonicalStyle ("UK Drill"), juce::String ("uk drill"));
+        expectEquals (canonicalStyle ("K-Pop"), juce::String ("k-pop"));
+        expect (detectStyles ("Trap EDM Anthems") == juce::StringArray { "trap edm" });
+        expect (detectStyles ("Dub Techno Textures") == juce::StringArray { "dub techno" });
+        expect (detectStyles ("Melodic House & Techno") == juce::StringArray { "melodic techno" });
+        // Anciens projets
+        expectEquals (migrateStyleFilter ("family:Techno"), familyFilter ("House / Techno"));
+        expectEquals (migrateStyleFilter ("family:Chill & Experimental"), familyFilter ("Electronic"));
+        expectEquals (migrateStyleFilter ("nu-disco"), juce::String ("nu disco"));
+        expectEquals (migrateStyleFilter ("afrobeats"), juce::String ("afropop & afrobeats"));
+        expectEquals (migrateStyleFilter ("family:Inconnue"), juce::String());
         expectEquals (styleFamily ("inconnu"), juce::String ("Other"));
         for (auto& st : knownStyles())
             expect (styleFamily (st) != "Other", st + " sans famille");
-        expect (styleFilterMatches (familyFilter ("House"), { "trap", "afro house" }));
-        expect (! styleFilterMatches (familyFilter ("Techno"), { "afro house" }));
+        expect (styleFilterMatches (familyFilter ("House / Techno"), { "trap", "afro house" }));
+        expect (! styleFilterMatches (familyFilter ("Bass Music"), { "afro house" }));
         expect (styleFilterMatches ("trap", { "trap" }) && styleFilterMatches ({}, {}));
-        expectEquals (styleFilterLabel (familyFilter ("House")), juce::String ("House"));
+        expectEquals (styleFilterLabel (familyFilter ("House / Techno")), juce::String ("House / Techno"));
+        expectEquals (styleFilterLabel ("tech house"), juce::String ("Tech House"));
         expectEquals (juce::String (categoryInfo (catBass).name), juce::String ("Bass"));
         expectEquals (juce::String (categoryInfo (catVocal).label), juce::String ("Vocal"));
 
@@ -332,9 +365,9 @@ public:
             expectEquals (db.getFiles (catHat, {}, "909 open").size(), 0);
             expect (db.getStyles (catKick).front().first == "techno");
             const auto families = db.getStyleFamilies (catKick);
-            expect (! families.empty() && families.front().family == "Techno");
-            expectEquals (db.getFiles (catKick, familyFilter ("Techno")).size(), 1);
-            expectEquals (db.getFiles (catKick, familyFilter ("House")).size(), 0);
+            expect (! families.empty() && families.front().family == "House / Techno");
+            expectEquals (db.getFiles (catKick, familyFilter ("House / Techno")).size(), 1);
+            expectEquals (db.getFiles (catKick, familyFilter ("Hip Hop / R&B")).size(), 0);
 
             beginTest ("styles donnes par Claude pour les banques sans style");
             expect (db.getPacksWithoutStyle() == juce::StringArray { "Mystery Pack" });
@@ -1825,9 +1858,9 @@ public:
             proc.setCategory (2, catTom);                     // aucun tom techno : tous styles
             expectEquals (proc.getStyle (2), juce::String());
             proc.setCategory (2, catKick);
-            proc.setStyle (2, familyFilter ("Techno"));
+            proc.setStyle (2, familyFilter ("House / Techno"));
             proc.setCategory (2, catClap);
-            expectEquals (proc.getStyle (2), familyFilter ("Techno"));
+            expectEquals (proc.getStyle (2), familyFilter ("House / Techno"));
             db.removeFolder (lib);
         }
 

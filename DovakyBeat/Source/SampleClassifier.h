@@ -37,11 +37,17 @@ namespace dovaky
     /** Liste des styles connus (pour l'API Claude et les menus). */
     const juce::StringArray& knownStyles();
 
-    /** Familles de styles, dans l'ordre des menus ("House", "Techno", "Hip-Hop"...). */
+    /** Familles de styles de Splice, dans l'ordre des menus ("Hip Hop / R&B", "House / Techno"...) puis "Other". */
     const juce::StringArray& styleFamilies();
 
-    /** Famille d'un style ("deep house" -> "House"), "Other" si inconnu. */
+    /** Famille d'un style, comme dans Splice ("deep house" -> "House / Techno"), "Other" si inconnu. */
     juce::String styleFamily (const juce::String& style);
+
+    /** Nom d'un style tel que Splice l'ecrit ("tech house" -> "Tech House"). */
+    juce::String styleDisplayName (const juce::String& style);
+
+    /** Filtre de style d'un ancien projet -> filtre actuel (anciennes familles, anciens noms), "" s'il n'existe plus. */
+    juce::String migrateStyleFilter (const juce::String& filter);
 
     /** Filtre de style d'une piste : "" = tous, "family:House" = toute une famille, sinon un style precis. */
     inline juce::String familyFilter (const juce::String& family) { return "family:" + family; }

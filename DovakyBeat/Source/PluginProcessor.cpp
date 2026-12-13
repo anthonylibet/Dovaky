@@ -973,7 +973,7 @@ namespace dovaky
 
             files.set (l, juce::File (e->getStringAttribute ("file")));
             lanes[(size_t) l].filter = e->getStringAttribute ("filter");
-            lanes[(size_t) l].style = e->getStringAttribute ("style");
+            lanes[(size_t) l].style = migrateStyleFilter (e->getStringAttribute ("style"));
             if (const int c = categoryFromId (e->getStringAttribute ("category")); c >= 0)
                 lanes[(size_t) l].category = c;
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
