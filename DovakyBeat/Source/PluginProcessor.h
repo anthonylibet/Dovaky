@@ -107,6 +107,29 @@ namespace dovaky
 
         SampleDatabase& getDatabase() { return *database; }
 
+        //== Section FX (riser, downlifter, impact), calee sur la grille ===============
+        juce::File getFxFile (int slot) const { return fx[(size_t) slot].file; }
+        SampleData::Ptr getFxSample (int slot) const;
+        bool loadFx (int slot, const juce::File& file);
+        /** Sons proposes pour l'emplacement : son type et son filtre de duree (allTypes : tous les FX). */
+        juce::Array<juce::File> fxCandidates (int slot, bool allTypes = false) const;
+        void stepFx (int slot, int delta);
+        void randomFx (int slot);
+        void previewFx (int slot) { fx[(size_t) slot].previewRequest = true; }
+        bool isFxEnabled (int slot) const { return fx[(size_t) slot].enabled.load(); }
+        void setFxEnabled (int slot, bool on) { fx[(size_t) slot].enabled = on; sendChangeMessage(); }
+        float getFxVolumeDb (int slot) const { return fx[(size_t) slot].volumeDb.load(); }
+        void setFxVolumeDb (int slot, float db) { fx[(size_t) slot].volumeDb = db; }
+        /** Pas de la grille (dans le cycle du FX) ou le riser arrive / ou le downlifter et l'impact commencent. */
+        int getFxPosition (int slot) const { return fx[(size_t) slot].position.load(); }
+        void setFxPosition (int slot, int step) { fx[(size_t) slot].position = juce::jlimit (0, maxFxPositionSteps - 1, step); sendChangeMessage(); }
+        int getFxLengthChoice (int slot) const { return fx[(size_t) slot].lengthChoice; }
+        void setFxLengthChoice (int slot, int choice) { fx[(size_t) slot].lengthChoice = juce::jlimit (0, numFxLengthChoices - 1, choice); }
+        /** Calage du FX de l'emplacement au tempo et a la longueur de motif actuels. */
+        FxTiming getFxTiming (int slot) const;
+        /** Position de lecture de l'hote (beats), pour dessiner la tete de lecture. */
+        double getPlayPosition() const { return playPpq.load(); }
+
         //== Accordage sur la tonalite du projet ====================================
         struct TuningInfo
         {
@@ -165,6 +188,25 @@ namespace dovaky
         void timerCallback() override;
         /** Style a garder quand la piste change de type ou de mode (lui, sa famille, ou "" si aucun son). */
         juce::String styleToKeep (const juce::String& style, int category, bool loops) const;
+
+        struct FxSlot
+        {
+            mutable juce::SpinLock lock;          // protege "current"
+            SampleData::Ptr current;
+            LaneEngine engine;                    // thread audio
+            std::atomic<bool> enabled { false }, previewRequest { false };
+            std::atomic<float> volumeDb { 0.0f };
+            std::atomic<int> position { 0 };
+            long long lastCycle = std::numeric_limits<long long>::min();   // thread audio : dernier cycle declenche
+            juce::File file;                      // thread message
+            int lengthChoice = 0;
+        };
+        std::array<FxSlot, numFxTypes> fx;
+        std::atomic<double> playPpq { 0.0 };
+        double lastBlockEndPpq = -1.0;            // thread audio : detecte un saut de la tete de lecture
+        std::array<bool, numFxTypes> fxWasActive {};   // thread audio
+
+        void processFx (juce::AudioBuffer<float>& buffer, bool playing, double ppq, double bpm, bool muteAll);
 
         struct KitSnapshot { std::array<juce::File, numLanes> files; std::array<bool, numLanes> loops {}; };
         std::vector<KitSnapshot> kitHistory;               // thread message, le plus recent a la fin

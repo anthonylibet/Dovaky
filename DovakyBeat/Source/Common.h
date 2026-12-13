@@ -133,6 +133,69 @@ namespace dovaky
     }
 
     /** Un son de la categorie "sampleCategory" convient-il a une piste reglee sur "laneCategory" ? */
+    /** Section FX : les trois emplacements, chacun cale sur la grille. */
+    enum FxType { fxRiser = 0, fxDownlifter, fxImpact, numFxTypes };
+    inline const char* fxTypeName (int type)
+    {
+        static const char* names[numFxTypes] = { "Riser", "Downlifter", "Impact" };
+        return names[juce::jlimit (0, numFxTypes - 1, type)];
+    }
+    /** Le riser se cale par sa fin (il arrive sur la position choisie) ; downlifter et impact par leur debut. */
+    inline bool fxAlignsOnEnd (int type) { return type == fxRiser; }
+
+    /** Calage d'un FX sur la grille, en temps (beats). Le FX revient a chaque cycle : le motif repete
+        autant de fois qu'il faut (1, 2, 4, 8...) pour que le FX tienne sans se chevaucher.
+        - riser : arrive pile sur le pas "positionStep" du cycle (il commence avant, quitte a deborder sur
+          le cycle precedent) ;
+        - downlifter, impact : commencent sur ce pas.
+        Le pas est pris modulo la longueur du cycle (un son plus court raccourcit le cycle). */
+    struct FxTiming
+    {
+        double start = 0.0;    // debut dans le cycle, [0, cycle)
+        double length = 0.0;   // duree du FX
+        double cycle = 0.0;    // longueur du cycle
+        int repeats = 1;       // repetitions du motif par cycle
+    };
+
+    inline FxTiming fxTiming (int type, int positionStep, double fxBeats, int patternSteps)
+    {
+        FxTiming t;
+        const double pattern = juce::jmax (1, patternSteps) * beatsPerStep;
+        while (t.repeats < 64 && t.repeats * pattern < fxBeats - 1.0e-6)
+            t.repeats *= 2;
+        t.cycle = t.repeats * pattern;
+        t.length = fxBeats;
+        const int cycleSteps = t.repeats * juce::jmax (1, patternSteps);
+        const double at = ((positionStep % cycleSteps) + cycleSteps) % cycleSteps * beatsPerStep;
+        double start = fxAlignsOnEnd (type) ? at - fxBeats : at;
+        start = std::fmod (start, t.cycle);
+        if (start < 0.0)
+            start += t.cycle;
+        t.start = start;
+        return t;
+    }
+
+    /** Plus grand pas ou placer un FX (cycle de 64 motifs de 4 mesures). */
+    constexpr int maxFxPositionSteps = 64 * 64;
+
+    /** Filtre de duree des FX, en mesures (0 = toutes) ; un FX y entre si sa duree au tempo du projet est
+        la plus proche de ce choix (bornes a mi-chemin, en echelle log). */
+    constexpr int numFxLengthChoices = 6;
+    inline int fxLengthBarsForChoice (int choice)
+    {
+        static const int bars[numFxLengthChoices] = { 0, 1, 2, 4, 8, 16 };
+        return bars[juce::jlimit (0, numFxLengthChoices - 1, choice)];
+    }
+    inline void fxSecondsRange (int bars, double bpm, double& minSeconds, double& maxSeconds)
+    {
+        minSeconds = maxSeconds = 0.0;
+        if (bars <= 0 || bpm <= 0.0)
+            return;
+        const double seconds = bars * 4.0 * 60.0 / bpm;
+        minSeconds = bars == 1 ? 0.0 : seconds / std::sqrt (2.0);
+        maxSeconds = seconds * std::sqrt (2.0);
+    }
+
     /** "Tous les types" (panneau des styles de toutes les pistes) : tous les sons sauf les FX. */
     constexpr int anyCategory = -1;
 

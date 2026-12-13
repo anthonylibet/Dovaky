@@ -5,6 +5,7 @@
 #include "PluginEditor.h"
 #include "ShapePanel.h"
 #include "StylePicker.h"
+#include "FxPanel.h"
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
 #include "Patterns.h"
@@ -1994,6 +1995,254 @@ public:
 static LoopModeTests loopModeTests;
 
 
+//==============================================================================
+class FxTests : public juce::UnitTest
+{
+public:
+    FxTests() : juce::UnitTest ("FX : riser, downlifter, impact cales sur la grille") {}
+
+    void runTest() override
+    {
+        const auto dir = juce::File::createTempFile ("dovaky-fx");
+        dir.createDirectory();
+
+        beginTest ("classement : riser / downlifter / impact");
+        expectEquals (fxTypeFor ("Pack/FX/Riser_White_Noise_01.wav", {}), (int) fxRiser);
+        expectEquals (fxTypeFor ("Pack/FX/Uplifter_Bright_02.wav", {}), (int) fxRiser);
+        expectEquals (fxTypeFor ("Pack/FX/Build_Up_Noise_03.wav", {}), (int) fxRiser);
+        expectEquals (fxTypeFor ("Pack/FX/Downlifter_Dark_03.wav", {}), (int) fxDownlifter);
+        expectEquals (fxTypeFor ("Pack/FX/Down_Sweep_04.wav", {}), (int) fxDownlifter);
+        expectEquals (fxTypeFor ("Pack/FX/Downer_05.wav", {}), (int) fxDownlifter);
+        expectEquals (fxTypeFor ("Pack/FX/Impact_Boom_06.wav", {}), (int) fxImpact);
+        expectEquals (fxTypeFor ("Pack/FX/Sub_Drop_07.wav", {}), (int) fxImpact);
+        expectEquals (fxTypeFor ("Pack/FX/Whoosh_08.wav", {}), -1, "autre FX");
+        expectEquals (fxTypeFor ("Pack/FX/FX_09.wav", { "fx", "riser" }), (int) fxRiser, "tags Splice");
+        expectEquals (fxTypeFor ("Pack/Risers/FX_10.wav", {}), (int) fxRiser, "dossier");
+        expectEquals (classifyLoopPath ("Pack/Loops/Riser_8_Bars_128.wav"), (int) catFx, "riser en boucle : FX, pas une boucle de batterie");
+        expectEquals (classifySamplePath ("Pack/One Shots/Impact_Boom_01.wav"), (int) catFx);
+
+        beginTest ("calage : le riser arrive sur le pas, le cycle contient le FX");
+        {
+            auto t = fxTiming (fxRiser, 0, 8.0, 16);             // riser de 2 mesures, motif d'1 mesure
+            expectEquals (t.repeats, 2);
+            expectEquals (t.cycle, 8.0);
+            expectEquals (t.start, 0.0);
+            t = fxTiming (fxRiser, 0, 6.0, 16);                  // 1,5 mesure : commence au 3e temps
+            expectEquals (t.cycle, 8.0);
+            expectEquals (t.start, 2.0);
+            t = fxTiming (fxRiser, 4, 6.0, 16);                  // arrive sur le 2e temps
+            expectEquals (t.start, 3.0);
+            t = fxTiming (fxImpact, 8, 3.0, 16);                 // impact sur le 3e temps
+            expectEquals (t.repeats, 1);
+            expectEquals (t.start, 2.0);
+            t = fxTiming (fxImpact, 20, 3.0, 16);                // pas au-dela du cycle : modulo
+            expectEquals (t.start, 1.0);
+            t = fxTiming (fxDownlifter, 16 * 5, 17.0, 16);       // 4,25 mesures : cycle de 8 mesures, depart mesure 6
+            expectEquals (t.repeats, 8);
+            expectEquals (t.cycle, 32.0);
+            expectEquals (t.start, 20.0);
+            t = fxTiming (fxRiser, 0, 8.0, 64);                  // motif de 4 mesures : un cycle suffit
+            expectEquals (t.repeats, 1);
+            expectEquals (t.start, 8.0);
+
+            double lo = 0, hi = 0;
+            fxSecondsRange (2, 120.0, lo, hi);
+            expectWithinAbsoluteError (lo, 4.0 / std::sqrt (2.0), 1.0e-9);
+            expectWithinAbsoluteError (hi, 4.0 * std::sqrt (2.0), 1.0e-9);
+            fxSecondsRange (1, 120.0, lo, hi);
+            expectEquals (lo, 0.0);
+            fxSecondsRange (0, 120.0, lo, hi);
+            expectEquals (hi, 0.0);
+        }
+
+        beginTest ("base : FX par type et par duree");
+        {
+            const auto fxDir = dir.getChildFile ("Lib/Pack/FX");
+            fxDir.createDirectory();
+            writeTestSample (fxDir, "Riser_Long_01.wav", 4 * 48000, 0.5f, false);   // 2 mesures a 120
+            writeTestSample (fxDir, "Riser_Short_02.wav", 48000, 0.5f, false);
+            writeTestSample (fxDir, "Downlifter_03.wav", 2 * 48000, 0.5f, false);
+            writeTestSample (fxDir, "Impact_Boom_04.wav", 72000, 0.5f, false);
+            writeTestSample (fxDir, "Whoosh_05.wav", 48000, 0.5f, false);
+            writeTestSample (dir.getChildFile ("Lib/Pack"), "Kick_01.wav", 4800, 0.5f, false);
+            SampleDatabase db (dir.getChildFile ("data"), false);
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.addFolder (dir.getChildFile ("Lib"));
+            db.scanNow();
+            expectEquals (db.getFxFiles (fxRiser).size(), 2);
+            expectEquals (db.getFxFiles (fxDownlifter).size(), 1);
+            expectEquals (db.getFxFiles (fxImpact).size(), 1);
+            expectEquals (db.getFxFiles (-1).size(), 5, "tous les FX");
+            double lo = 0, hi = 0;
+            fxSecondsRange (2, 120.0, lo, hi);
+            const auto twoBars = db.getFxFiles (fxRiser, {}, lo, hi);
+            expectEquals (twoBars.size(), 1);
+            expectEquals (twoBars[0].getFileName(), juce::String ("Riser_Long_01.wav"));
+            expectEquals (db.getFxType (fxDir.getChildFile ("Impact_Boom_04.wav")), (int) fxImpact);
+            expectEquals (db.getFxType (fxDir.getChildFile ("Whoosh_05.wav")), -1);
+            expectEquals (db.getFiles (catKick).size(), 1);
+            expect (! db.getFiles (anyCategory).contains (fxDir.getChildFile ("Whoosh_05.wav")), "les FX ne vont pas sur les pistes");
+        }
+
+        // Un FX d'1 s (2 temps a 120 BPM) dont la tranche k de 6000 echantillons vaut (k + 1) / 10
+        juce::AudioBuffer<float> stepped (1, 48000);
+        for (int i = 0; i < 48000; ++i)
+            stepped.setSample (0, i, (float) (i / 6000 + 1) / 10.0f);
+        const auto fxFile = dir.getChildFile ("Stepped_FX.wav");
+        writeWav (fxFile, stepped, 48000.0);
+
+        DovakyBeatProcessor proc;
+        exactLevels (proc);
+        proc.setPattern (Pattern {});
+        auto* length = proc.apvts.getParameter ("length");
+        length->setValueNotifyingHost (length->convertTo0to1 (0.0f));   // motif d'1 mesure
+        FakeHead head;
+        proc.setPlayHead (&head);
+        proc.prepareToPlay (48000.0, 512);
+
+        auto render = [&] (double startPpq, int totalSamples)
+        {
+            juce::AudioBuffer<float> out (2, totalSamples), block (2, 512);
+            out.clear();
+            juce::MidiBuffer midi;
+            const double samplesPerBeat = 48000.0 * 60.0 / head.bpm;
+            for (int pos = 0; pos < totalSamples; pos += 512)
+            {
+                const int n = juce::jmin (512, totalSamples - pos);
+                block.setSize (2, n, false, false, true);
+                head.ppq = startPpq + pos / samplesPerBeat;
+                proc.processBlock (block, midi);
+                for (int ch = 0; ch < 2; ++ch)
+                    out.copyFrom (ch, pos, block, ch, 0, n);
+            }
+            return out;
+        };
+        /** Debuts des FX : echantillons ou le signal passe de 0 a la 1re tranche. */
+        auto starts = [] (const juce::AudioBuffer<float>& b)
+        {
+            std::vector<int> result;
+            const float* d = b.getReadPointer (0);
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                if (std::abs (d[i]) > 0.05f && (i == 0 || std::abs (d[i - 1]) < 0.01f))
+                    result.push_back (i);
+            return result;
+        };
+
+        beginTest ("impact : joue sur le pas choisi, a l'echantillon pres, quand l'hote joue");
+        expectEquals (proc.getPatternBars(), 1);
+        expect (proc.loadFx (fxImpact, fxFile));
+        expect (proc.isFxEnabled (fxImpact), "le premier son allume l'emplacement");
+        proc.setFxPosition (fxImpact, 4);                          // 2e temps
+        {
+            const auto t = proc.getFxTiming (fxImpact);
+            expectEquals (t.cycle, 4.0);
+            expectEquals (t.start, 1.0);
+            const auto out = render (0.0, 4 * 96000);              // 4 mesures
+            const auto s = starts (out);
+            expectEquals ((int) s.size(), 4);
+            for (size_t i = 0; i < s.size(); ++i)
+                expectEquals (s[i], 24000 + (int) i * 96000);
+            expectWithinAbsoluteError (out.getSample (0, 24000), 0.1f, 0.01f);
+            expectWithinAbsoluteError (out.getSample (0, 24000 + 47000), 0.8f, 0.01f);
+            expectWithinAbsoluteError (out.getSample (0, 24000 + 49000), 0.0f, 1.0e-4f);
+        }
+
+        beginTest ("impact coupe : silence ; ecoute : joue tout de suite, meme a l'arret");
+        proc.setFxEnabled (fxImpact, false);
+        expectEquals (render (0.0, 96000).getMagnitude (0, 0, 96000), 0.0f);
+        head.playing = false;
+        proc.previewFx (fxImpact);
+        {
+            const auto out = render (0.0, 4096);
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.1f, 0.01f);
+        }
+        render (0.0, 48000);                                       // fin de l'ecoute
+        head.playing = true;
+
+        beginTest ("riser : arrive pile sur le pas choisi");
+        expect (proc.loadFx (fxRiser, fxFile));
+        proc.setFxPosition (fxRiser, 0);                           // arrive sur le 1er temps de chaque mesure
+        {
+            const auto t = proc.getFxTiming (fxRiser);
+            expectEquals (t.start, 2.0);
+            const auto out = render (0.0, 2 * 96000);
+            const auto s = starts (out);
+            expectEquals ((int) s.size(), 2);
+            if (s.size() == 2)
+            {
+                expectEquals (s[0], 48000);
+                expectEquals (s[1], 48000 + 96000);
+            }
+            expectWithinAbsoluteError (out.getSample (0, 95999), 0.8f, 0.01f);   // derniere tranche juste avant la mesure
+        }
+
+        beginTest ("lecture lancee au milieu du riser : il part au bon endroit");
+        {
+            const auto out = render (2.5, 4096);                   // 1/2 temps (12000 echantillons) dans le riser
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.3f, 0.01f);
+            expectWithinAbsoluteError (out.getSample (0, 1000), 0.3f, 0.01f);
+        }
+
+        beginTest ("arret de l'hote : le FX s'arrete");
+        {
+            render (2.0, 2048);
+            head.playing = false;
+            const auto out = render (2.1, 2048);
+            expectWithinAbsoluteError (out.getMagnitude (0, 1024, 1024), 0.0f, 1.0e-6f);
+            head.playing = true;
+        }
+
+        beginTest ("solo d'une piste : les FX se taisent");
+        {
+            auto* solo = proc.apvts.getParameter (DovakyBeatProcessor::paramId (0, "solo"));
+            solo->setValueNotifyingHost (1.0f);
+            expectEquals (render (0.0, 96000).getMagnitude (0, 0, 96000), 0.0f);
+            solo->setValueNotifyingHost (0.0f);
+        }
+
+        beginTest ("etat : sons, marche / arret, position, volume et duree sauvegardes");
+        {
+            proc.setFxVolumeDb (fxRiser, -6.0f);
+            proc.setFxPosition (fxRiser, 12);
+            proc.setFxLengthChoice (fxRiser, 3);
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            DovakyBeatProcessor copy;
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            expect (copy.getFxFile (fxRiser) == fxFile);
+            expect (copy.getFxSample (fxRiser) != nullptr);
+            expect (copy.isFxEnabled (fxRiser));
+            expect (! copy.isFxEnabled (fxImpact), "impact laisse coupe");
+            expect (copy.getFxFile (fxImpact) == fxFile);
+            expectEquals (copy.getFxPosition (fxRiser), 12);
+            expectEquals (copy.getFxVolumeDb (fxRiser), -6.0f);
+            expectEquals (copy.getFxLengthChoice (fxRiser), 3);
+            expect (copy.getFxSample (fxDownlifter) == nullptr);
+        }
+
+        beginTest ("panneau FX : clic sur la frise = pas de la grille");
+        {
+            FxPanel panel (proc);
+            panel.setBounds (0, 0, 1320, 800);
+            FxTimeline timeline (proc, fxRiser);
+            timeline.setBounds (0, 0, 802, 60);                    // zone utile : 800 px pour le cycle
+            const auto t = proc.getFxTiming (fxRiser);             // cycle d'1 mesure (4 temps)
+            expectEquals (t.cycle, 4.0);
+            expectEquals (timeline.stepAt (1.0f + 200.0f, false), 4);       // 2e temps
+            expectEquals (timeline.stepAt (1.0f + 260.0f, false), 4);       // aimante au temps
+            expectEquals (timeline.stepAt (1.0f + 250.0f, true), 5);        // Shift : au 1/16
+            expectEquals (timeline.stepAt (1.0f + 799.0f, false), 0);       // fin du cycle = debut
+        }
+
+        proc.setPlayHead (nullptr);
+        dir.deleteRecursively();
+    }
+};
+
+static FxTests fxTests;
+
+
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
 /** Sons synthetiques (kick = sinus qui descend, autres = bruit qui s'eteint) pour des formes d'onde credibles. */
 static juce::File writeSyntheticHit (const juce::File& dir, const juce::String& name, bool kick, double decay, double seconds)
@@ -2018,7 +2267,7 @@ static juce::File writeSyntheticHit (const juce::File& dir, const juce::String& 
     return file;
 }
 
-enum class SnapshotView { main, library, shape, styles };
+enum class SnapshotView { main, library, shape, styles, fx };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
 static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
@@ -2112,6 +2361,35 @@ static int snapshot (const juce::File& png, SnapshotView view)
             e->openLibrary();
         else if (view == SnapshotView::shape)
             e->openShapeEditor (0);
+        else if (view == SnapshotView::fx)
+        {
+            // Riser de 4 s (bruit qui monte), downlifter de 2 s (qui descend), impact de 1,5 s
+            const int rate = 44100;
+            const double lengths[numFxTypes] = { 4.0, 2.0, 1.5 };
+            const char* fxNames[numFxTypes] = { "Riser_White_Noise_Build_01", "Downlifter_Sweep_Dark_03", "Impact_Cinematic_Boom_07" };
+            juce::Random noise (11);
+            for (int slot = 0; slot < numFxTypes; ++slot)
+            {
+                const int length = (int) (lengths[slot] * rate);
+                juce::AudioBuffer<float> b (1, length);
+                for (int i = 0; i < length; ++i)
+                {
+                    const double x = i / (double) length;
+                    const double env = slot == fxRiser ? std::pow (x, 1.6) : slot == fxDownlifter ? std::pow (1.0 - x, 1.4)
+                                                                            : std::exp (-x * 6.0) * juce::jmin (1.0, x * 400.0);
+                    b.setSample (0, i, (float) (0.8 * env * (noise.nextFloat() * 2.0 - 1.0)));
+                }
+                const auto file = dir.getChildFile (juce::String (fxNames[slot]) + ".wav");
+                writeWav (file, b, (double) rate);
+                proc.loadFx (slot, file);
+            }
+            proc.setFxPosition (fxRiser, 0);
+            proc.setFxPosition (fxDownlifter, 0);
+            proc.setFxPosition (fxImpact, 8);
+            proc.setFxEnabled (fxDownlifter, false);
+            proc.setFxLengthChoice (fxRiser, 2);
+            e->openFxPanel (fxRiser);
+        }
     }
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
@@ -2149,6 +2427,7 @@ int main (int argc, char** argv)
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape
+                                                             : mode == "--snapshot-fx" ? SnapshotView::fx
                                                                                           : SnapshotView::main);
     }
 

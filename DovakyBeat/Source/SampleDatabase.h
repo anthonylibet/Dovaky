@@ -77,6 +77,14 @@ namespace dovaky
         juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {},
                                           const juce::String& pack = {}, bool loops = false, juce::int64 addedAfter = 0) const;
 
+        /** FX (risers, downlifters, impacts) : fxType = FxType, -1 = tous les FX. Durée entre minSeconds et
+            maxSeconds (0 = sans limite), style, mots (tags / chemin) ; one-shots et boucles ; les plus recents d'abord. */
+        juce::Array<juce::File> getFxFiles (int fxType, const juce::String& style = {}, double minSeconds = 0.0,
+                                            double maxSeconds = 0.0, const juce::String& filter = {},
+                                            juce::int64 addedAfter = 0) const;
+        /** Type de FX d'un son de la base (-1 : autre FX ou inconnu). */
+        int getFxType (const juce::File& file) const;
+
         /** Sons les plus proches de "reference" (le plus proche d'abord, sans la reference), parmi "candidates". */
         juce::Array<juce::File> getSimilar (const juce::File& reference, const juce::Array<juce::File>& candidates,
                                             int maxResults = 40) const;

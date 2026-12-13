@@ -4,6 +4,7 @@
 #include "LaneComponent.h"
 #include "LibraryPanel.h"
 #include "ShapePanel.h"
+#include "FxPanel.h"
 #include "Look.h"
 #include "StylePicker.h"
 
@@ -39,6 +40,8 @@ namespace dovaky
         void openLibrary();
         /** Ouvre l'editeur de forme du son d'une piste. */
         void openShapeEditor (int lane);
+        /** Ouvre le panneau FX (riser, downlifter, impact). */
+        void openFxPanel (int slot = fxRiser);
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -55,6 +58,7 @@ namespace dovaky
         void showSettingsMenu();   // bibliotheque de sons, dossier d'export
         void openAllStylePicker();
         void updateAllStyle();
+        void updateFxButton();
 
         DovakyBeatProcessor& processor;
         DovakyLook look;
@@ -75,6 +79,7 @@ namespace dovaky
 
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
+        juce::TextButton fxButton;
 
         juce::ComboBox recentBox;   // sons telecharges depuis : tous / 7 jours / 30 jours / 6 mois
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> recentAttachment;
@@ -98,6 +103,7 @@ namespace dovaky
 
         std::unique_ptr<LibraryPanel> libraryPanel;
         std::unique_ptr<ShapePanel> shapePanel;
+        std::unique_ptr<FxPanel> fxPanel;
         int lastPlayStep = -2;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DovakyBeatEditor)

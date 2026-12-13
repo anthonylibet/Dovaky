@@ -9,13 +9,15 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 8;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte,
-                                          // 8 : styles de Splice
+        constexpr int cacheVersion = 9;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte,
+                                          // 8 : styles de Splice, 9 : FX (risers longs...)
         constexpr double featureSecondsOneShot = 1.0, featureSecondsLoop = 2.0;
         constexpr double maxLoopSeconds = 40.0;
 
         double maxSecondsFor (int category, bool spliceOneShot)
         {
+            if (category == catFx)
+                return 30.0;   // risers et downlifters de 8 mesures et plus
             if (spliceOneShot)
                 return 10.0;
             switch (category)
@@ -582,6 +584,53 @@ namespace dovaky
         return result;
     }
 
+    juce::Array<juce::File> SampleDatabase::getFxFiles (int fxType, const juce::String& style, double minSeconds,
+                                                        double maxSeconds, const juce::String& filter, juce::int64 addedAfter) const
+    {
+        juce::StringArray words;
+        words.addTokens (filter.toLowerCase(), " ", "");
+        words.removeEmptyStrings();
+
+        std::vector<const SampleEntry*> found;
+        const juce::ScopedLock sl (lock);
+        for (auto& e : entries)
+        {
+            if (e.category != catFx)
+                continue;
+            if (fxType >= 0 && fxTypeFor (e.file.getFullPathName(), e.tags) != fxType)
+                continue;
+            if ((minSeconds > 0.0 && e.seconds < minSeconds) || (maxSeconds > 0.0 && e.seconds > maxSeconds))
+                continue;
+            if (addedAfter > 0 && e.added < addedAfter)
+                continue;
+            if (! styleFilterMatches (style, e.styles))
+                continue;
+            if (! words.isEmpty())
+            {
+                const auto hay = e.file.getFullPathName().toLowerCase() + " " + e.tags.joinIntoString (" ") + " " + e.styles.joinIntoString (" ");
+                bool ok = true;
+                for (auto& w : words)
+                    ok = ok && hay.contains (w);
+                if (! ok)
+                    continue;
+            }
+            found.push_back (&e);
+        }
+        std::stable_sort (found.begin(), found.end(), [] (const SampleEntry* a, const SampleEntry* b) { return a->added > b->added; });
+        juce::Array<juce::File> result;
+        for (auto* e : found)
+            result.add (e->file);
+        return result;
+    }
+
+    int SampleDatabase::getFxType (const juce::File& file) const
+    {
+        const juce::ScopedLock sl (lock);
+        if (auto it = indexByPath.find (file.getFullPathName()); it != indexByPath.end())
+            return fxTypeFor (file.getFullPathName(), entries[it->second].tags);
+        return -1;
+    }
+
     juce::Array<juce::File> SampleDatabase::getSimilar (const juce::File& reference, const juce::Array<juce::File>& candidates,
                                                         int maxResults) const
     {
@@ -770,7 +819,7 @@ namespace dovaky
     {
         const auto json = juce::JSON::parse (dataDirectory.getChildFile ("library.json"));
         const int version = (int) json.getProperty ("version", 0);
-        if (version != cacheVersion && version != 6 && version != 7)
+        if (version != cacheVersion && version != 6 && version != 7 && version != 8)
             return;   // versions 6 et 7 : reprises ; le prochain scan refait les styles (et l'empreinte pour la 6)
 
         const juce::ScopedLock sl (lock);
@@ -796,7 +845,8 @@ namespace dovaky
                     for (auto& x : *fa)
                         c.entry.features.push_back ((float) (double) x);
                 c.needsFeatures = version < 7 && c.entry.category >= 0;
-                c.staleStyles = version < 8 && c.entry.category >= 0;
+                // < 9 : tout est reclasse (nouveaux mots FX, FX plus longs acceptes), l'empreinte est reprise
+                c.staleStyles = (version < 8 && c.entry.category >= 0) || version < 9;
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }
