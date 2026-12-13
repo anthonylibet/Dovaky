@@ -787,39 +787,43 @@ public:
                 data->buffer.setSample (0, i, 1.0f);
             lane.sample = data;
             lane.shape.attackMs = 10.0;
-            expect (lane.isShaped (120.0));
-            const auto out = renderShapedSample (lane, 120.0);
-            expectEquals (out.getNumSamples(), 4800);
-            expect (out.getSample (0, 0) < 0.01f, "l'export commence en silence");
-            expectWithinAbsoluteError (out.getSample (0, 240), 0.5f, 0.01f);   // milieu de l'attaque
-            expectWithinAbsoluteError (out.getSample (0, 1000), 1.0f, 1e-6f);
+            const auto simpler = simplerSettings (lane, 120.0);   // Fade In du Simpler
+            expectWithinAbsoluteError (simpler.attackMs, 10.0, 0.05);
+            expectEquals (simpler.startFrame, 0);
+            expectEquals (simpler.endFrame, -1);
+            expectEquals (simpler.fadeOutMs, 0.0);
         }
 
-        beginTest ("sample exporte : debut, duree et courbe appliques");
+        beginTest ("reglages du Simpler : debut, fin, fondu, hauteur (le sample reste d'origine)");
         {
             LaneExport lane;
             auto data = new SampleData();
             data->sampleRate = 48000.0;
             data->buffer.setSize (1, 48000);
-            for (int i = 0; i < 48000; ++i)
-                data->buffer.setSample (0, i, (float) i / 48000.0f);   // rampe : la valeur dit d'ou vient l'echantillon
             lane.sample = data;
+            auto st = simplerSettings (lane, 120.0);
+            expect (! st.slicing);
+            expectEquals (st.startFrame, 0);
+            expectEquals (st.endFrame, -1);               // sample entier
+            expectEquals (st.fadeOutMs, 0.0);
+            expectEquals (st.transpose, 0.0f);
+
             lane.shape.startMs = 250.0;
             lane.shape.lengthMs = 100.0;
             lane.shape.fadePercent = 50.0f;
             lane.shape.curve = curveFast;
-            expect (lane.isShaped (120.0));
-            const auto out = renderShapedSample (lane, 120.0);
-            expectEquals (out.getNumSamples(), 4800);
-            expectWithinAbsoluteError (out.getSample (0, 0), 0.25f, 1e-5f);          // commence a 250 ms
-            expectWithinAbsoluteError (out.getSample (0, 2399), 2399.0f / 48000.0f + 0.25f, 1e-5f);   // avant le fondu
-            const float mid = (12000.0f + 3600.0f) / 48000.0f;
-            expectWithinAbsoluteError (out.getSample (0, 3600), mid * 0.125f, 1e-4f);   // milieu du fondu "rapide"
+            st = simplerSettings (lane, 120.0);
+            expectEquals (st.startFrame, 12000);          // commence a 250 ms
+            expectEquals (st.endFrame, 12000 + 4800);     // 100 ms plus loin
+            expectWithinAbsoluteError (st.fadeOutMs, 50.0, 0.05);
+            expectEquals (st.curve, curveFast);
 
-            LaneExport plain;
-            plain.sample = data;
-            expect (! plain.isShaped (120.0));
-            expectEquals (renderShapedSample (plain, 120.0).getNumSamples(), 48000);
+            lane.pitchSemitones = 12;                     // une octave plus haut : 100 ms entendues = 200 ms de sample
+            lane.tuneSemitones = -0.5f;                   // accordage : dans le Simpler
+            st = simplerSettings (lane, 120.0);
+            expectWithinAbsoluteError (st.endFrame, 12000 + (int) std::round (4800 * pitchToRatio (11.5f)), 1);
+            expectEquals (st.transpose, -0.5f);
+            expectWithinAbsoluteError (st.fadeOutMs, 50.0, 0.05);   // les fondus restent en temps entendu
         }
 
         beginTest ("duree et fondu dans le plugin (kick qui s'arrete a la moitie du temps)");
@@ -942,16 +946,18 @@ public:
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
             expectEquals (res.numTracks, 1);
-            expect (res.sampleFiles[0].getFileName().contains ("(shaped)"));
-            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (res.sampleFiles[0]));
-            expect (reader != nullptr);
-            if (reader != nullptr)
-                expectEquals ((int) reader->lengthInSamples, 12000);
+            expectEquals (res.sampleFiles[0].getFileName(), juce::String ("Kick - kick_long.wav"));
+            expect (res.sampleFiles[0].hasIdenticalContentTo (kick.sample->file), "sample d'origine, non modifie");
             std::unique_ptr<juce::AudioFormatReader> loop (formats.createReaderFor (res.loopFiles[0]));
             if (loop != nullptr)
                 expectEquals ((int) loop->lengthInSamples, 96000);
             const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
             expectEquals ((double) job["lengthBeats"], 4.0);
+            const auto simpler = job["tracks"][0]["simpler"];
+            expectEquals (simpler["mode"].toString(), juce::String ("one-shot"));
+            expectEquals ((int) simpler["start"], 0);
+            expectEquals ((int) simpler["end"], 12000);   // 1/2 temps a 120 BPM
+            expectWithinAbsoluteError ((double) simpler["fadeOutMs"], 3.0, 0.01);   // anti-clic
         }
 
         beginTest ("Hats (tous) = hats fermes + ouverts");
@@ -1238,11 +1244,9 @@ public:
             lane.sample = data;
             lane.tuneSemitones = 12.0f;
             lane.shape.startMs = 100.0;
-            const auto tuned = applyTuning (lane);
-            expectEquals (tuned.sample->buffer.getNumSamples(), 24000);
-            expectWithinAbsoluteError (tuned.shape.startMs, 50.0, 1e-6);
-            expectWithinAbsoluteError (zeroCrossingHz (tuned.sample->buffer, 0, 20000, 48000.0), 200.0, 1.0);
-            expect (applyTuning (LaneExport {}).sample == nullptr);
+            const auto st = simplerSettings (lane, 120.0);
+            expectEquals (st.transpose, 12.0f);
+            expectEquals (st.startFrame, 4800);           // le debut reste en temps du sample d'origine
 
             juce::AudioFormatManager formats;
             formats.registerBasicFormats();
@@ -1256,10 +1260,20 @@ public:
             kick.sample = SampleData::load (writeWav (dir.getChildFile ("Kick_A.wav"), tone (55.0, 0.5, 48000.0, false), 48000.0), formats);
             kick.tuneSemitones = 3.0f;
             kick.steps[0] = stepOn;
+            req.jobsDir = dir.getChildFile ("Jobs");
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
             if (res.sampleFiles.size() == 1)
-                expect (res.sampleFiles[0].getFileName().contains ("(tuned)"), res.sampleFiles[0].getFileName());
+                expect (res.sampleFiles[0].hasIdenticalContentTo (kick.sample->file), "sample d'origine, non modifie");
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals ((float) job["tracks"][0]["simpler"]["transpose"], 3.0f);
+            // La boucle audio (glisser-deposer) est, elle, rendue a la bonne hauteur.
+            if (res.loopFiles.size() == 1)
+            {
+                const auto rendered = SampleData::load (res.loopFiles[0], formats);
+                if (rendered != nullptr)
+                    expectWithinAbsoluteError (zeroCrossingHz (rendered->buffer, 0, 20000, 48000.0), 55.0 * pitchToRatio (3.0f), 1.0);
+            }
         }
 
         dir.deleteRecursively();
@@ -1581,7 +1595,7 @@ public:
             db.removeFolder (lib);
         }
 
-        beginTest ("export : piste audio, boucle rendue au tempo du projet, mutes compris");
+        beginTest ("export : boucle d'origine, une note par tranche, mutes = notes absentes");
         {
             ExportRequest req;
             req.bpm = 60.0;
@@ -1601,9 +1615,10 @@ public:
             lane.steps[4] = stepOff;
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
-            expect (res.sampleFiles[0].getFileName().endsWith ("(loop).wav"));
-            expectEquals (res.midiFiles.size(), 0);
-            const auto rendered = SampleData::load (res.sampleFiles[0], formats, 40.0);
+            expectEquals (res.sampleFiles[0].getFileName(), "Drums - " + loopFile.getFileName());
+            expect (res.sampleFiles[0].hasIdenticalContentTo (loopFile), "boucle d'origine, non modifiee");
+            expectEquals (res.midiFiles.size(), 1);
+            const auto rendered = SampleData::load (res.loopFiles[0], formats, 40.0);   // glisser-deposer : boucle rendue
             expect (rendered != nullptr);
             if (rendered != nullptr)
             {
@@ -1612,8 +1627,16 @@ public:
                 expectWithinAbsoluteError (rendered->buffer.getSample (0, 4 * 12000 + 3000), 0.0f, 0.001f);
             }
             const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
-            expectEquals (job["tracks"][0]["type"].toString(), juce::String ("audio"));
-            expectEquals (job["tracks"][0]["notes"].size(), 0);
+            const auto simpler = job["tracks"][0]["simpler"];
+            expectEquals (simpler["mode"].toString(), juce::String ("slicing"));
+            expectEquals (simpler["slices"].size(), 16);
+            expectEquals ((int) simpler["slices"][1], lane.sample->sliceStart (1));
+            const auto notes = job["tracks"][0]["notes"];
+            expectEquals (notes.size(), 15);                       // le 1/16 n° 4 est mute
+            expectEquals ((int) notes[3][0], firstSliceNote + 3);
+            expectEquals ((int) notes[4][0], firstSliceNote + 5);
+            expectEquals ((double) notes[4][1], 1.25);
+            expectEquals ((double) notes[4][2], 0.25);
         }
 
         dir.deleteRecursively();

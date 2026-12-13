@@ -135,8 +135,8 @@ namespace dovaky
         exportButton.setButtonText ("Send to Ableton");
         exportButton.setColour (juce::TextButton::buttonColourId, colours::accent);
         exportButton.setColour (juce::TextButton::textColourOffId, juce::Colours::black);
-        exportButton.setTooltip ("Exports samples + MIDI and creates the tracks in Ableton (one Simpler track per sound, "
-                                 "one audio track per loop)");
+        exportButton.setTooltip ("Exports the original samples + MIDI and creates the tracks in Ableton "
+                                 "(one Simpler per sound; a loop becomes a sliced Simpler)");
         exportButton.onClick = [this] { startExport(); };
         addAndMakeVisible (exportButton);
 

@@ -10,51 +10,80 @@ namespace dovaky
         return false;
     }
 
-    bool LaneExport::isShaped (double bpm) const
+    namespace
     {
-        return ! loop && sample != nullptr && laneShape (*this, bpm, sample->sampleRate).changesSound();
+        double laneRatio (const LaneExport& lane)
+        {
+            return pitchToRatio ((float) lane.pitchSemitones + lane.tuneSemitones);
+        }
     }
 
     VoiceShape laneShape (const LaneExport& lane, double bpm, double sampleRate)
     {
         if (lane.sample == nullptr)
             return {};
-        const double increment = lane.sample->sampleRate / sampleRate * pitchToRatio ((float) lane.pitchSemitones);
+        const double increment = lane.sample->sampleRate / sampleRate * laneRatio (lane);
         return makeVoiceShape (lane.shape, bpm, sampleRate, lane.sample->sampleRate,
                                lane.sample->buffer.getNumSamples(), increment);
     }
 
-    juce::AudioBuffer<float> renderShapedSample (const LaneExport& lane, double bpm)
+    SimplerSettings simplerSettings (const LaneExport& lane, double bpm)
     {
+        SimplerSettings st;
         if (lane.sample == nullptr)
-            return {};
-        const auto& src = lane.sample->buffer;
+            return st;
         const double sr = lane.sample->sampleRate;
-        // Forme calculee a la frequence du sample : Simpler rejouera la transposition, donc
-        // un echantillon "de sortie" correspond ici a "ratio" echantillons sources.
-        const double ratio = pitchToRatio ((float) lane.pitchSemitones);
-        const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, src.getNumSamples(), ratio);
-        if (! shape.changesSound())
+        const int frames = lane.sample->buffer.getNumSamples();
+
+        if (lane.loop && lane.sample->isLoop())
         {
-            juce::AudioBuffer<float> copy (src);
-            return copy;
+            // Mode loop : les notes choisissent les tranches ; la hauteur passe par Transpose.
+            st.slicing = true;
+            st.transpose = (float) lane.pitchSemitones;
+            for (int k = 0; k < lane.sample->numSlices(); ++k)
+                st.slices.push_back (lane.sample->sliceStart (k));
+            return st;
         }
 
-        const int available = src.getNumSamples() - shape.start;
-        const int length = shape.isActive() ? juce::jlimit (1, available, (int) std::round (shape.length * ratio)) : available;
-        const int fade = shape.isActive() ? juce::jlimit (1, length, (int) std::round (shape.fade * ratio)) : 0;
-        const int attack = juce::jlimit (0, length, (int) std::round (shape.fadeIn * ratio));
-        juce::AudioBuffer<float> out (src.getNumChannels(), juce::jmax (1, length));
-        for (int ch = 0; ch < src.getNumChannels(); ++ch)
+        // One-shot : la hauteur de la piste est dans les notes, l'accordage dans le Simpler.
+        st.transpose = lane.tuneSemitones;
+        st.curve = lane.shape.curve;
+        // Forme calculee a la frequence du sample : un echantillon "de sortie" y vaut "ratio" echantillons sources.
+        const double ratio = laneRatio (lane);
+        const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, frames, ratio);
+        st.startFrame = shape.start;
+        st.attackMs = shape.fadeIn / sr * 1000.0;
+        if (shape.isActive())
         {
-            out.copyFrom (ch, 0, src, ch, shape.start, length);
-            auto* d = out.getWritePointer (ch);
-            for (int i = length - fade; i < length; ++i)
-                d[i] *= fadeCurveGain (shape.curve, (float) (length - i) / (float) fade);
-            for (int i = 0; i < attack; ++i)
-                d[i] *= (float) (i + 1) / (float) (attack + 1);
+            const int end = shape.start + (int) std::round (shape.length * ratio);
+            if (end < frames)
+                st.endFrame = end;
+            st.fadeOutMs = shape.fade / sr * 1000.0;
         }
-        return out;
+        return st;
+    }
+
+    std::vector<NoteEvent> buildSliceNotes (const LaneExport& lane, float swing, int bars)
+    {
+        std::vector<NoteEvent> notes;
+        if (lane.sample == nullptr || ! lane.sample->isLoop())
+            return notes;
+        const int steps = stepsForBars (bars);
+        const int slices = lane.sample->numSlices();
+        for (int k = 0; k < steps; ++k)
+        {
+            if (lane.steps[(size_t) k] == stepOff)
+                continue;
+            NoteEvent n;
+            n.pitch = juce::jlimit (0, 127, firstSliceNote + k % slices);
+            n.startBeats = stepStartBeats (k, swing);
+            // La tranche joue jusqu'au 1/16 suivant (swing compris) : un 1/16 mute la coupe.
+            const double next = k + 1 < steps ? stepStartBeats (k + 1, swing) : beatsForBars (bars);
+            n.durationBeats = juce::jmax (1.0e-3, next - n.startBeats);
+            n.velocity = 127;
+            notes.push_back (n);
+        }
+        return notes;
     }
 
     int pickRollLane (const ExportRequest& request)
@@ -113,37 +142,6 @@ namespace dovaky
                 notes.push_back (n);
             }
         return notes;
-    }
-
-    LaneExport applyTuning (const LaneExport& lane)
-    {
-        LaneExport out = lane;
-        out.tuneSemitones = 0.0f;
-        if (lane.sample == nullptr || std::abs (lane.tuneSemitones) < 0.005f)
-            return out;
-
-        const double ratio = pitchToRatio (lane.tuneSemitones);   // > 1 : plus aigu, donc plus court
-        const auto& src = lane.sample->buffer;
-        const int length = juce::jmax (1, (int) std::ceil (src.getNumSamples() / ratio));
-        SampleData::Ptr tuned = new SampleData();
-        tuned->file = lane.sample->file;
-        tuned->sampleRate = lane.sample->sampleRate;
-        tuned->buffer.setSize (src.getNumChannels(), length);
-        tuned->buffer.clear();
-
-        // On ajoute quelques zeros a la fin pour que l'interpolateur ne lise pas hors du sample.
-        juce::AudioBuffer<float> padded (src.getNumChannels(), src.getNumSamples() + 8);
-        padded.clear();
-        for (int ch = 0; ch < src.getNumChannels(); ++ch)
-        {
-            padded.copyFrom (ch, 0, src, ch, 0, src.getNumSamples());
-            juce::LagrangeInterpolator interpolator;
-            interpolator.process (ratio, padded.getReadPointer (ch), tuned->buffer.getWritePointer (ch), length);
-        }
-
-        out.sample = tuned;
-        out.shape.startMs /= ratio;   // le debut etait en temps du sample d'origine
-        return out;
     }
 
     std::vector<NoteEvent> buildNotes (const std::array<uint8_t, numSteps>& steps, int pitchSemitones, float swing, int bars)
@@ -222,7 +220,7 @@ namespace dovaky
 
         const auto shape = laneShape (lane, bpm, sampleRate);
 
-        const double increment = lane.sample->sampleRate / sampleRate * pitchToRatio ((float) lane.pitchSemitones);
+        const double increment = lane.sample->sampleRate / sampleRate * laneRatio (lane);
         const int tail = (int) std::ceil (lane.sample->buffer.getNumSamples() / increment) + 16;
 
         juce::AudioBuffer<float> work (2, loopLength + tail);
@@ -339,53 +337,21 @@ namespace dovaky
                 continue;   // le build-up ne concerne que les pistes one-shot
             const auto role = buildup ? buildUpRole (request, laneIndex) : BuildUpRole::keep;
 
-            const bool tuned = original.sample != nullptr && std::abs (original.tuneSemitones) >= 0.005f;
-            const auto lane = applyTuning (original);
-
+            const auto& lane = original;
             const auto notes = buildup ? buildUpNotes (lane, role, request.swing, request.bars, request.buildupBars)
-                                       : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars);
+                                       : (lane.loop ? buildSliceNotes (lane, request.swing, request.bars)
+                                                    : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars));
 
+            // Le sample d'origine, jamais modifie : debut, fin, fondus, hauteur et tranches sont des reglages du Simpler.
             juce::File sampleCopy;
-            if (lane.loop && lane.sample != nullptr)
-            {
-                // Mode loop : piste audio dans Ableton, avec la boucle rendue au tempo du projet (tranches mutees comprises).
-                sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + lane.sample->file.getFileNameWithoutExtension()
-                                                                       + " (loop).wav"));
-                if (! writeWav (sampleCopy, renderLoop (lane, request.swing, request.bpm, request.sampleRate, request.bars, false),
-                                request.sampleRate))
-                {
-                    result.error = juce::String ("Cannot write ") + sampleCopy.getFullPathName();
-                    return result;
-                }
-                result.sampleFiles.add (sampleCopy);
-            }
-            else if (lane.sample != nullptr && lane.sample->file.existsAsFile())
+            if (lane.sample != nullptr && lane.sample->file.existsAsFile())
             {
                 const auto& src = lane.sample->file;
-                const bool shaped = lane.isShaped (request.bpm);
-                if (shaped || tuned)
+                sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileName()));
+                if (! src.copyFileTo (sampleCopy))
                 {
-                    // Son faconne et/ou accorde : on exporte le sample modifie, pour qu'il sonne pareil dans Ableton.
-                    // (La normalisation, elle, passe par le gain du Simpler : le niveau du fichier ne change pas.)
-                    juce::StringArray changes;
-                    if (shaped) changes.add ("shaped");
-                    if (tuned)  changes.add ("tuned");
-                    const auto suffix = " (" + changes.joinIntoString (", ") + ").wav";
-                    sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileNameWithoutExtension() + suffix));
-                    if (! writeWav (sampleCopy, renderShapedSample (lane, request.bpm), lane.sample->sampleRate))
-                    {
-                        result.error = juce::String ("Cannot write ") + sampleCopy.getFullPathName();
-                        return result;
-                    }
-                }
-                else
-                {
-                    sampleCopy = result.folder.getChildFile (safeFileName (lane.name + " - " + src.getFileName()));
-                    if (! src.copyFileTo (sampleCopy))
-                    {
-                        result.error = juce::String ("Cannot copy ") + src.getFullPathName();
-                        return result;
-                    }
+                    result.error = juce::String ("Cannot copy ") + src.getFullPathName();
+                    return result;
                 }
                 result.sampleFiles.add (sampleCopy);
             }
@@ -401,7 +367,6 @@ namespace dovaky
                 result.loopFiles.add (loopFile);
             }
 
-            if (! lane.loop)
             {
                 const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
                 if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, clipBeats))
@@ -426,15 +391,30 @@ namespace dovaky
                 t->setProperty ("link", juce::var (link));
             }
             t->setProperty ("volumeDb", lane.volumeDb);
-            if (lane.loop)
+            t->setProperty ("gainDb", lane.gainDb);
+            t->setProperty ("notes", notesToVar (notes));
+            if (lane.sample != nullptr)
             {
-                t->setProperty ("type", "audio");   // gain de normalisation deja dans le fichier
-                t->setProperty ("notes", juce::Array<juce::var>());
-            }
-            else
-            {
-                t->setProperty ("gainDb", lane.gainDb);
-                t->setProperty ("notes", notesToVar (notes));
+                const auto st = simplerSettings (lane, request.bpm);
+                auto* simpler = new juce::DynamicObject();
+                simpler->setProperty ("mode", st.slicing ? "slicing" : "one-shot");
+                simpler->setProperty ("transpose", st.transpose);
+                if (st.slicing)
+                {
+                    juce::Array<juce::var> slices;
+                    for (int f : st.slices)
+                        slices.add (f);
+                    simpler->setProperty ("slices", slices);
+                    simpler->setProperty ("firstNote", firstSliceNote);
+                }
+                else
+                {
+                    simpler->setProperty ("start", st.startFrame);
+                    simpler->setProperty ("end", st.endFrame);
+                    simpler->setProperty ("attackMs", st.attackMs);
+                    simpler->setProperty ("fadeOutMs", st.fadeOutMs);
+                }
+                t->setProperty ("simpler", juce::var (simpler));
             }
             if (buildup)
                 t->setProperty ("buildupRole", role == BuildUpRole::roll ? "roll" : (role == BuildUpRole::cut ? "cut" : "keep"));

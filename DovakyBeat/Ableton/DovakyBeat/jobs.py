@@ -14,6 +14,10 @@ import time
 BROWSER_WAIT_TICKS = 150   # ~15 s pour que Live indexe les samples copies
 DEVICE_WAIT_TICKS = 30     # ~3 s pour que le Simpler apparaisse
 SIMPLER_ONE_SHOT = 1       # SimplerDevice.playback_mode : 0 classic, 1 one-shot, 2 slicing
+SIMPLER_SLICING = 2
+SLICING_MANUAL = 3         # Sample.slicing_style : 0 transient, 1 beat, 2 region, 3 manual
+SLICING_THRU = 2           # SimplerDevice.slicing_playback_mode : 0 mono, 1 poly, 2 thru
+SLICE_RELEASE_S = 0.003    # comme le plugin : 3 ms pour couper une tranche
 
 # Build-up : effets ajoutes sur les pistes et automations dessinees dans le clip.
 BUILDUP_STEP = 0.25        # une marche d'automation par double croche
@@ -229,10 +233,7 @@ class JobRunner(object):
         for i, spec in enumerate(specs):
             if track_for[i] is not None:
                 continue
-            if _is_audio(spec):
-                song.create_audio_track(index)
-            else:
-                song.create_midi_track(index)
+            song.create_midi_track(index)
             track = song.tracks[index]
             index += 1
             self._rename_track(track, spec)
@@ -247,22 +248,18 @@ class JobRunner(object):
             raise RuntimeError("impossible de creer une scene pour le build-up")
         clips = []
         for track, spec in zip(track_for, specs):
-            if _is_audio(spec):
-                clips.append(self._audio_clip(track, spec, replace=track in self.updated))
-            elif track in self.updated:
+            if track in self.updated:
                 clips.append(self._replace_clip(track, spec))
             else:
                 clips.append(self._create_clip(track, spec, scene_index))
         yield
 
-        # 3. Un Simpler avec le sample sur chaque nouvelle piste ; nouveau sample dans le Simpler des pistes liees
+        # 3. Un Simpler avec le sample d'origine sur chaque nouvelle piste ; nouveau sample dans le Simpler des
+        #    pistes liees. Debut, fin, fondus, hauteur et tranches sont des reglages du Simpler.
         self._browser_wait = BROWSER_WAIT_TICKS
         for track, spec in zip(track_for, specs):
             is_new = track in self.created
             if not is_new and track not in self.updated:
-                continue
-            if _is_audio(spec):   # piste audio (mode loop) : le fichier est dans le clip, on regle juste le fader
-                self._set_volume_db(track, float(spec.get("volumeDb", 0.0)))
                 continue
             sample = spec.get("sample") or ""
             if not sample:
@@ -275,7 +272,10 @@ class JobRunner(object):
             if not outcome:
                 self.warnings.append("%s: drag the sample in by hand (%s)" % (spec.get("name"), sample))
                 continue
-            if self._configure_simpler(track):
+            configured = []
+            for _ in self._configure_simpler(track, spec, configured):
+                yield
+            if configured:
                 self.instruments_loaded += 1
             else:
                 self.warnings.append("%s: instrument not found" % spec.get("name"))
@@ -367,10 +367,8 @@ class JobRunner(object):
             link = spec.get("link") or {}
             if not link.get("track"):
                 continue
-            want_midi = not _is_audio(spec)
             candidates = [t for t in self.song.tracks
-                          if t.name == link["track"] and t not in taken
-                          and bool(getattr(t, "has_midi_input", want_midi)) == want_midi]
+                          if t.name == link["track"] and t not in taken and getattr(t, "has_midi_input", True)]
             if not candidates:
                 continue
             wanted = _normalise(link.get("sample"))
@@ -378,52 +376,6 @@ class JobRunner(object):
             result[i] = (exact or candidates)[0]
             taken.append(result[i])
         return result
-
-    def _audio_clip(self, track, spec, replace=False):
-        """Mode loop : clip audio avec la boucle rendue par le plugin (Live 12 et plus)."""
-        path = spec.get("sample") or ""
-        name = spec.get("name", "Loop")
-        names = (name, (spec.get("link") or {}).get("track"))
-        clip = None
-        try:
-            if self.job.get("target") == "arrangement" and hasattr(track, "create_audio_clip"):
-                bar = self._bar_length()
-                start = math.floor(self.song.current_song_time / bar) * bar
-                if replace:
-                    for old in list(getattr(track, "arrangement_clips", [])):
-                        if old.name in names and old.start_time <= start + 1e-6 < old.end_time:
-                            start = old.start_time
-                            track.delete_clip(old)
-                            break
-                clip = track.create_audio_clip(path, start)
-            else:
-                slot = None
-                if replace:
-                    for candidate in track.clip_slots:
-                        if candidate.has_clip and candidate.clip.name in names:
-                            slot = candidate
-                            break
-                if slot is None:
-                    scenes = list(self.song.scenes)
-                    selected = self.song.view.selected_scene
-                    slot = track.clip_slots[scenes.index(selected) if selected in scenes else 0]
-                if hasattr(slot, "create_audio_clip"):
-                    if slot.has_clip:
-                        slot.delete_clip()
-                    slot.create_audio_clip(path)
-                    clip = slot.clip
-        except Exception as error:
-            self.log("Dovaky Beat: clip audio non cree (%s)" % error)
-            clip = None
-        if clip is None:
-            self.warnings.append("%s: drag the loop in by hand (needs Live 12): %s" % (name, os.path.basename(path)))
-            return None
-        try:
-            clip.name = name
-            clip.looping = True
-        except Exception:
-            pass
-        return clip
 
     def _replace_clip(self, track, spec):
         """Piste liee : remplace le clip Dovaky existant (meme nom) a sa place, sinon en cree un."""
@@ -569,57 +521,150 @@ class JobRunner(object):
             item = found
         return item if getattr(item, "is_loadable", True) else None
 
-    def _configure_simpler(self, track):
-        for device in track.devices:
-            if getattr(device, "class_name", "") in ("OriginalSimpler", "Simpler"):
-                try:
-                    device.playback_mode = SIMPLER_ONE_SHOT
+    def _configure_simpler(self, track, spec, configured):
+        """Mode du Simpler (One-Shot, ou Slicing pour une loop), marqueurs, fondus, hauteur, tranches."""
+        simpler = _find_simpler(track)
+        if simpler is None:
+            if list(track.devices):
+                configured.append(True)
+            return
+        configured.append(True)
+        settings = spec.get("simpler") or {}
+        slicing = settings.get("mode") == "slicing"
+        name = spec.get("name", "?")
+        missing = []
+
+        try:
+            simpler.playback_mode = SIMPLER_SLICING if slicing else SIMPLER_ONE_SHOT
+        except Exception as error:
+            self.log("Dovaky Beat: playback_mode non regle (%s)" % error)
+            missing.append("Slicing mode" if slicing else "One-Shot mode")
+
+        # Le sample peut mettre un instant a se charger (navigateur)
+        sample = None
+        for _ in range(DEVICE_WAIT_TICKS):
+            sample = getattr(simpler, "sample", None)
+            if sample is not None and not isinstance(sample, str):
+                break
+            sample = None
+            yield
+        if sample is not None:
+            try:
+                sample.warping = False   # comme dans le plugin : pas d'etirement, la hauteur suit la vitesse
+            except Exception:
+                pass
+
+        if slicing:
+            if sample is None or not self._set_slices(sample, settings.get("slices") or []):
+                missing.append("slices (Manual, every 1/16)")
+            gate = _set_choice(simpler, "gate")
+            if gate:
+                try:   # "Thru" : la tranche joue jusqu'au 1/16 suivant (ou jusqu'a la fin de la note)
+                    simpler.slicing_playback_mode = SLICING_THRU
                 except Exception:
                     pass
-                return True
-        return len(list(track.devices)) > 0
+            release = _find_param(simpler, ("ve release", "release"))
+            if release is not None:
+                value = _value_for_display(release, SLICE_RELEASE_S, _parse_seconds)
+                release.value = value if value is not None else release.min
+        else:
+            if sample is None or not self._set_markers(sample, settings):
+                if settings.get("start") or int(settings.get("end", -1)) >= 0:
+                    missing.append("Start / End")
+            _set_choice(simpler, "trigger")
+            try:
+                simpler.retrigger = True   # chaque coup coupe le precedent, comme dans le plugin
+            except Exception:
+                pass
+            for names, ms, label in ((("fade in",), float(settings.get("attackMs", 0.0)), "Fade In"),
+                                     (("fade out",), float(settings.get("fadeOutMs", 0.0)), "Fade Out")):
+                if not self._set_ms(simpler, names, ms) and ms > 0.0:
+                    missing.append("%s %d ms" % (label, int(round(ms))))
+
+        if not self._set_transpose(simpler, float(settings.get("transpose", 0.0))):
+            missing.append("Transpose %+.2f st" % float(settings.get("transpose", 0.0)))
+        if missing:
+            self.warnings.append("%s: set by hand in Simpler: %s" % (name, ", ".join(missing)))
+
+    def _set_markers(self, sample, settings):
+        try:
+            length = getattr(sample, "length", None)
+            end = int(settings.get("end", -1))
+            if end < 0:
+                end = length
+            if length is not None:
+                sample.end_marker = int(length)   # d'abord tout ouvert : le debut peut toujours etre pose
+            sample.start_marker = int(settings.get("start", 0))
+            if end is not None:
+                sample.end_marker = int(end)
+            return True
+        except Exception as error:
+            self.log("Dovaky Beat: marqueurs non regles (%s)" % error)
+            return False
+
+    def _set_slices(self, sample, slices):
+        try:
+            sample.slicing_style = SLICING_MANUAL
+            sample.clear_slices()
+            for frame in slices:
+                if int(frame) > 0:
+                    sample.insert_slice(int(frame))
+            return True
+        except Exception as error:
+            self.log("Dovaky Beat: tranches non posees (%s)" % error)
+            return False
+
+    def _set_ms(self, device, names, ms):
+        param = _find_param(device, names)
+        if param is None:
+            return False
+        if ms <= 0.0:
+            param.value = param.min
+            return True
+        value = _value_for_display(param, ms / 1000.0, _parse_seconds)
+        if value is None:
+            return False
+        param.value = value
+        return True
+
+    def _set_transpose(self, simpler, semitones):
+        """Demi-tons fractionnaires : Transpose (entier) + Detune (centiemes)."""
+        whole = int(round(semitones))
+        cents = (semitones - whole) * 100.0
+        transpose = _find_param(simpler, ("transpose",))
+        detune = _find_param(simpler, ("detune",))
+        ok = True
+        if transpose is not None:
+            transpose.value = max(transpose.min, min(transpose.max, float(whole)))
+        elif whole != 0:
+            ok = False
+        if detune is not None:
+            detune.value = max(detune.min, min(detune.max, cents))
+        elif abs(cents) >= 1.0:
+            ok = False
+        return ok
 
     def _apply_levels(self, track, spec):
-        """Normalisation : gain du Simpler (le sample reste d'origine) ; ce qui depasse ses limites va sur le fader."""
-        gain = float(spec.get("gainDb", 0.0))
-        remainder = gain
-        if "gainDb" in spec:   # meme a 0 dB : une mise a jour remet le gain precedent a zero
-            remainder = self._set_simpler_gain(track, gain)
-        self._set_volume_db(track, float(spec.get("volumeDb", 0.0)) + remainder)
-
-    def _set_simpler_gain(self, track, gain_db):
-        """Met le gain du Simpler a sa valeur par defaut + gain_db. Renvoie ce qui n'a pas pu y etre mis."""
-        simpler = None
-        for device in track.devices:
-            if getattr(device, "class_name", "") in ("OriginalSimpler", "Simpler"):
-                simpler = device
-                break
-        if simpler is None:
-            return gain_db
-        for name in ("gain", "sample gain", "volume"):
-            param = _find_param(simpler, (name,))
-            if param is None:
-                continue
-            try:
-                default = getattr(param, "default_value", None)
-                base = _parse_db(param.str_for_value(default)) if default is not None else 0.0
-                if base <= -999.0:
-                    continue
-                achieved = _set_param_db(param, base + gain_db)
-                return (base + gain_db) - achieved
-            except Exception as error:
-                self.log("Dovaky Beat: gain du Simpler non regle (%s)" % error)
-        self.warnings.append("%s: Simpler gain not found, normalization on the fader" % track.name)
-        return gain_db
-
-    def _set_volume_db(self, track, db):
-        """Regle le fader en dB en cherchant la valeur dont l'affichage correspond (meme a 0 dB : mise a jour)."""
+        """Volume de la piste + normalisation sur le fader ; le Simpler reste a 0 dB (gain unite, comme le plugin).
+        Il ne sert que pour ce que le fader ne peut pas donner (au-dela de +6 dB)."""
+        total = float(spec.get("volumeDb", 0.0)) + float(spec.get("gainDb", 0.0))
+        achieved = total
         try:
-            achieved = _set_param_db(track.mixer_device.volume, db)
-            if db - achieved > 0.5:
-                self.warnings.append("%s: %+.1f dB missing (fader at maximum)" % (track.name, db - achieved))
+            achieved = _set_param_db(track.mixer_device.volume, total)
         except Exception as error:
             self.log("Dovaky Beat: volume non regle (%s)" % error)
+        rest = total - achieved
+        simpler = _find_simpler(track)
+        volume = _find_param(simpler, ("volume",)) if simpler is not None else None
+        if volume is not None:
+            try:
+                rest -= _set_param_db(volume, rest)
+            except Exception as error:
+                self.log("Dovaky Beat: volume du Simpler non regle (%s)" % error)
+        elif simpler is not None:
+            self.warnings.append("%s: set the Simpler volume to 0 dB by hand" % track.name)
+        if abs(rest) > 0.5:
+            self.warnings.append("%s: %+.1f dB missing (fader at maximum)" % (track.name, rest))
 
     # ---- build-up
 
@@ -844,8 +889,24 @@ class JobRunner(object):
                           neutral=base)
 
 
-def _is_audio(spec):
-    return spec.get("type") == "audio"
+def _find_simpler(track):
+    for device in track.devices:
+        if getattr(device, "class_name", "") in ("OriginalSimpler", "Simpler"):
+            return device
+    return None
+
+
+def _set_choice(device, wanted):
+    """Met sur "wanted" (ex. "gate") le premier parametre a choix qui le propose. Renvoie True si fait."""
+    for param in list(getattr(device, "parameters", []) or []):
+        items = [str(i).strip().lower() for i in (getattr(param, "value_items", None) or [])]
+        if wanted in items:
+            try:
+                param.value = items.index(wanted)
+                return True
+            except Exception:
+                return False
+    return False
 
 
 def _simpler_sample_name(track):

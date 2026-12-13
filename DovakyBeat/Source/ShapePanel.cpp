@@ -573,10 +573,10 @@ namespace dovaky
         addAndMakeVisible (info);
 
         help.setFont (juce::Font (juce::FontOptions (12.5f)));
+        help.setMinimumHorizontalScale (1.0f);
         help.setColour (juce::Label::textColourId, colours::textDim);
-        help.setText ("Drag the Start and End lines, the Attack and Fade dots, and the dot on the fade (up / down) to bend it. "
-                      "Hold Shift while dragging End to snap it to the note grid. Double-click: reset. "
-                      "The sound sent to Ableton has exactly this shape.",
+        help.setText ("Drag the lines and dots; move the dot on the fade up / down to bend it. Shift + drag End: snap to the grid. "
+                      "Double-click: reset. In Ableton the original sample is kept, this shape is set in its Simpler.",
                       juce::dontSendNotification);
         help.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (help);

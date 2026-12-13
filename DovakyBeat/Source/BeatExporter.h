@@ -22,18 +22,34 @@ namespace dovaky
         std::array<uint8_t, numSteps> steps {};
         int pitchSemitones = 0;
         float volumeDb = 0.0f;
-        float gainDb = 0.0f;                    // normalisation du volume percu : gain du Simpler (le sample reste d'origine)
+        float gainDb = 0.0f;                    // normalisation du volume percu : fader dans Ableton (le sample reste d'origine)
         bool muted = false;
         ShapeSettings shape;                    // debut, duree, fondu (editeur de forme)
-        float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, applique au sample exporte)
+        float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, Transpose + Detune du Simpler)
         int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
         juce::String linkTrack, linkSample;     // piste Ableton liee (creee par un export precedent) et son sample
         bool loop = false;                      // mode loop : "steps" = tranches jouees (on) ou mutees (off)
 
         bool hasHits (int bars = numBars) const;
-        /** Le son est-il raccourci ou a-t-il un fondu ? (alors on exporte une version modifiee du sample) */
-        bool isShaped (double bpm) const;
     };
+
+    /** Reglages du Simpler qui rejouent dans Ableton le son de la piste a partir du sample d'origine. */
+    struct SimplerSettings
+    {
+        bool slicing = false;                   // mode loop : Simpler en Slicing, une tranche par 1/16
+        int startFrame = 0;                     // marqueurs, en echantillons du fichier d'origine
+        int endFrame = -1;                      // -1 : jusqu'a la fin du sample
+        double attackMs = 0.0, fadeOutMs = 0.0; // Fade In / Fade Out du mode One-Shot
+        float curve = 0.0f;                     // courbe du fondu dans le plugin (le Simpler n'a qu'une courbe)
+        float transpose = 0.0f;                 // demi-tons (fractionnaires) : Transpose + Detune du Simpler
+        std::vector<int> slices;                // mode loop : debut de chaque tranche
+    };
+    SimplerSettings simplerSettings (const LaneExport& lane, double bpm);
+
+    /** Premiere note des tranches d'un Simpler en mode Slicing (C1). */
+    constexpr int firstSliceNote = 36;
+    /** Mode loop : une note par 1/16 qui joue (la tranche correspondante), rien sur les 1/16 mutes. */
+    std::vector<NoteEvent> buildSliceNotes (const LaneExport& lane, float swing, int bars = numBars);
 
     struct ExportRequest
     {
@@ -78,10 +94,6 @@ namespace dovaky
     /** Forme du son d'une piste, en echantillons a "sampleRate". */
     VoiceShape laneShape (const LaneExport& lane, double bpm, double sampleRate);
 
-    /** Le sample de la piste avec sa duree et son fondu appliques (a sa frequence d'origine). */
-    juce::AudioBuffer<float> renderShapedSample (const LaneExport& lane, double bpm);
-    /** Copie de la piste avec un sample re-echantillonne a la bonne hauteur (accordage), forme ajustee. */
-    LaneExport applyTuning (const LaneExport& lane);
 
     /** Rendu audio de "bars" mesures exactement ; la queue des sons qui depasse est rebouclee au debut. */
     juce::AudioBuffer<float> renderLoop (const LaneExport& lane, float swing, double bpm, double sampleRate, int bars = numBars,
@@ -89,7 +101,7 @@ namespace dovaky
 
     bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer, double sampleRate);
 
-    /** Ecrit samples + MIDI + boucles audio dans un nouveau dossier et depose un job pour Ableton. */
+    /** Ecrit les samples d'origine + MIDI + boucles audio dans un nouveau dossier et depose un job pour Ableton. */
     ExportResult exportBeat (const ExportRequest& request);
 
     juce::File defaultExportRoot();

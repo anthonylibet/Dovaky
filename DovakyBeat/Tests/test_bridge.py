@@ -102,35 +102,56 @@ class FakeSlot(object):
         self.clip = None
 
 
-class FakeAudioClip(FakeClip):
-    def __init__(self, path):
-        FakeClip.__init__(self, 0.0)
+class FakeSample(object):
+    """Sample d'un Simpler (Live 11 et plus) : marqueurs et tranches en echantillons."""
+
+    def __init__(self, path, length=48000):
         self.file_path = path
-        self.looping = False
+        self.length = length
+        self.start_marker = 0
+        self.end_marker = length
+        self.warping = True
+        self.slicing_style = 0
+        self.slices = [0]
+
+    def clear_slices(self):
+        self.slices = [0]
+
+    def insert_slice(self, frame):
+        self.slices.append(frame)
 
 
-class FakeSlot12(FakeSlot):
-    def create_audio_clip(self, path):
-        self.clip = FakeAudioClip(path)
+def ms_display(v):
+    return "%.2f ms" % v if v < 1000.0 else "%.2f s" % (v / 1000.0)
 
 
 class FakeDevice(object):
-    def __init__(self, sample):
+    def __init__(self, path):
         self.class_name = "OriginalSimpler"
         self.name = "Simpler"
-        self.sample = sample
+        self.sample = FakeSample(path) if path else None
         self.playback_mode = 0
-        # Volume du Simpler : -36 .. +6 dB, 0 dB par defaut
+        self.slicing_playback_mode = 0
+        self.retrigger = False
+        # Volume du Simpler : -36 .. +6 dB, -12 dB par defaut (comme dans Live)
         self.parameters = [FakeLiveParam("Device On", 0, 1, 1), FakeLiveParam("Transpose", -48.0, 48.0, 0.0),
-                           FakeLiveParam("Volume", -36.0, 6.0, 0.0, display=lambda v: "%.1f dB" % v)]
+                           FakeLiveParam("Volume", -36.0, 6.0, -12.0, display=lambda v: "%.1f dB" % v),
+                           FakeLiveParam("Detune", -50.0, 50.0, 0.0),
+                           FakeLiveParam("Fade In", 0.0, 2000.0, 0.0, display=ms_display),
+                           FakeLiveParam("Fade Out", 0.0, 2000.0, 0.1, display=ms_display),
+                           FakeLiveParam("Trigger Mode", 0, 1, 0, ["Trigger", "Gate"]),
+                           FakeLiveParam("Ve Release", 0.0, 20000.0, 50.0, display=ms_display)]
+
+    def param(self, name):
+        return [p for p in self.parameters if p.name == name][0]
 
 
 class FakeParam(object):
     min, max, value = 0.0, 1.0, 0.85
 
     def str_for_value(self, v):
-        # approximation lineaire suffisante pour le test : 0.85 -> 0 dB
-        return "%.1f dB" % ((v - 0.85) * 60.0)
+        # approximation lineaire suffisante pour le test : 0.85 -> 0 dB, 1.0 -> +6 dB (maximum du fader)
+        return "%.1f dB" % ((v - 0.85) * 40.0)
 
 
 class FakeTrack(object):
@@ -150,12 +171,10 @@ class FakeTrack12(FakeTrack):
 
     def __init__(self, name=""):
         FakeTrack.__init__(self, name)
-        self.clip_slots = [FakeSlot12() for _ in range(8)]
-
     def insert_device(self, name):
         device = FakeDevice(None) if name == "Simpler" else FakeEffect(name)
         if name == "Simpler":
-            device.replace_sample = lambda path: setattr(device, "sample", path)
+            device.replace_sample = lambda path: setattr(device, "sample", FakeSample(path))
         self.devices.append(device)
         return device
 
@@ -172,11 +191,6 @@ class FakeSong(object):
 
     def create_midi_track(self, index):
         self.tracks.insert(index, self.track_class())
-
-    def create_audio_track(self, index):
-        track = self.track_class()
-        track.has_midi_input = False
-        self.tracks.insert(index, track)
 
     def create_scene(self, index):
         self.scenes.insert(index, types.SimpleNamespace(name=""))
@@ -252,7 +266,7 @@ class BridgeTests(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def _write_job(self, target="session", buildup=None, job_id="123-abc", folder="Beat 1", names=("Kick", "Clap", "Hat"),
-                   mode=None, links=None, samples=None, notes=None):
+                   mode=None, links=None, samples=None, notes=None, simpler=None):
         tracks = []
         export = os.path.join(self.tmp, "Exports", folder)
         if not os.path.isdir(export):
@@ -266,9 +280,13 @@ class BridgeTests(unittest.TestCase):
                     "notes": (notes or {}).get(name, [[60, 0.0, 0.25, 127], [60, 1.0, 0.25, 100]])}
             if links and name in links:
                 spec["link"] = links[name]
-            if name == "Drums":   # mode loop : piste audio
-                spec["type"] = "audio"
-                spec["notes"] = []
+            if name == "Drums":   # mode loop : Simpler en Slicing, une note par 1/16 qui joue
+                spec["simpler"] = {"mode": "slicing", "transpose": 0, "firstNote": 36,
+                                   "slices": [k * 3000 for k in range(16)]}
+                spec["notes"] = [[36 + k, k * 0.25, 0.25, 127] for k in range(16) if k % 4 != 0]
+            else:
+                spec["simpler"] = (simpler or {}).get(name, {"mode": "one-shot", "transpose": 0, "start": 0, "end": -1,
+                                                              "attackMs": 0, "fadeOutMs": 0})
             if buildup:
                 spec["buildupRole"] = {"Kick": "cut", "Snare": "roll"}.get(name, "keep")
             tracks.append(spec)
@@ -311,7 +329,8 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(clip.notes[0], (60, 0.0, 0.25, 127, False))
             self.assertEqual(len(track.devices), 1)
             self.assertEqual(track.devices[0].playback_mode, jobs.SIMPLER_ONE_SHOT)
-            self.assertTrue(track.devices[0].sample.startswith(os.path.join(self.library, "Dovaky Beat", "Beat 1")))
+            self.assertTrue(track.devices[0].sample.file_path.startswith(os.path.join(self.library, "Dovaky Beat", "Beat 1")))
+            self.assertAlmostEqual(track.devices[0].param("Volume").value, 0.0, places=1)   # gain unite, pas -12 dB
 
         self.assertAlmostEqual(jobs._parse_db(song.tracks[2].mixer_device.volume.str_for_value(
             song.tracks[2].mixer_device.volume.value)), -6.0, places=1)
@@ -322,13 +341,13 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "123-abc.working")))
 
-    def test_normalisation_goes_to_simpler_gain_then_fader(self):
+    def test_levels_go_to_the_fader_simpler_stays_at_0_db(self):
         self._write_job()
         path = os.path.join(self.jobs_dir, "123-abc.json")
         with open(path) as handle:
             job = json.load(handle)
-        job["tracks"][0]["gainDb"] = -9.0     # Kick : baisse, tient dans le Simpler
-        job["tracks"][2]["gainDb"] = 10.0     # Hat : +6 dans le Simpler, +4 sur le fader
+        job["tracks"][0]["gainDb"] = -9.0     # Kick : -9 sur le fader
+        job["tracks"][2]["gainDb"] = 10.0     # Hat : +6 sur le fader (maximum), +4 dans le Simpler
         with open(path, "w") as handle:
             json.dump(job, handle)
         data, working = jobs.pick_next_job(self.jobs_dir)
@@ -339,11 +358,33 @@ class BridgeTests(unittest.TestCase):
         for _ in runner.steps():
             pass
         kick, clap, hat = song.tracks[1:4]
-        self.assertAlmostEqual(kick.devices[0].parameters[2].value, -9.0, places=1)
-        self.assertAlmostEqual(jobs._parse_db(kick.mixer_device.volume.str_for_value(kick.mixer_device.volume.value)), 0.0, places=1)
-        self.assertAlmostEqual(hat.devices[0].parameters[2].value, 6.0, places=1)
-        self.assertAlmostEqual(jobs._parse_db(hat.mixer_device.volume.str_for_value(hat.mixer_device.volume.value)), 4.0, places=1)
-        self.assertAlmostEqual(clap.devices[0].parameters[2].value, 0.0, places=1)   # pas de gain : Clap a -6 sur le fader
+        fader = lambda t: jobs._parse_db(t.mixer_device.volume.str_for_value(t.mixer_device.volume.value))
+        self.assertAlmostEqual(fader(kick), -9.0, places=1)
+        self.assertAlmostEqual(kick.devices[0].param("Volume").value, 0.0, places=1)
+        self.assertAlmostEqual(fader(clap), -6.0, places=1)
+        self.assertAlmostEqual(clap.devices[0].param("Volume").value, 0.0, places=1)
+        self.assertAlmostEqual(fader(hat), 6.0, delta=0.6)
+        self.assertAlmostEqual(hat.devices[0].param("Volume").value + fader(hat), 10.0, delta=0.6)
+        self.assertEqual(runner.warnings, [])
+
+    def test_shape_and_tuning_go_to_the_simpler(self):
+        shaped = {"mode": "one-shot", "transpose": -2.3, "start": 480, "end": 12480, "attackMs": 5.0, "fadeOutMs": 60.0}
+        song, runner = self._run(song=FakeSong(FakeTrack12), simpler={"Kick": shaped})
+        kick, clap = song.tracks[1], song.tracks[2]
+        simpler = kick.devices[0]
+        self.assertEqual(simpler.playback_mode, jobs.SIMPLER_ONE_SHOT)
+        self.assertEqual((simpler.sample.start_marker, simpler.sample.end_marker), (480, 12480))
+        self.assertFalse(simpler.sample.warping)
+        self.assertEqual(simpler.param("Transpose").value, -2.0)
+        self.assertAlmostEqual(simpler.param("Detune").value, -30.0, places=3)
+        self.assertAlmostEqual(simpler.param("Fade In").value, 5.0, delta=0.05)
+        self.assertAlmostEqual(simpler.param("Fade Out").value, 60.0, delta=0.05)
+        self.assertEqual(simpler.param("Trigger Mode").value, 0)
+        self.assertTrue(simpler.retrigger)
+        # piste sans forme : sample entier, sans fondu
+        plain = clap.devices[0]
+        self.assertEqual((plain.sample.start_marker, plain.sample.end_marker), (0, plain.sample.length))
+        self.assertEqual(plain.param("Fade Out").value, 0.0)
         self.assertEqual(runner.warnings, [])
 
     def test_browser_never_indexes_reports_warning(self):
@@ -467,7 +508,7 @@ class BridgeTests(unittest.TestCase):
         kick = song.tracks[names.index("Kick")]
         simplers = [d for d in kick.devices if d.class_name == "OriginalSimpler"]
         self.assertEqual(len(simplers), 1)
-        self.assertTrue(simplers[0].sample.endswith("Kick - new.wav"))
+        self.assertTrue(simplers[0].sample.file_path.endswith("Kick - new.wav"))
         # clip remplace a la meme place (scene 1), avec les nouvelles notes
         clip = kick.clip_slots[1].clip
         self.assertEqual(len(clip.notes), 3)
@@ -499,19 +540,23 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([t.name for t in song.tracks].count("Kick"), 2)
         self.assertTrue(any("not found" in w for w in runner.warnings))
 
-    def test_loop_lane_becomes_audio_track_and_updates_in_place(self):
+    def test_loop_lane_becomes_slicing_simpler(self):
         song = FakeSong(FakeTrack12)
         song, runner = self._run(song=song, names=("Kick", "Drums"))
         drums = song.tracks[2]
         self.assertEqual(drums.name, "Drums")
-        self.assertFalse(drums.has_midi_input)
-        self.assertEqual(drums.devices, [])                  # pas de Simpler sur une piste audio
+        simpler = drums.devices[0]
+        self.assertEqual(simpler.playback_mode, jobs.SIMPLER_SLICING)
+        self.assertTrue(simpler.sample.file_path.endswith("Drums - test.wav"))   # la boucle d'origine
+        self.assertEqual(simpler.sample.slicing_style, jobs.SLICING_MANUAL)
+        self.assertEqual(simpler.sample.slices, [k * 3000 for k in range(16)])
+        self.assertEqual(simpler.param("Trigger Mode").value, 1)                 # Gate : un 1/16 mute coupe le son
+        self.assertEqual(simpler.slicing_playback_mode, jobs.SLICING_THRU)
+        self.assertLess(simpler.param("Ve Release").value, 10.0)
         clip = drums.clip_slots[1].clip
-        self.assertTrue(clip.file_path.endswith("Drums - test.wav"))
-        self.assertTrue(clip.looping)
+        self.assertEqual(len(clip.notes), 12)                                    # 4 tranches mutees
+        self.assertEqual(clip.notes[0][:2], (37, 0.25))
         self.assertEqual(runner.warnings, [])
-        first = self._result("123-abc")
-        self.assertEqual(first["tracks"][1]["name"], "Drums")
 
         links = {"Kick": {"track": "Kick", "sample": "Kick - test.wav"},
                  "Drums": {"track": "Drums", "sample": "Drums - test.wav"}}
@@ -519,13 +564,20 @@ class BridgeTests(unittest.TestCase):
                                  mode="update", links=links)
         self.assertEqual([t.name for t in song.tracks].count("Drums"), 1)
         self.assertEqual(len(runner.updated), 2)
-        clip = drums.clip_slots[1].clip
-        self.assertIn("Beat 2", clip.file_path)               # nouvelle boucle, meme case
+        self.assertIn("Beat 2", drums.devices[0].sample.file_path)
         self.assertEqual(runner.warnings, [])
 
-    def test_loop_lane_on_old_live_warns(self):
-        song, runner = self._run(names=("Kick", "Drums"))
-        self.assertTrue(any("drag the loop" in w for w in runner.warnings))
+    def test_missing_simpler_controls_are_reported(self):
+        class OldSimplerTrack(FakeTrack12):   # un Simpler sans "Fade Out"
+            def insert_device(self, name):
+                device = FakeTrack12.insert_device(self, name)
+                device.parameters = [p for p in device.parameters if p.name != "Fade Out"]
+                return device
+
+        shaped = {"mode": "one-shot", "transpose": 0, "start": 0, "end": -1, "attackMs": 0, "fadeOutMs": 80.0}
+        song, runner = self._run(song=FakeSong(OldSimplerTrack), simpler={"Kick": shaped})
+        self.assertEqual(len(runner.warnings), 1)
+        self.assertIn("Kick: set by hand in Simpler: Fade Out 80 ms", runner.warnings[0])
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))
