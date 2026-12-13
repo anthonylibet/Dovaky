@@ -69,12 +69,6 @@ namespace dovaky
                 g.drawVerticalLine ((int) area.getX() + x, mid - h, mid + h);
             }
 
-            if (! plays)
-            {
-                g.setColour (colours::textDim.withAlpha (0.55f));
-                g.drawLine (cell.getX() + 5.0f, cell.getBottom() - 5.0f, cell.getRight() - 5.0f, cell.getY() + 5.0f, 1.2f);
-            }
-
             if (step == playing)
             {
                 g.setColour (juce::Colours::white.withAlpha (plays ? 0.5f : 0.25f));
@@ -322,14 +316,16 @@ namespace dovaky
         addAndMakeVisible (tune);
 
         loopButton.setClickingTogglesState (true);
-        loopButton.setTooltip (fr ("Mode loop : la piste joue une boucle calée au tempo. "
-                                   "La grille montre la forme d'onde ; clique un 1/16 pour le couper. "
-                                   "Désactivé : mode one-shot (pattern)"));
+        loopButton.setTooltip (fr ("SHOT / LOOP : clique pour basculer.\n"
+                                   "SHOT : un son déclenché par le pattern.\n"
+                                   "LOOP : une boucle calée au tempo ; la grille montre sa forme d'onde, "
+                                   "clique un 1/16 pour le couper."));
         loopButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
         loopButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         loopButton.onClick = [this]
         {
             processor.setLoopMode (lane, loopButton.getToggleState());
+            loopButton.setButtonText (loopButton.getToggleState() ? "LOOP" : "SHOT");
             refresh();
             grid.repaint();
         };
@@ -422,6 +418,7 @@ namespace dovaky
     {
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
         loopButton.setToggleState (processor.isLoopMode (lane), juce::dontSendNotification);
+        loopButton.setButtonText (processor.isLoopMode (lane) ? "LOOP" : "SHOT");
         shapeLabel.setText (processor.isLoopMode (lane) ? "LOOP" : fr ("FORME"), juce::dontSendNotification);
         rebuildStyles();
 

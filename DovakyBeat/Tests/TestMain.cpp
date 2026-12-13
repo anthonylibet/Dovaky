@@ -1337,7 +1337,12 @@ public:
         dir.createDirectory();
 
         beginTest ("classement et tempo des boucles");
-        expectEquals (classifyLoopPath ("Pack/Drum Loops/Top_Loop_124.wav"), (int) catDrums);
+        expectEquals (classifyLoopPath ("Pack/Drum Loops/Full_Drum_Loop_124.wav"), (int) catDrums);
+        expectEquals (classifyLoopPath ("Pack/Drum Loops/Top_Loop_124.wav"), (int) catTops);
+        expectEquals (classifyLoopPath ("Pack/Tops/Groove_03_124.wav"), (int) catTops);
+        expectEquals (classifyLoop ("Pack/Loop_07_124.wav", { "tops", "drums", "hats" }), (int) catTops);
+        expectEquals (classifyLoop ("Pack/Loop_08_124.wav", { "drums", "kick", "snare" }), (int) catDrums);
+        expectEquals (juce::String (categoryInfo (catTops).label), juce::String ("Tops (loops)"));
         expectEquals (classifyLoopPath ("Pack/Loops/Synth_Loop_Cm_124.wav"), -1, "boucle melodique ignoree");
         expectEquals (tempoFromFileName ("Groove_124bpm_full.wav"), 124.0);
         expectEquals (tempoFromFileName ("Top_Loop_128_.wav"), 128.0);
@@ -1545,7 +1550,7 @@ static int snapshot (const juce::File& png, SnapshotView view)
             const double hat = std::exp (-sixteenth * 90.0) * (noise.nextFloat() * 2.0 - 1.0) * (std::fmod (t * 4.0, 1.0) >= 0.5 ? 0.6 : 0.3);
             loop.setSample (0, i, (float) (0.8 * kick + hat));
         }
-        const auto file = dir.getChildFile ("Top_Drum_Loop_120bpm.wav");
+        const auto file = dir.getChildFile ("Full_Drum_Loop_120bpm.wav");
         writeWav (file, loop, (double) rate);
         proc.setCategory (5, catDrums);
         proc.setLoopMode (5, true);

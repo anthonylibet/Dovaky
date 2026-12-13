@@ -74,7 +74,7 @@ namespace dovaky
                    samePack { IconButton::Icon::pack, fr ("Rester dans le même pack") },
                    filterButton { IconButton::Icon::filter, fr ("Filtre par mots") },
                    tune { IconButton::Icon::tune, fr ("Accorder sur la tonalité du projet") };
-        juce::TextButton mute { "M" }, loopButton { "LOOP" };
+        juce::TextButton mute { "M" }, loopButton { "SHOT" };
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel, shapeLabel;
         WaveThumbnail thumbnail;

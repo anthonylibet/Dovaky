@@ -238,6 +238,8 @@ namespace dovaky
                 t.removeString (w);
             if (has (t, { "bassline", "basslines", "bassloop" }))
                 return catBass;
+            if (has (t, { "top", "tops", "toploop", "toploops" }))
+                return catTops;    // top loop : la batterie sans kick, a poser sur son propre kick
             const int c = classifyTokens (t);
             if (c == catKick && hasDrumLoopWord (t) && ! has (t, { "kick", "kicks" }))
                 return catDrums;   // "bd" isole dans un nom de boucle complete
@@ -257,17 +259,22 @@ namespace dovaky
         const auto nameTokens = tokens (parts[parts.size() - 1].upToLastOccurrenceOf (".", false, false));
         if (isMelodic (nameTokens))
             return -1;
-        if (const auto c = classifyLoopTokens (nameTokens); c >= 0)
-            return c;
+        const auto fromName = classifyLoopTokens (nameTokens);
         for (int i = parts.size() - 2; i >= juce::jmax (0, parts.size() - 4); --i)
         {
+            if (fromName >= 0 && fromName != catDrums)
+                break;
             const auto folder = tokens (parts[i]);
-            if (isMelodic (folder))
+            if (fromName < 0 && isMelodic (folder))
                 return -1;
             if (const auto c = classifyLoopTokens (folder); c >= 0)
-                return c;
+            {
+                // "Groove_03" dans un dossier "Tops" : le dossier precise la boucle generique
+                if (fromName < 0 || c == catTops)
+                    return c;
+            }
         }
-        return -1;
+        return fromName;
     }
 
     int classifyLoop (const juce::String& path, const juce::StringArray& spliceTags)
@@ -285,7 +292,9 @@ namespace dovaky
         if (isMelodic (t) && ! hasDrumLoopWord (t))
             return -1;
         // Une boucle "drums" avec kick, snare et hats dans ses tags reste une boucle complete.
-        if (has (t, { "drums", "drum", "beats", "top", "tops", "breaks" }))
+        if (has (t, { "top", "tops", "toploop", "toploops" }))
+            return catTops;
+        if (has (t, { "drums", "drum", "beats", "breaks" }))
             return catDrums;
         if (const auto c = classifyLoopTokens (t); c >= 0)
             return c;

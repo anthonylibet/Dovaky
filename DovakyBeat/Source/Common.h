@@ -91,6 +91,7 @@ namespace dovaky
         catPerc, catTom, catCymbal, cat808, catFx, catVocal,
         catBass,          // one-shots de basse (synthe, reese, sub...) hors 808
         catDrums,         // boucles de batterie completes (mode loop)
+        catTops,          // top loops : batterie sans kick (mode loop)
         numCategories
     };
 
@@ -109,7 +110,7 @@ namespace dovaky
             { "hats", "Hats", "All Hats" },
             { "shaker", "Shaker", "Shaker" }, { "perc", "Perc", "Perc" },
             { "tom", "Tom", "Tom" }, { "cymbal", "Cymbal", "Cymbal" }, { "808", "808", "808" }, { "fx", "FX", "FX" },
-            { "vocal", "Vocal", "Vocal" }, { "bass", "Bass", "Bass" }, { "drums", "Drums", "Drums (loops)" },
+            { "vocal", "Vocal", "Vocal" }, { "bass", "Bass", "Bass" }, { "drums", "Drums", "Drums (loops)" }, { "tops", "Tops", "Tops (loops)" },
         };
         return infos[juce::jlimit (0, numCategories - 1, category)];
     }

@@ -7,7 +7,7 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 5;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles
+        constexpr int cacheVersion = 6;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops
         constexpr double maxLoopSeconds = 40.0;
 
         double maxSecondsFor (int category, bool spliceOneShot)
