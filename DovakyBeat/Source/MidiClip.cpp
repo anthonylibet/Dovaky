@@ -32,6 +32,24 @@ namespace dovaky
         return parts.joinIntoString (";");
     }
 
+    MidiClip::Ptr MidiClip::fromNotes (std::vector<MidiNote> notes, const juce::String& name, double lengthBeats)
+    {
+        Ptr clip (new MidiClip());
+        clip->name = name;
+        clip->lengthBeats = juce::jlimit (4.0, maxLaneBars * 4.0, lengthBeats);
+        for (auto n : notes)
+        {
+            if (n.start < 0.0 || n.start >= clip->lengthBeats - 1.0e-9)
+                continue;
+            n.length = juce::jlimit (1.0e-3, clip->lengthBeats - n.start, n.length);
+            n.note = juce::jlimit (0, 127, n.note);
+            n.velocity = juce::jlimit (1, 127, n.velocity);
+            clip->notes.push_back (n);
+        }
+        std::stable_sort (clip->notes.begin(), clip->notes.end(), [] (const MidiNote& a, const MidiNote& b) { return a.start < b.start; });
+        return clip;
+    }
+
     MidiClip::Ptr MidiClip::fromString (const juce::String& text, const juce::String& name, double lengthBeats)
     {
         Ptr clip (new MidiClip());

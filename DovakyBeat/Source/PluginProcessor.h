@@ -63,6 +63,14 @@ namespace dovaky
         /** Glisser un fichier .mid sur une piste : elle passe en mode MIDI et joue son sample a la hauteur des notes. */
         bool loadMidi (int lane, const juce::File& file);
         void setMidiClip (int lane, MidiClip::Ptr clip, const juce::File& file = {});
+        /** Met ce clip sur la piste et la passe en mode MIDI (son cale sur C). */
+        void applyMidiClip (int lane, MidiClip::Ptr clip, const juce::File& file = {});
+        /** Fait entendre une note (editeur MIDI) : le son de la piste a cette hauteur, ~0,35 s. */
+        void previewNote (int lane, int note) { lanes[(size_t) lane].previewNoteRequest = note; }
+        /** Demande au script Ableton le clip MIDI selectionne dans Live ; il arrive sur cette piste. */
+        void importAbletonClip (int lane);
+        /** Reponse du script a importAbletonClip : {"ok", "message", "clip": {"name", "length", "notes": [[note, debut, duree, velocite]...]}}. */
+        bool applyAbletonClipResult (int lane, const juce::var& result);
         MidiClip::Ptr getMidiClip (int lane) const;
         juce::File getMidiFile (int lane) const { return lanes[(size_t) lane].midiFile; }
         /** Hauteur du sample en mode MIDI (note MIDI fractionnaire ; 60 si inconnue) : la note n joue le sample
@@ -116,13 +124,13 @@ namespace dovaky
         bool isSimilar (int lane) const { return lanes[(size_t) lane].similarRef != juce::File(); }
         void setSimilar (int lane, bool on);
         /** Favoris : l'etoile garde le son de cote ; "favoris seulement" fait parcourir les favoris du type de la piste. */
-        bool isFavourite (int lane) const { return favourites::contains (lanes[(size_t) lane].file); }
+        bool isFavourite (int lane) const { return favouriteList.contains (lanes[(size_t) lane].file); }
         void toggleFavourite (int lane);
-        int getFavouritesCount() const { return favourites::count(); }
+        int getFavouritesCount() const { return favouriteList.count(); }
         void clearFavourites();
         bool isFavouritesOnly (int lane) const { return lanes[(size_t) lane].favouritesOnly; }
         void setFavouritesOnly (int lane, bool on) { lanes[(size_t) lane].favouritesOnly = on; sendChangeMessage(); }
-        juce::Array<juce::File> getFavourites (int lane) const { return favourites::forLane (lanes[(size_t) lane].category, lanes[(size_t) lane].isLoop()); }
+        juce::Array<juce::File> getFavourites (int lane) const { return favouriteList.forLane (lanes[(size_t) lane].category, lanes[(size_t) lane].isLoop()); }
         /** Son de reference du mode similaire (vide si le mode est coupe). */
         juce::File getSimilarReference (int lane) const { return lanes[(size_t) lane].similarRef; }
         /** Filtre "recent" : date de telechargement minimale (ms depuis 1970), 0 = tous les sons. */
@@ -272,6 +280,9 @@ namespace dovaky
             SampleData::Ptr current;
             LaneEngine engine;              // thread audio uniquement
             std::atomic<bool> previewRequest { false };
+            std::atomic<int> previewNoteRequest { -1 };
+            int previewNoteOn = -1, previewNoteSamplesLeft = 0;   // thread audio
+            const MidiClip* lastClip = nullptr;                    // thread audio : clip change = notes relachees
             std::atomic<int> mode { modeShot };
             bool isLoop() const { return mode.load() == modeLoop; }
             MidiClip::Ptr midiClip;         // protege par "lock" (mode MIDI)
@@ -323,7 +334,8 @@ namespace dovaky
         juce::String exportStatus;
         ExportResult lastExport;
         juce::File pendingJob;
-        struct PendingDrop { juce::File job; int lane; juce::Time deadline; };
+        FavouriteList favouriteList;   // favoris de cette instance (enregistres avec le projet)
+        struct PendingDrop { juce::File job; int lane; juce::Time deadline; bool grab = false; };
         std::vector<PendingDrop> pendingDrops;
         void checkPendingDrops();
         bool autoKitDone = false;

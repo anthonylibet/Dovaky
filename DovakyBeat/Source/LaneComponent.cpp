@@ -142,8 +142,8 @@ namespace dovaky
         {
             g.setColour (colours::textDim);
             g.setFont (juce::Font (juce::FontOptions (12.0f)));
-            g.drawText (clip == nullptr ? fr ("MIDI mode: drop a .mid file on this track")
-                                        : fr ("This MIDI file has no notes"),
+            g.drawText (clip == nullptr ? fr ("MIDI mode: click to write notes, or drop a .mid file")
+                                        : fr ("No notes yet: click to open the MIDI editor"),
                         getLocalBounds(), juce::Justification::centred);
             return;
         }
@@ -280,7 +280,11 @@ namespace dovaky
     void StepGrid::mouseDown (const juce::MouseEvent& e)
     {
         if (processor.isMidiMode (lane))
-            return;   // le clip MIDI se change en deposant un autre .mid
+        {
+            if (onEditMidi && ! e.mods.isPopupMenu())
+                onEditMidi();   // les notes se changent dans l'editeur MIDI
+            return;
+        }
         const int cell = cellAt (e.getPosition());
         if (cell < 0)
             return;
@@ -481,6 +485,7 @@ namespace dovaky
         lock.setClickingTogglesState (true);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
         thumbnail.onClick = [this] { if (onEditShape && ! processor.isLoopMode (lane)) onEditShape (lane); };
+        grid.onEditMidi = [this] { if (onEditMidi) onEditMidi (lane); };
         addAndMakeVisible (thumbnail);
 
         samePack.setClickingTogglesState (true);
@@ -513,8 +518,8 @@ namespace dovaky
         star.setIconColour (juce::Colour (0xffffc23d));
         star.onClick = [this] { processor.toggleFavourite (lane); refresh(); };
         addAndMakeVisible (star);
-        favouritesButton.setClickingTogglesState (false);
-        favouritesButton.onClick = [this] { openFavourites(); };
+        favouritesButton.setClickingTogglesState (true);
+        favouritesButton.onClick = [this] { processor.setFavouritesOnly (lane, favouritesButton.getToggleState()); refresh(); };
         addAndMakeVisible (favouritesButton);
 
         mute.setClickingTogglesState (true);
@@ -686,8 +691,9 @@ namespace dovaky
                              : fr ("Keep this sound in the favourites, then keep searching"));
         const int favCount = processor.getFavourites (lane).size();
         favouritesButton.setToggleState (processor.isFavouritesOnly (lane), juce::dontSendNotification);
-        favouritesButton.setTooltip (fr ("Favourites (") + juce::String (favCount) + fr (" for this type): list them, switch between them")
-                                     + (processor.isFavouritesOnly (lane) ? fr ("\n◀ ▶ and 🎲 only browse the favourites") : juce::String()));
+        favouritesButton.setTooltip (processor.isFavouritesOnly (lane)
+            ? fr ("Favourites only: ◀ ▶ and 🎲 browse your ") + juce::String (favCount) + fr (" favourite sounds of this type. Click to turn off.")
+            : fr ("Favourites only: ◀ ▶ and 🎲 browse the sounds you starred (") + juce::String (favCount) + fr (" for this type)"));
 
         int total = 0;
         const int index = processor.getLibraryPosition (lane, total);
@@ -814,7 +820,7 @@ namespace dovaky
 
         left.removeFromTop (6);
         auto bottom = left.removeFromTop (rowH);
-        for (juce::Component* b : { &prev, &next, &dice, &similar, &samePack, &play, &lock })
+        for (juce::Component* b : { &prev, &next, &dice, &similar, &samePack, &favouritesButton, &play, &lock })
         {
             b->setBounds (bottom.removeFromLeft (30));
             bottom.removeFromLeft (4);
@@ -822,14 +828,13 @@ namespace dovaky
         bottom.removeFromLeft (4);
         filterButton.setBounds (bottom.removeFromRight (30));
         bottom.removeFromRight (4);
-        favouritesButton.setBounds (bottom.removeFromRight (30));
         bottom.removeFromRight (6);
         style.setBounds (bottom);
     }
 
     bool LaneComponent::isInterestedInFileDrag (const juce::StringArray& files)
     {
-        return files.size() == 1 && (isAudioFile (juce::File (files[0])) || isMidiFileName (files[0]));
+        return files.size() == 1 && (isMidiFile (juce::File (files[0])) || isAudioFile (juce::File (files[0])));
     }
 
     void LaneComponent::filesDropped (const juce::StringArray& files, int, int)
@@ -839,7 +844,7 @@ namespace dovaky
         if (files.isEmpty())
             return;
         const juce::File file (files[0]);
-        if (isMidiFileName (file.getFullPathName()))
+        if (isMidiFile (file))
             processor.loadMidi (lane, file);   // la piste passe en mode MIDI
         else
             processor.loadSample (lane, file);
@@ -874,9 +879,11 @@ namespace dovaky
         menu.addSectionHeader (fr ("Track mode"));
         menu.addItem (1, fr ("One-shot  (pattern steps)"), true, mode == modeShot);
         menu.addItem (2, fr ("Loop  (tempo-synced loop)"), true, mode == modeLoop);
-        menu.addItem (3, clip != nullptr ? fr ("MIDI  (") + clip->name + ")" : fr ("MIDI  (drop a .mid file)"), true, mode == modeMidi);
+        menu.addItem (3, clip != nullptr ? fr ("MIDI  (") + clip->name + ")" : fr ("MIDI  (write notes)"), true, mode == modeMidi);
         menu.addSeparator();
-        menu.addItem (4, clip != nullptr ? fr ("Choose another MIDI file…") : fr ("Choose a MIDI file…"));
+        menu.addItem (5, fr ("Edit the MIDI notes…"));
+        menu.addItem (4, clip != nullptr ? fr ("Load another MIDI file…") : fr ("Load a MIDI file…"));
+        menu.addItem (6, fr ("Import the MIDI clip selected in Ableton"));
 
         juce::Component::SafePointer<LaneComponent> safe (this);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&modeButton), [safe, clip] (int result)
@@ -884,9 +891,29 @@ namespace dovaky
             if (safe == nullptr || result == 0)
                 return;
             auto& p = safe->processor;
-            if (result == 4 || (result == 3 && clip == nullptr))
+            if (result == 4)
             {
                 safe->chooseMidiFile();
+                return;
+            }
+            if (result == 6)
+            {
+                p.importAbletonClip (safe->lane);
+                return;
+            }
+            if ((result == 3 || result == 5) && clip == nullptr)
+            {
+                // Pas encore de clip : un clip vide de la longueur du motif, a remplir dans l'editeur
+                p.applyMidiClip (safe->lane, MidiClip::fromNotes ({}, p.getLaneName (safe->lane), p.getPatternBars() * 4.0));
+            }
+            if (result == 5 || ((result == 3) && clip == nullptr))
+            {
+                if (! p.isMidiMode (safe->lane))
+                    p.setLaneMode (safe->lane, modeMidi);
+                safe->refresh();
+                safe->grid.repaint();
+                if (safe->onEditMidi)
+                    safe->onEditMidi (safe->lane);
                 return;
             }
             p.setLaneMode (safe->lane, result == 1 ? modeShot : result == 2 ? modeLoop : modeMidi);
@@ -895,36 +922,4 @@ namespace dovaky
         });
     }
 
-    void LaneComponent::openFavourites()
-    {
-        const auto favourites = processor.getFavourites (lane);
-        const auto current = processor.getSampleFile (lane);
-        const bool only = processor.isFavouritesOnly (lane);
-
-        juce::PopupMenu menu;
-        menu.addSectionHeader (fr ("Favourites  \xc2\xb7  ") + processor.getLaneName (lane) + (processor.isLoopMode (lane) ? " loops" : ""));
-        menu.addItem (1, fr ("Browse the favourites only  (◀ ▶ 🎲)"), ! favourites.isEmpty() || only, only);
-        menu.addSeparator();
-        if (favourites.isEmpty())
-            menu.addItem (-1, fr ("No favourite yet: click ☆ next to a sound's name to keep it"), false);
-        for (int i = 0; i < favourites.size(); ++i)
-            menu.addItem (100 + i, favourites[i].getFileNameWithoutExtension(), true, favourites[i] == current);
-
-        juce::Component::SafePointer<LaneComponent> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&favouritesButton).withMaximumNumColumns (2),
-                            [safe, favourites, only] (int result)
-        {
-            if (safe == nullptr || result == 0)
-                return;
-            auto& p = safe->processor;
-            if (result == 1)
-                p.setFavouritesOnly (safe->lane, ! only);
-            else if (result >= 100 && result - 100 < favourites.size())
-            {
-                if (p.loadSample (safe->lane, favourites[result - 100]))
-                    p.preview (safe->lane);   // reecouter tout de suite
-            }
-            safe->refresh();
-        });
-    }
 }

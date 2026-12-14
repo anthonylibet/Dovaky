@@ -52,7 +52,6 @@ namespace dovaky
         std::call_once (coloursLoaded, [this]
         {
             loadCategoryColours (database->getSettings());
-            favourites::load (database->getSettings());
         });
 
         for (int l = 0; l < numLanes; ++l)
@@ -191,6 +190,12 @@ namespace dovaky
                 if (mode == modeMidi && samples[(size_t) l] != nullptr)
                     clips[(size_t) l] = lane.midiClip;
             }
+            if (clips[(size_t) l].get() != lane.lastClip)
+            {
+                if (lane.lastClip != nullptr)
+                    lane.engine.release (currentSampleRate);   // clip edite ou remplace : pas de note qui reste en l'air
+                lane.lastClip = clips[(size_t) l].get();
+            }
             loops[(size_t) l] = mode == modeLoop && samples[(size_t) l] != nullptr && samples[(size_t) l]->isLoop();
             if (loops[(size_t) l])
                 loopLengths[(size_t) l] = juce::jlimit (stepsForBars (getPatternBars()), maxLaneSteps, samples[(size_t) l]->numSlices());
@@ -227,6 +232,30 @@ namespace dovaky
                     addEvent (metadata.samplePosition, lane, msg.getFloatVelocity());
         }
         midi.clear();
+
+        for (int l = 0; l < numLanes; ++l)
+        {
+            // Editeur MIDI : une note a ecouter, relachee ~0,35 s plus tard
+            auto& lane = lanes[(size_t) l];
+            if (const int note = lane.previewNoteRequest.exchange (-1); note >= 0)
+            {
+                if (lane.previewNoteOn >= 0)
+                    addEvent (0, l, 0.0f, -1, lane.previewNoteOn);
+                addEvent (0, l, (float) normalVelocity / 127.0f, -1, note);
+                lane.previewNoteOn = note;
+                lane.previewNoteSamplesLeft = (int) (0.35 * currentSampleRate);
+            }
+            else if (lane.previewNoteOn >= 0)
+            {
+                if (lane.previewNoteSamplesLeft < numSamples)
+                {
+                    addEvent (lane.previewNoteSamplesLeft, l, 0.0f, -1, lane.previewNoteOn);
+                    lane.previewNoteOn = -1;
+                }
+                else
+                    lane.previewNoteSamplesLeft -= numSamples;
+            }
+        }
 
         for (int l = 0; l < numLanes; ++l)
             if (lanes[(size_t) l].previewRequest.exchange (false))
@@ -682,6 +711,15 @@ namespace dovaky
         sendChangeMessage();
     }
 
+    void DovakyBeatProcessor::applyMidiClip (int lane, MidiClip::Ptr clip, const juce::File& file)
+    {
+        if (lane < 0 || lane >= numLanes || clip == nullptr)
+            return;
+        setMidiClip (lane, clip, file);
+        setLaneMode (lane, modeMidi);
+        updateMidiRoot (lane);
+    }
+
     bool DovakyBeatProcessor::loadMidi (int lane, const juce::File& file)
     {
         if (lane < 0 || lane >= numLanes)
@@ -866,7 +904,7 @@ namespace dovaky
         };
 
         if (lc.favouritesOnly)
-            return favourites::forLane (lc.category, loops);   // les favoris du type, sans autre filtre
+            return favouriteList.forLane (lc.category, loops);   // les favoris du type, sans autre filtre
 
         juce::Array<juce::File> list;
         if (lc.samePack)
@@ -893,7 +931,7 @@ namespace dovaky
 
     void DovakyBeatProcessor::clearFavourites()
     {
-        favourites::clear (database->getSettings());
+        favouriteList.clear();
         for (auto& l : lanes)
             l.favouritesOnly = false;
         setStatus (fr ("Favourites cleared."));
@@ -905,7 +943,7 @@ namespace dovaky
         auto& l = lanes[(size_t) lane];
         if (l.file == juce::File())
             return;
-        const bool now = favourites::toggle (database->getSettings(), l.file, l.category, l.isLoop());
+        const bool now = favouriteList.toggle (l.file, l.category, l.isLoop());
         setStatus ((now ? fr ("\u2605 Kept in favourites: ") : fr ("Removed from favourites: ")) + l.file.getFileNameWithoutExtension());
         sendChangeMessage();
     }
@@ -1201,13 +1239,80 @@ namespace dovaky
         return result.dragFile;
     }
 
+    void DovakyBeatProcessor::importAbletonClip (int lane)
+    {
+        if (lane < 0 || lane >= numLanes)
+            return;
+        const auto dir = jobsDirectory();
+        if (! isAbletonBridgeAlive (dir))
+        {
+            setStatus (fr ("Importing a clip from Ableton needs the DovakyBeat script (Settings > Ableton). "
+                           "You can also drop a .mid file on the track."));
+            return;
+        }
+        auto* job = new juce::DynamicObject();
+        const auto id = juce::String (juce::Time::currentTimeMillis()) + "-grab" + juce::String (lane);
+        job->setProperty ("version", 1);
+        job->setProperty ("id", id);
+        job->setProperty ("mode", "grab");
+        job->setProperty ("lane", lane);
+        job->setProperty ("tracks", juce::Array<juce::var>());
+        dir.createDirectory();
+        const auto tmp = dir.getChildFile (id + ".tmp"), file = dir.getChildFile (id + ".json");
+        if (! tmp.replaceWithText (juce::JSON::toString (juce::var (job))) || ! tmp.moveFileTo (file))
+        {
+            setStatus (fr ("Cannot write the Ableton request in ") + dir.getFullPathName());
+            return;
+        }
+        pendingDrops.push_back ({ file, lane, juce::Time::getCurrentTime() + juce::RelativeTime::seconds (10.0), true });
+        setStatus (fr ("Asking Ableton for the selected MIDI clip…"));
+    }
+
+    bool DovakyBeatProcessor::applyAbletonClipResult (int lane, const juce::var& result)
+    {
+        const auto clipVar = result.getProperty ("clip", juce::var());
+        if (! (bool) result.getProperty ("ok", false) || ! clipVar.isObject())
+        {
+            setStatus (fr ("Ableton: ") + result.getProperty ("message", "no MIDI clip selected").toString());
+            return false;
+        }
+        std::vector<MidiNote> notes;
+        double end = 0.0;
+        if (const auto* arr = clipVar.getProperty ("notes", juce::var()).getArray())
+            for (auto& n : *arr)
+            {
+                MidiNote note;
+                note.note = juce::jlimit (0, 127, (int) n[0]);
+                note.start = (double) n[1];
+                note.length = (double) n[2];
+                note.velocity = juce::jlimit (1, 127, juce::roundToInt ((double) n[3]));
+                notes.push_back (note);
+                end = juce::jmax (end, note.start + note.length);
+            }
+        const double length = MidiClip::roundUpToBars (juce::jmax ((double) clipVar.getProperty ("length", 0.0) - 1.0e-6, end - 1.0e-6));
+        auto name = clipVar.getProperty ("name", "").toString();
+        auto clip = MidiClip::fromNotes (notes, name.isNotEmpty() ? name : juce::String ("Ableton clip"), length);
+        applyMidiClip (lane, clip);
+        setStatus (getLaneName (lane) + fr (": clip “") + clip->name + fr ("” from Ableton (") + juce::String (clip->bars())
+                   + (clip->bars() > 1 ? " bars, " : " bar, ") + juce::String ((int) clip->notes.size()) + " notes)");
+        return true;
+    }
+
     void DovakyBeatProcessor::checkPendingDrops()
     {
         const auto now = juce::Time::getCurrentTime();
         for (auto it = pendingDrops.begin(); it != pendingDrops.end();)
         {
             const auto resultFile = it->job.getSiblingFile (it->job.getFileNameWithoutExtension() + ".result.json");
-            if (resultFile.existsAsFile())
+            if (resultFile.existsAsFile() && it->grab)
+            {
+                // Clip MIDI selectionne dans Live : ses notes arrivent sur la piste
+                const auto result = juce::JSON::parse (resultFile.loadFileAsString());
+                resultFile.deleteFile();
+                applyAbletonClipResult (it->lane, result);
+                it = pendingDrops.erase (it);
+            }
+            else if (resultFile.existsAsFile())
             {
                 const auto result = juce::JSON::parse (resultFile.loadFileAsString());
                 resultFile.deleteFile();
@@ -1218,7 +1323,15 @@ namespace dovaky
                               : fr ("Ableton reported a problem: ") + result.getProperty ("message", "").toString());
                 it = pendingDrops.erase (it);
             }
-            else if (now > it->deadline)
+            else if (it->grab && now > it->deadline && it->job.existsAsFile())
+            {
+                it->job.deleteFile();
+                setStatus (fr ("Ableton did not answer: is \"DovakyBeat\" selected as a Control Surface?"));
+                it = pendingDrops.erase (it);
+            }
+            else if (it->grab && now > it->deadline + juce::RelativeTime::seconds (20.0))
+                it = pendingDrops.erase (it);
+            else if (! it->grab && now > it->deadline)
             {
                 it->job.deleteFile();   // glisser abandonne (ou depose sans le script)
                 it = pendingDrops.erase (it);
@@ -1493,6 +1606,8 @@ namespace dovaky
             e->setAttribute ("length", f.lengthChoice);
         }
 
+        if (favouriteList.count() > 0)
+            root.createNewChildElement ("Favourites")->addTextElement (favouriteList.toString());   // propres a cette instance
         copyXmlToBinary (root, destData);
     }
 
@@ -1509,6 +1624,7 @@ namespace dovaky
         juce::Array<juce::File> files;
         files.resize (numLanes);
 
+        favouriteList.fromString (xml->getChildByName ("Favourites") != nullptr ? xml->getChildByName ("Favourites")->getAllSubText() : juce::String());
         for (auto* e : xml->getChildWithTagNameIterator ("Lane"))
         {
             const int l = e->getIntAttribute ("index", -1);

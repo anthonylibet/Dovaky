@@ -908,6 +908,68 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(jobs.promote_drops(self.jobs_dir, FakeSong()), 0)
         self.assertFalse(os.path.exists(drop))
 
+    def _grab(self, clip):
+        with open(os.path.join(self.jobs_dir, "grab-1.json"), "w") as handle:
+            json.dump({"version": 1, "id": "grab-1", "mode": "grab", "lane": 3, "tracks": []}, handle)
+        song = FakeSong(FakeTrack12)
+        song.view.detail_clip = clip
+        data, working = jobs.pick_next_job(self.jobs_dir)
+        runner = jobs.JobRunner(song, types.SimpleNamespace(), types.SimpleNamespace(), data, working,
+                                self.library, log=lambda m: None)
+        try:
+            for _ in runner.steps():
+                pass
+            runner.succeed()
+        except Exception as error:
+            runner.fail(str(error))
+        with open(os.path.join(self.jobs_dir, "grab-1.result.json")) as handle:
+            return json.load(handle), song
+
+    def test_grab_sends_the_selected_midi_clip(self):
+        class Note(object):
+            def __init__(self, pitch, start, duration, velocity, mute=False):
+                self.pitch, self.start_time, self.duration, self.velocity, self.mute = pitch, start, duration, velocity, mute
+
+        class LiveClip(object):
+            is_midi_clip = True
+            name = "Reese"
+            looping = True
+            loop_start, loop_end, length = 4.0, 12.0, 8.0
+
+            def get_notes_extended(self, from_pitch, pitch_span, from_time, time_span):
+                assert (from_time, time_span) == (4.0, 8.0)
+                return [Note(40, 6.0, 1.0, 90.0), Note(36, 4.0, 0.5, 127.0), Note(50, 11.5, 2.0, 64.0),
+                        Note(60, 5.0, 1.0, 100.0, mute=True)]
+
+        result, song = self._grab(LiveClip())
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["clip"]["name"], "Reese")
+        self.assertAlmostEqual(result["clip"]["length"], 8.0)
+        self.assertEqual(result["clip"]["notes"], [[36, 0.0, 0.5, 127], [40, 2.0, 1.0, 90], [50, 7.5, 0.5, 64]])
+        self.assertEqual(len(song.tracks), 2)   # rien n'est cree dans Live
+        self.assertIn("Reese", result["message"])
+
+    def test_grab_with_old_live_note_api(self):
+        class OldClip(object):
+            is_midi_clip = True
+            name = ""
+            looping = False
+            start_marker, end_marker, length = 0.0, 4.0, 4.0
+
+            def get_notes(self, start, pitch, span, pitch_span):
+                return ((48, 1.0, 0.25, 100, False), (49, 2.0, 0.25, 100, True))
+
+        result, _ = self._grab(OldClip())
+        self.assertEqual(result["clip"]["notes"], [[48, 1.0, 0.25, 100]])
+
+    def test_grab_without_midi_clip_fails_clearly(self):
+        result, _ = self._grab(None)
+        self.assertFalse(result["ok"])
+        self.assertIn("select a MIDI clip", result["message"])
+        audio = types.SimpleNamespace(is_midi_clip=False)
+        result, _ = self._grab(audio)
+        self.assertFalse(result["ok"])
+
     def test_missing_simpler_controls_are_reported(self):
         class OldSimplerTrack(FakeTrack12):   # un Simpler sans "Fade Out"
             def insert_device(self, name):

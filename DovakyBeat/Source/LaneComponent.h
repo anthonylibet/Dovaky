@@ -18,6 +18,7 @@ namespace dovaky
         StepGrid (DovakyBeatProcessor& p, int laneIndex);
 
         void setBar (int bar) { currentBar = bar; repaint(); }
+        std::function<void()> onEditMidi;   // clic sur la grille d'une piste MIDI : ouvrir l'editeur de notes
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
@@ -58,6 +59,7 @@ namespace dovaky
         void updateShapeIndicator();   // redessine la vignette si le son ou sa forme ont change
 
         std::function<void (int lane)> onEditShape;
+        std::function<void (int lane)> onEditMidi;
         void setBar (int bar) { grid.setBar (bar); }
         void repaintGrid() { grid.repaint(); }
 
@@ -77,7 +79,6 @@ namespace dovaky
         void openStylePicker();
         void updateTuneButton();
         void openModeMenu();
-        void openFavourites();
         void chooseMidiFile();
 
         DovakyBeatProcessor& processor;
@@ -101,7 +102,7 @@ namespace dovaky
                    filterButton { IconButton::Icon::filter, "Word filter" },
                    tune { IconButton::Icon::tune, "Tune to the project key" },
                    star { IconButton::Icon::star, "Keep this sound in the favourites" },
-                   favouritesButton { IconButton::Icon::favourites, "Favourites" };
+                   favouritesButton { IconButton::Icon::favourites, "Favourites only" };
         juce::TextButton mute { "M" }, solo { "S" }, modeButton { "SHOT" };
         std::unique_ptr<juce::FileChooser> midiChooser;
         juce::Slider volume, pitch;

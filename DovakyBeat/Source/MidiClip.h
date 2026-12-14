@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstring>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "Common.h"
 
@@ -34,6 +35,9 @@ namespace dovaky
         static Ptr load (const juce::File& file, juce::String& error);
         static Ptr fromMidiFile (const juce::MidiFile& midi, const juce::String& name, juce::String& error);
 
+        /** Clip fait de ces notes (triees ; celles qui commencent apres la fin sont ignorees, les autres coupees a la fin). */
+        static Ptr fromNotes (std::vector<MidiNote> notes, const juce::String& name, double lengthBeats);
+
         /** Longueur en mesures entieres qui contient "endBeats" (au moins 1, au plus maxLaneBars). */
         static double roundUpToBars (double endBeats);
     };
@@ -41,5 +45,17 @@ namespace dovaky
     inline bool isMidiFileName (const juce::String& path)
     {
         return path.endsWithIgnoreCase (".mid") || path.endsWithIgnoreCase (".midi");
+    }
+
+    /** Fichier MIDI, quel que soit son nom (en-tete "MThd") : un clip exporte par Ableton n'a pas toujours la bonne extension. */
+    inline bool isMidiFile (const juce::File& file)
+    {
+        if (isMidiFileName (file.getFullPathName()))
+            return true;
+        if (! file.existsAsFile() || file.getSize() < 14)
+            return false;
+        juce::FileInputStream in (file);
+        char header[4] = {};
+        return in.openedOk() && in.read (header, 4) == 4 && std::memcmp (header, "MThd", 4) == 0;
     }
 }

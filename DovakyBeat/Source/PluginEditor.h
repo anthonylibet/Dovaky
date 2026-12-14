@@ -4,6 +4,7 @@
 #include "LaneComponent.h"
 #include "LibraryPanel.h"
 #include "ShapePanel.h"
+#include "MidiEditor.h"
 #include "FxPanel.h"
 #include "TypeColoursPanel.h"
 #include "SettingsPanel.h"
@@ -42,6 +43,7 @@ namespace dovaky
         void openLibrary();
         /** Ouvre l'editeur de forme du son d'une piste. */
         void openShapeEditor (int lane);
+        void openMidiEditor (int lane);
         /** Ouvre le panneau FX (riser, downlifter, impact). */
         void openFxPanel();
         /** Settings > Track colours : couleur de chaque type de son. */
@@ -108,6 +110,7 @@ namespace dovaky
 
         std::unique_ptr<LibraryPanel> libraryPanel;
         std::unique_ptr<ShapePanel> shapePanel;
+        std::unique_ptr<MidiEditorPanel> midiPanel;
         std::unique_ptr<FxPanel> fxPanel;
         std::unique_ptr<SettingsPanel> settingsPanel;
         int lastPlayStep = -2;

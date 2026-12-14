@@ -2674,30 +2674,99 @@ public:
         proc.setLaneMode (0, modeMidi);
         expect (proc.getMidiClip (0) != nullptr);
 
-        beginTest ("favoris : etoile, liste par type et par mode");
+        beginTest ("editeur MIDI : clip fait de notes (tri, coupe a la fin, longueur bornee)");
         {
-            juce::PropertiesFile::Options options;
-            options.applicationName = "dovaky-test-favourites";
-            options.filenameSuffix = ".settings";
-            options.folderName = dir.getFullPathName();
-            juce::PropertiesFile settings (dir.getChildFile ("fav.settings"), options);
-            favourites::load (settings);
+            std::vector<MidiNote> notes (3);
+            notes[0] = { 6.0, 4.0, 48, 90 };    // depasse la fin : coupee
+            notes[1] = { 1.0, 0.5, 60, 100 };
+            notes[2] = { 9.0, 1.0, 62, 100 };   // commence apres la fin : ignoree
+            auto c = MidiClip::fromNotes (notes, "Edit", 8.0);
+            expectEquals ((int) c->notes.size(), 2);
+            expectEquals (c->notes[0].note, 60, "triees par debut");
+            expectEquals (c->notes[1].length, 2.0);
+            expectEquals (MidiClip::fromNotes ({}, "Empty", 1.0)->lengthBeats, 4.0, "au moins une mesure");
+            expectEquals (MidiClip::fromNotes ({}, "Huge", 1000.0)->lengthBeats, maxLaneBars * 4.0);
+        }
+
+        beginTest ("fichier MIDI reconnu a son en-tete, meme sans extension");
+        {
+            const auto noExt = dir.getChildFile ("Clip from Live");
+            expect (midiFile.copyFileTo (noExt));
+            expect (isMidiFile (noExt));
+            expect (! isMidiFile (rampFile));
+            expect (isMidiFile (juce::File ("/nowhere/Groove.mid")), "l'extension suffit");
+        }
+
+        beginTest ("clip selectionne dans Ableton : ses notes arrivent sur la piste (mode MIDI)");
+        {
+            proc.setLaneMode (1, modeShot);
+            const auto before = proc.getMidiClip (1);
+            expect (! proc.applyAbletonClipResult (1, juce::JSON::parse (R"({"ok": false, "message": "select a MIDI clip in Live first"})")));
+            expect (proc.getMidiClip (1) == before);
+            expect (proc.getExportStatus().contains ("select a MIDI clip"));
+            expect (proc.applyAbletonClipResult (1, juce::JSON::parse (
+                R"({"ok": true, "message": "", "clip": {"name": "Reese", "length": 6.0, "notes": [[40, 2.0, 1.0, 90], [36, 0.0, 0.5, 127]]}})")));
+            expect (proc.isMidiMode (1));
+            const auto got = proc.getMidiClip (1);
+            expect (got != nullptr && got->name == "Reese");
+            expectEquals (got->lengthBeats, 8.0, "6 temps : 2 mesures entieres");
+            expectEquals ((int) got->notes.size(), 2);
+            expectEquals (got->notes[0].note, 36);
+            expectEquals (got->notes[1].velocity, 90);
+        }
+
+        beginTest ("editeur MIDI : une note jouee a l'arret (ecoute)");
+        {
+            head.playing = false;
+            proc.setLaneMode (0, modeMidi);
+            juce::AudioBuffer<float> silent (2, 512);
+            juce::MidiBuffer none2;
+            proc.processBlock (silent, none2);
+            proc.previewNote (0, 60);
+            juce::AudioBuffer<float> heard (2, 512);
+            proc.processBlock (heard, none2);
+            expect (heard.getMagnitude (0, 0, 512) > 0.01f, "la note s'entend");
+            head.playing = true;
+        }
+
+        beginTest ("favoris : etoile, liste par type et par mode, propres a l'instance");
+        {
+            FavouriteList list;
             const auto a = writeTestSample (dir, "Bass_01.wav", 4800, 0.5f, false);
             const auto b = writeTestSample (dir, "Kick_01.wav", 4800, 0.5f, false);
-            expect (favourites::toggle (settings, a, catBass, false));
-            expect (favourites::toggle (settings, b, catKick, false));
-            expect (favourites::contains (a));
-            expectEquals (favourites::forLane (catBass, false).size(), 1);
-            expectEquals (favourites::forLane (catBass, true).size(), 0, "une boucle ne liste pas les one-shots");
-            expectEquals (favourites::forLane (catKick, false)[0].getFileName(), juce::String ("Kick_01.wav"));
-            expect (! favourites::toggle (settings, a, catBass, false), "deuxieme clic : retire");
-            expect (! favourites::contains (a));
-            expect (favourites::toggle (settings, a, catBass, false));
-            favourites::load (settings);   // relu des reglages
-            expectEquals (favourites::count(), 2);
-            expectEquals (favourites::forLane (catBass, false)[0].getFileName(), juce::String ("Bass_01.wav"));
-            settings.setValue ("favourites", juce::String());
-            favourites::load (settings);
+            expect (list.toggle (a, catBass, false));
+            expect (list.toggle (b, catKick, false));
+            expect (list.contains (a));
+            expectEquals (list.forLane (catBass, false).size(), 1);
+            expectEquals (list.forLane (catBass, true).size(), 0, "une boucle ne liste pas les one-shots");
+            expectEquals (list.forLane (catKick, false)[0].getFileName(), juce::String ("Kick_01.wav"));
+            expect (! list.toggle (a, catBass, false), "deuxieme clic : retire");
+            expect (! list.contains (a));
+            expect (list.toggle (a, catBass, false));
+            FavouriteList copy;
+            copy.fromString (list.toString());
+            expectEquals (copy.count(), 2);
+            expectEquals (copy.forLane (catBass, false)[0].getFileName(), juce::String ("Bass_01.wav"));
+
+            // Dans le plugin : l'etoile d'une instance n'apparait pas dans une autre, mais revient avec le projet
+            DovakyBeatProcessor first, second;
+            first.setCategory (0, catBass);
+            second.setCategory (0, catBass);
+            expect (first.loadSample (0, a));
+            expect (second.loadSample (0, a));
+            first.toggleFavourite (0);
+            expect (first.isFavourite (0));
+            expect (! second.isFavourite (0), "les favoris ne passent pas d'une instance a l'autre");
+            first.setFavouritesOnly (0, true);
+            first.randomSample (0);
+            expect (first.getSampleFile (0) == a, "favoris seulement : le de reste dans les favoris");
+            juce::MemoryBlock state;
+            first.getStateInformation (state);
+            DovakyBeatProcessor reopened;
+            reopened.setStateInformation (state.getData(), (int) state.getSize());
+            expect (reopened.isFavourite (0), "favoris enregistres avec le projet");
+            expect (reopened.isFavouritesOnly (0));
+            expectEquals (reopened.getFavouritesCount(), 1);
         }
 
         dir.deleteRecursively();
@@ -2706,7 +2775,7 @@ public:
 
 static MidiLaneTests midiLaneTests;
 
-enum class SnapshotView { main, library, shape, styles, fx, colours, settings };
+enum class SnapshotView { main, library, shape, styles, fx, colours, settings, midi };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
 static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
@@ -2818,6 +2887,8 @@ static int snapshot (const juce::File& png, SnapshotView view)
             e->openShapeEditor (0);
         else if (view == SnapshotView::settings)
             e->openSettings();
+        else if (view == SnapshotView::midi)
+            e->openMidiEditor (6);
         else if (view == SnapshotView::fx)
         {
             // Riser de 4 s (bruit qui monte), downlifter de 2 s (qui descend), impact de 1,5 s
@@ -2910,6 +2981,7 @@ int main (int argc, char** argv)
                                                              : mode == "--snapshot-fx" ? SnapshotView::fx
                                                              : mode == "--snapshot-colours" ? SnapshotView::colours
                                                              : mode == "--snapshot-settings" ? SnapshotView::settings
+                                                             : mode == "--snapshot-midi" ? SnapshotView::midi
                                                                                           : SnapshotView::main);
     }
 

@@ -53,7 +53,7 @@ namespace dovaky
         {
             juce::Component::SafePointer<SettingsPanel> safe (this);
             juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, fr ("Clear the favourites?"),
-                                                fr ("The stars of every type are removed (the sounds stay on your disk)."),
+                                                fr ("The stars of this Dovaky Beat are removed (the sounds stay on your disk)."),
                                                 fr ("Clear"), fr ("Cancel"), this,
                                                 juce::ModalCallbackFunction::create ([safe] (int result)
                                                 {
@@ -118,9 +118,10 @@ namespace dovaky
         coloursInfo.setText (fr ("One colour per sound type, on the tracks and in Ableton."), juce::dontSendNotification);
 
         const int favs = processor.getFavouritesCount();
-        favouritesInfo.setText (favs == 0 ? fr ("No favourite yet: click ☆ next to a sound's name to keep it aside.")
+        favouritesInfo.setText (favs == 0 ? fr ("No favourite yet in this Dovaky Beat: click ☆ next to a sound's name to keep it aside.")
                                           : thousands (favs) + (favs > 1 ? fr (" favourite sounds") : fr (" favourite sound"))
-                                                + fr (", listed by the ★≡ button of each track."),
+                                                + fr (" in this Dovaky Beat (saved with the Live set). The ★ filter next to the pack button "
+                                                      "makes ◀ ▶ 🎲 browse them."),
                                 juce::dontSendNotification);
         clearFavourites.setEnabled (favs > 0);
 

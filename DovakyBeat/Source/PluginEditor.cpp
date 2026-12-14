@@ -146,6 +146,7 @@ namespace dovaky
         {
             auto* laneComponent = laneComponents.add (new LaneComponent (processor, l));
             laneComponent->onEditShape = [this] (int lane) { openShapeEditor (lane); };
+            laneComponent->onEditMidi = [this] (int lane) { openMidiEditor (lane); };
             addAndMakeVisible (laneComponent);
         }
 
@@ -305,12 +306,25 @@ namespace dovaky
         shapePanel->setBounds (getLocalBounds());
     }
 
+    void DovakyBeatEditor::openMidiEditor (int lane)
+    {
+        midiPanel = std::make_unique<MidiEditorPanel> (processor, lane);
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        midiPanel->onClose = [safe]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->midiPanel.reset(); });
+        };
+        addAndMakeVisible (*midiPanel);
+        midiPanel->setBounds (getLocalBounds());
+    }
+
     DovakyBeatEditor::~DovakyBeatEditor()
     {
         processor.removeChangeListener (this);
         processor.getDatabase().removeChangeListener (this);
         libraryPanel.reset();
         shapePanel.reset();
+        midiPanel.reset();
         fxPanel.reset();
         settingsPanel.reset();
         setLookAndFeel (nullptr);
@@ -612,6 +626,8 @@ namespace dovaky
             libraryPanel->setBounds (getLocalBounds());
         if (shapePanel != nullptr)
             shapePanel->setBounds (getLocalBounds());
+        if (midiPanel != nullptr)
+            midiPanel->setBounds (getLocalBounds());
         if (fxPanel != nullptr)
             fxPanel->setBounds (getLocalBounds());
         if (settingsPanel != nullptr)

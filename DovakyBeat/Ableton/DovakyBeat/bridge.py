@@ -74,7 +74,9 @@ class DovakyBeatBridge(ControlSurface):
             return
         job_data, working_path = picked
         self.log_message("Dovaky Beat: nouvelle demande %s" % job_data.get("id"))
-        self.show_message("Dovaky Beat: setting up the dropped track..." if job_data.get("mode") == "drop"
+        mode = job_data.get("mode")
+        self.show_message("Dovaky Beat: setting up the dropped track..." if mode == "drop"
+                          else "Dovaky Beat: sending the selected clip..." if mode == "grab"
                           else "Dovaky Beat: creating tracks...")
         self._job = jobs.JobRunner(
             song=self.song(),

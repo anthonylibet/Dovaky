@@ -114,6 +114,35 @@ def find_token_clip(song, token):
     return None
 
 
+def grab_detail_clip(song):
+    """Le clip MIDI selectionne dans Live (vue de detail) : nom, longueur et notes, temps depuis le debut de
+    sa boucle (ou de son marqueur de debut s'il ne boucle pas)."""
+    clip = getattr(song.view, "detail_clip", None)
+    if clip is None:
+        slot = getattr(song.view, "highlighted_clip_slot", None)
+        clip = slot.clip if slot is not None and getattr(slot, "has_clip", False) else None
+    if clip is None or not getattr(clip, "is_midi_clip", False):
+        raise RuntimeError("select a MIDI clip in Live first (click it), then import again")
+    looping = bool(getattr(clip, "looping", True))
+    start = float(clip.loop_start if looping else getattr(clip, "start_marker", 0.0))
+    end = float(clip.loop_end if looping else getattr(clip, "end_marker", clip.length))
+    span = max(end - start, 0.0)
+    raw = []
+    if hasattr(clip, "get_notes_extended"):   # Live 11+
+        for n in clip.get_notes_extended(0, 128, start, span):
+            if not getattr(n, "mute", False):
+                raw.append((n.pitch, n.start_time, n.duration, n.velocity))
+    else:
+        for n in clip.get_notes(start, 0, span, 128):
+            if not n[4]:
+                raw.append((n[0], n[1], n[2], n[3]))
+    notes = []
+    for pitch, time_, duration, velocity in sorted(raw, key=lambda n: (n[1], n[0])):
+        if start - 1e-9 <= time_ < end:
+            notes.append([int(pitch), round(time_ - start, 6), round(min(duration, end - time_), 6), int(round(velocity))])
+    return {"name": clip.name or "", "length": span, "notes": notes}
+
+
 def promote_drops(jobs_dir, song, now=None):
     """Pistes glissees depuis le plugin : la demande attend en .drop que le clip depose apparaisse dans Live,
     puis devient un .json ordinaire (pris par pick_next_job). Renvoie le nombre de demandes pretes."""
@@ -144,10 +173,12 @@ def promote_drops(jobs_dir, song, now=None):
     return ready
 
 
-def write_result(jobs_dir, job_id, ok, message, warnings, tracks=None):
+def write_result(jobs_dir, job_id, ok, message, warnings, tracks=None, clip=None):
     payload = {"ok": bool(ok), "message": message, "warnings": list(warnings)}
     if tracks is not None:
         payload["tracks"] = list(tracks)   # piste du plugin -> piste Ableton (lien pour les mises a jour)
+    if clip is not None:
+        payload["clip"] = clip             # clip MIDI selectionne dans Live, demande par le plugin
     final = os.path.join(jobs_dir, "%s.result.json" % job_id)
     tmp = final + ".tmp"
     with open(tmp, "wb") as handle:
@@ -233,10 +264,13 @@ class JobRunner(object):
         self.instruments_loaded = 0
         self.buildup_tracks = 0
         self.scene_name = None
+        self.grabbed = None
 
     # ---- resultat
 
     def summary(self):
+        if self.grabbed is not None:
+            return "MIDI clip \"%s\" sent to Dovaky Beat (%d notes)" % (self.grabbed["name"], len(self.grabbed["notes"]))
         text = "%d track(s) created, %d sample(s) loaded" % (len(self.created), self.instruments_loaded)
         if self.updated:
             text = "%d track(s) updated, %s" % (len(self.updated), text)
@@ -248,7 +282,7 @@ class JobRunner(object):
         return text
 
     def succeed(self):
-        write_result(self.job["_jobs_dir"], self.job["id"], True, self.summary(), self.warnings, self.links)
+        write_result(self.job["_jobs_dir"], self.job["id"], True, self.summary(), self.warnings, self.links, self.grabbed)
         _remove(self.working_path)
 
     def fail(self, message):
@@ -258,6 +292,9 @@ class JobRunner(object):
     # ---- etapes
 
     def steps(self):
+        if self.job.get("mode") == "grab":
+            self.grabbed = grab_detail_clip(self.song)
+            return
         specs = list(self.job.get("tracks", []))
         if not specs:
             return
