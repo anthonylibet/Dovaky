@@ -89,6 +89,7 @@ namespace dovaky
         juce::ComboBox category;
         StyleBox style;   // ouvre le grand panneau des styles
         FileDragLabel sampleName;
+        DragGrip grip;
         juce::Label position;
         IconButton prev { IconButton::Icon::previous, "Previous sample" },
                    next { IconButton::Icon::next,     "Next sample" },

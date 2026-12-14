@@ -18,5 +18,6 @@ namespace dovaky
         /** Favoris d'une piste de ce type et de ce mode, du plus recent au plus ancien (fichiers presents). */
         juce::Array<juce::File> forLane (int category, bool loop);
         int count();
+        void clear (juce::PropertiesFile& settings);
     }
 }

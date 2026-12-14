@@ -83,5 +83,11 @@ namespace dovaky
         }
 
         int count() { return (int) entries().size(); }
+
+        void clear (juce::PropertiesFile& settings)
+        {
+            entries().clear();
+            save (settings);
+        }
     }
 }

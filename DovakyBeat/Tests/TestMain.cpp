@@ -2106,6 +2106,15 @@ public:
             expectEquals (audio["mutes"].size(), 1);
             expectEquals ((double) audio["mutes"][0][0], 1.0);
             expectEquals ((double) audio["mutes"][0][1], 0.25);
+
+            // Glissee vers Ableton : la boucle d'origine (Ableton en fait le clip audio), la demande en .drop
+            auto dropRequest = req;
+            dropRequest.dropToken = "dk123456";
+            const auto dropped = exportBeat (dropRequest);
+            expect (dropped.ok, dropped.error);
+            expectEquals (dropped.dragFile.getFileName(), juce::String ("Drums dk123456.wav"));
+            expect (dropped.dragFile.hasIdenticalContentTo (loopFile));
+            expectEquals (dropped.jobFile.getFileExtension(), juce::String (".drop"));
         }
 
         beginTest ("loop plus longue que le motif : la grille fait la longueur de la boucle ; plus courte : mutes par tour");
@@ -2632,6 +2641,33 @@ public:
             expectEquals ((double) track["notes"][1][1], 4.0);
         }
 
+        beginTest ("glisser la piste vers Ableton : un .mid au nom du jeton, la demande attend en .drop");
+        {
+            auto req = proc.makeExportRequest();
+            req.exportRoot = dir.getChildFile ("Exports");
+            req.jobsDir = dir.getChildFile ("Jobs");
+            for (int l = 1; l < numLanes; ++l)
+                req.lanes[(size_t) l].muted = true;
+            req.dropToken = "dkabcdef";
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            expectEquals (res.jobFile.getFileExtension(), juce::String (".drop"));
+            expect (res.dragFile.getFileName().contains ("dkabcdef"));
+            expectEquals (res.dragFile.getFileExtension(), juce::String (".mid"));
+            juce::FileInputStream in (res.dragFile);
+            juce::MidiFile dragged;
+            expect (dragged.readFrom (in));
+            int noteOns = 0;
+            for (int t = 0; t < dragged.getNumTracks(); ++t)
+                for (auto* e : *dragged.getTrack (t))
+                    noteOns += e->message.isNoteOn() ? 1 : 0;
+            expectEquals (noteOns, 2);
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals (job["mode"].toString(), juce::String ("drop"));
+            expectEquals (job["token"].toString(), juce::String ("dkabcdef"));
+            expectEquals (job["tracks"].size(), 1);
+        }
+
         beginTest ("retour en one-shot puis en MIDI : le clip reste");
         proc.setLaneMode (0, modeShot);
         expect (! proc.isMidiMode (0));
@@ -2670,7 +2706,7 @@ public:
 
 static MidiLaneTests midiLaneTests;
 
-enum class SnapshotView { main, library, shape, styles, fx, colours };
+enum class SnapshotView { main, library, shape, styles, fx, colours, settings };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
 static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
@@ -2780,6 +2816,8 @@ static int snapshot (const juce::File& png, SnapshotView view)
             e->openLibrary();
         else if (view == SnapshotView::shape)
             e->openShapeEditor (0);
+        else if (view == SnapshotView::settings)
+            e->openSettings();
         else if (view == SnapshotView::fx)
         {
             // Riser de 4 s (bruit qui monte), downlifter de 2 s (qui descend), impact de 1,5 s
@@ -2871,6 +2909,7 @@ int main (int argc, char** argv)
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape
                                                              : mode == "--snapshot-fx" ? SnapshotView::fx
                                                              : mode == "--snapshot-colours" ? SnapshotView::colours
+                                                             : mode == "--snapshot-settings" ? SnapshotView::settings
                                                                                           : SnapshotView::main);
     }
 

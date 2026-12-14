@@ -293,6 +293,40 @@ namespace dovaky
                                                                     { if (safe != nullptr) safe->dragging = false; });
     }
 
+    DragGrip::DragGrip()
+    {
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    void DragGrip::paint (juce::Graphics& g)
+    {
+        const auto r = getLocalBounds().toFloat();
+        if (isMouseOverOrDragging())
+        {
+            g.setColour (colour.withAlpha (0.18f));
+            g.fillRoundedRectangle (r, 4.0f);
+        }
+        g.setColour (isMouseOverOrDragging() ? colour : colour.withAlpha (0.55f));
+        const float dot = 3.0f, gap = 3.5f;
+        const float x0 = r.getCentreX() - (dot + gap) * 0.5f, y0 = r.getCentreY() - (2.0f * dot + 2.5f * gap) * 0.5f - dot * 0.5f;
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 2; ++col)
+                g.fillEllipse (x0 + (float) col * (dot + gap), y0 + (float) row * (dot + gap), dot, dot);
+    }
+
+    void DragGrip::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (dragging || e.getDistanceFromDragStart() < 6 || ! makeFile)
+            return;
+        dragging = true;
+        const auto file = makeFile();
+        if (! file.existsAsFile())
+            return;
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this,
+                                                                    [safe = juce::Component::SafePointer<DragGrip> (this)]
+                                                                    { if (safe != nullptr) safe->dragging = false; });
+    }
+
     void FileDragLabel::paint (juce::Graphics& g)
     {
         if (isMouseOverOrDragging() && getFile && getFile().existsAsFile())

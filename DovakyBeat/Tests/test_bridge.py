@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 
@@ -823,6 +824,89 @@ class BridgeTests(unittest.TestCase):
         drums = song.tracks[2]
         self.assertEqual(drums.devices[0].playback_mode, jobs.SIMPLER_SLICING)
         self.assertTrue(any("Live 12" in w for w in runner.warnings))
+
+    # ---- piste glissee depuis le plugin
+
+    def _drop_job(self, names, token="dk1a2b3c", created=None, audio=None):
+        self._write_job(names=names, job_id="drop-1")
+        path = os.path.join(self.jobs_dir, "drop-1.json")
+        with open(path) as handle:
+            job = json.load(handle)
+        job["mode"] = "drop"
+        job["token"] = token
+        job["created"] = time.time() if created is None else created
+        if audio:
+            job["tracks"][0]["audio"] = audio
+            job["tracks"][0]["lengthBeats"] = audio["loopBeats"]
+        os.remove(path)
+        drop = os.path.join(self.jobs_dir, "drop-1.drop")
+        with open(drop, "w") as handle:
+            json.dump(job, handle)
+        return drop
+
+    def _run_picked(self, song):
+        data, working = jobs.pick_next_job(self.jobs_dir)
+        app = types.SimpleNamespace(browser=FakeBrowser(self.library, 5, song))
+        runner = jobs.JobRunner(song, app, types.SimpleNamespace(Clip=types.SimpleNamespace()), data, working,
+                                self.library, log=lambda m: None)
+        for _ in runner.steps():
+            pass
+        runner.succeed()
+        return runner
+
+    def test_dropped_midi_clip_becomes_a_dovaky_track(self):
+        drop = self._drop_job(("Bass",))
+        song = FakeSong(FakeTrack12)
+        self.assertEqual(jobs.promote_drops(self.jobs_dir, song), 0)   # rien de depose pour l'instant
+        self.assertIsNone(jobs.pick_next_job(self.jobs_dir))
+        self.assertTrue(os.path.exists(drop))
+
+        # Live cree une piste MIDI avec le clip du fichier glisse ("Bass dk1a2b3c.mid")
+        dropped = FakeTrack12("2-MIDI")
+        song.tracks.append(dropped)
+        dropped.clip_slots[2].clip = FakeClip(16.0)
+        dropped.clip_slots[2].clip.name = "Bass dk1a2b3c"
+        dropped.clip_slots[2].clip.notes = [(72, 0.0, 0.25, 127, False)]
+        self.assertEqual(jobs.promote_drops(self.jobs_dir, song), 1)
+        self.assertFalse(os.path.exists(drop))
+
+        runner = self._run_picked(song)
+        self.assertEqual(len(song.tracks), 3, "pas de nouvelle piste : celle du depot est reglee")
+        self.assertEqual(dropped.name, "Bass")
+        self.assertEqual(dropped.color, 0xff5a36)
+        clip = dropped.clip_slots[2].clip
+        self.assertEqual(clip.name, "Bass")
+        self.assertEqual(clip.notes, [(60, 0.0, 0.25, 127, False), (60, 1.0, 0.25, 100, False)])
+        self.assertEqual(dropped.devices[0].class_name, "OriginalSimpler")
+        self.assertEqual(runner.instruments_loaded, 1)
+        self.assertIs(song.view.selected_track, dropped)
+        with open(os.path.join(self.jobs_dir, "drop-1.result.json")) as handle:
+            result = json.load(handle)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["tracks"], [{"lane": 0, "name": "Bass", "sample": "Bass - test.wav"}])
+
+    def test_dropped_loop_becomes_a_warped_audio_track(self):
+        self._drop_job(("Drums",), token="dk00ff00",
+                       audio={"loopBeats": 4.0, "seconds": 2.0, "gainDb": -3.0, "pitch": 0, "mutes": [[1.0, 0.25]]})
+        song = FakeSong(FakeTrack12)
+        dropped = FakeAudioTrack("3-Audio")
+        song.tracks.append(dropped)
+        dropped.clip_slots[0].clip = FakeAudioClip("/x/Drums dk00ff00.wav")
+        self.assertEqual(jobs.promote_drops(self.jobs_dir, song), 1)
+        runner = self._run_picked(song)
+        clip = dropped.clip_slots[0].clip
+        self.assertEqual(dropped.name, "Drums")
+        self.assertEqual(clip.name, "Drums")
+        self.assertEqual(clip.warp_mode, jobs.WARP_BEATS)
+        self.assertAlmostEqual(clip.end_marker, 4.0)
+        self.assertAlmostEqual(jobs._parse_db(clip.gain_display_string), -3.0, places=1)
+        self.assertTrue(any(d.name == jobs.MUTES_DEVICE for d in dropped.devices))
+        self.assertEqual(runner.warnings, [])
+
+    def test_abandoned_drop_expires(self):
+        drop = self._drop_job(("Kick",), created=time.time() - jobs.DROP_TIMEOUT_S - 5)
+        self.assertEqual(jobs.promote_drops(self.jobs_dir, FakeSong()), 0)
+        self.assertFalse(os.path.exists(drop))
 
     def test_missing_simpler_controls_are_reported(self):
         class OldSimplerTrack(FakeTrack12):   # un Simpler sans "Fade Out"

@@ -106,6 +106,9 @@ namespace dovaky
         bool updateLinked = false;              // mettre a jour les pistes Ableton liees au lieu d'en creer
         juce::File exportRoot;                  // dossier parent des exports
         juce::File jobsDir;                     // dossier surveille par le script Ableton (vide = pas de job)
+        /** Non vide : une piste glissee vers Ableton. Le fichier glisse porte ce jeton dans son nom ; le job
+            ("mode": "drop") attend en .drop que le script trouve le clip depose, puis regle sa piste comme a l'export. */
+        juce::String dropToken;
     };
 
     struct ExportResult
@@ -116,6 +119,7 @@ namespace dovaky
         juce::Array<juce::File> sampleFiles, midiFiles, loopFiles;
         juce::String jobId;
         juce::File jobFile;
+        juce::File dragFile;                    // glisser d'une piste : le .mid, ou la boucle d'origine (clip audio)
         int numTracks = 0;
     };
 

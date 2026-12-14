@@ -48,6 +48,24 @@ namespace dovaky
         bool dragging = false;
     };
 
+    /** Poignee (six points) qu'on fait glisser hors du plugin : le fichier n'est fabrique qu'au debut du glisser. */
+    class DragGrip : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        DragGrip();
+        std::function<juce::File()> makeFile;
+        void setColour (juce::Colour c) { colour = c; repaint(); }
+        void paint (juce::Graphics&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+    private:
+        juce::Colour colour { 0xff8a8ea0 };
+        bool dragging = false;
+    };
+
     /** Petit bouton dessine (pas de police d'icones : rendu identique sur Mac et Windows). */
     class IconButton : public juce::Button
     {

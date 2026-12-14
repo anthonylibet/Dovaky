@@ -68,12 +68,14 @@ class DovakyBeatBridge(ControlSurface):
             self._steps = None
 
     def _start_next_job(self):
+        jobs.promote_drops(self._jobs_dir, self.song())   # pistes glissees depuis le plugin
         picked = jobs.pick_next_job(self._jobs_dir)
         if picked is None:
             return
         job_data, working_path = picked
         self.log_message("Dovaky Beat: nouvelle demande %s" % job_data.get("id"))
-        self.show_message("Dovaky Beat: creating tracks...")
+        self.show_message("Dovaky Beat: setting up the dropped track..." if job_data.get("mode") == "drop"
+                          else "Dovaky Beat: creating tracks...")
         self._job = jobs.JobRunner(
             song=self.song(),
             application=Live.Application.get_application(),

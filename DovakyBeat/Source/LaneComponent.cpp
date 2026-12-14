@@ -562,6 +562,12 @@ namespace dovaky
         volume.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
         pitch.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String ((int) v) + " st"; };
 
+        grip.setColour (colour);
+        grip.setTooltip (fr ("Drag this track into Ableton: it arrives like with Send to Ableton "
+                             "(sound, Simpler or audio loop, levels, colour)."));
+        grip.makeFile = [this] { return processor.prepareLaneDrag (lane); };
+        addAndMakeVisible (grip);
+
         addAndMakeVisible (grid);
         refresh();
     }
@@ -612,6 +618,7 @@ namespace dovaky
         play.setIconColour (colour);
         tune.setIconColour (colour);
         modeButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
+        grip.setColour (colour);
         for (auto* s : { &volume, &pitch })
             s->setColour (juce::Slider::rotarySliderFillColourId, colour);
         thumbnail.repaint();
@@ -758,7 +765,8 @@ namespace dovaky
     void LaneComponent::resized()
     {
         auto r = getLocalBounds().reduced (10, 8);
-        r.removeFromLeft (6);
+        grip.setBounds (r.getX() - 1, r.getY(), 16, r.getHeight());   // a cote de la bande de couleur
+        r.removeFromLeft (16);
 
         auto left = r.removeFromLeft (440);
         r.removeFromLeft (12);

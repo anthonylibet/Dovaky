@@ -22,6 +22,7 @@ SLICING_THRU = 2           # SimplerDevice.slicing_playback_mode : 0 mono, 1 pol
 SLICE_RELEASE_S = 0.003    # comme le plugin : 3 ms pour couper une tranche
 WARP_BEATS = 0             # Clip.warp_mode : 0 beats, 1 tones, 2 texture, 3 re-pitch, 4 complex, 6 complex pro
 MUTES_DEVICE = "Dovaky Mutes"   # Utility dont le clip automatise le gain : les 1/16 mutes d'une boucle
+DROP_TIMEOUT_S = 180       # piste glissee depuis le plugin : le clip depose doit apparaitre dans ce delai
 
 # Build-up : effets ajoutes sur les pistes et automations dessinees dans le clip.
 BUILDUP_STEP = 0.25        # une marche d'automation par double croche
@@ -90,6 +91,57 @@ def pick_next_job(jobs_dir):
             write_result(jobs_dir, os.path.basename(path)[:-len(".json")], False, "unreadable request: %s" % error, [])
             _remove(working)
     return None
+
+
+def find_token_clip(song, token):
+    """Clip dont le nom porte le jeton d'une piste glissee depuis le plugin (Session ou Arrangement) :
+    renvoie (piste, clip) ou None."""
+    if not token:
+        return None
+    for track in list(getattr(song, "tracks", [])):
+        for slot in list(getattr(track, "clip_slots", [])):
+            try:
+                if slot.has_clip and token in (slot.clip.name or ""):
+                    return track, slot.clip
+            except Exception:
+                continue
+        for clip in list(getattr(track, "arrangement_clips", []) or []):
+            try:
+                if token in (clip.name or ""):
+                    return track, clip
+            except Exception:
+                continue
+    return None
+
+
+def promote_drops(jobs_dir, song, now=None):
+    """Pistes glissees depuis le plugin : la demande attend en .drop que le clip depose apparaisse dans Live,
+    puis devient un .json ordinaire (pris par pick_next_job). Renvoie le nombre de demandes pretes."""
+    if not os.path.isdir(jobs_dir):
+        return 0
+    paths = glob.glob(os.path.join(jobs_dir, "*.drop"))
+    if not paths:
+        return 0
+    now = time.time() if now is None else now
+    ready = 0
+    for path in paths:
+        try:
+            with open(path, "rb") as handle:
+                data = json.loads(handle.read().decode("utf-8"))
+            created = float(data.get("created", os.path.getmtime(path)))
+        except Exception:
+            _remove(path)
+            continue
+        if now - created > DROP_TIMEOUT_S:
+            _remove(path)   # glisser abandonne
+            continue
+        if find_token_clip(song, data.get("token")) is not None:
+            try:
+                os.rename(path, path[:-len(".drop")] + ".json")
+                ready += 1
+            except OSError:
+                pass
+    return ready
 
 
 def write_result(jobs_dir, job_id, ok, message, warnings, tracks=None):
@@ -213,6 +265,10 @@ class JobRunner(object):
         buildup = self.job.get("buildup") or None
         library_folder = self._copy_samples_to_user_library(specs)
         song = self.song
+        if self.job.get("mode") == "drop":
+            for _ in self._drop_steps(specs[0], library_folder):
+                yield
+            return
 
         # 1. Pistes : un build-up reprend les pistes deja creees par Dovaky (meme nom, meme sample),
         #    les autres sont creees juste apres la piste selectionnee (celle du plugin, en general).
@@ -295,6 +351,53 @@ class JobRunner(object):
             song.view.selected_track = self.created[0]
         elif self.reused:
             song.view.selected_track = self.reused[0]
+
+    def _drop_steps(self, spec, library_folder):
+        """Piste glissee depuis le plugin : Live a cree la piste (ou pris celle sous la souris) avec le clip
+        depose ; on la regle comme a l'export (nom, couleur, Simpler ou boucle audio, niveaux, lien)."""
+        found = find_token_clip(self.song, self.job.get("token"))
+        if found is None:
+            raise RuntimeError("the dropped clip was not found in Live")
+        track, clip = found
+        self.created.append(track)
+        self._rename_track(track, spec)
+        clip.name = spec.get("name", "Drum")
+        if _is_midi_track(track):
+            # Les notes du clip = celles de l'export (dans Ableton la hauteur est dans le Simpler)
+            self._replace_notes(clip, spec.get("notes", []), self._length(spec))
+            setup = self._setup_instrument(track, spec, library_folder)
+        else:
+            setup = self._setup_audio(track, spec, clip)
+        yield
+        self._browser_wait = BROWSER_WAIT_TICKS
+        try:
+            for _ in setup:
+                yield
+        except Exception as error:
+            self.log("Dovaky Beat: piste %s\n%s" % (spec.get("name"), traceback.format_exc()))
+            self.warnings.append("%s: %s (details in Ableton's Log.txt)" % (spec.get("name"), error))
+        if spec.get("lane") is not None:
+            self.links.append({"lane": spec.get("lane"), "name": track.name,
+                               "sample": spec.get("sampleName") or os.path.basename(spec.get("sample") or "")})
+        try:
+            self.song.view.selected_track = track
+        except Exception:
+            pass
+
+    def _replace_notes(self, clip, notes, length):
+        for remove in (lambda: clip.remove_notes_extended(0, 128, -1.0, length + 1024.0),   # Live 11+
+                       lambda: clip.remove_notes(-1.0, 0, length + 1024.0, 128)):
+            try:
+                remove()
+                break
+            except Exception:
+                continue
+        self._add_notes(clip, notes)
+        for attribute, value in (("loop_end", length), ("end_marker", length), ("loop_start", 0.0), ("start_marker", 0.0)):
+            try:
+                setattr(clip, attribute, value)
+            except Exception:
+                pass
 
     # ---- details
 

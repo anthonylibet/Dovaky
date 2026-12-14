@@ -118,6 +118,8 @@ namespace dovaky
         /** Favoris : l'etoile garde le son de cote ; "favoris seulement" fait parcourir les favoris du type de la piste. */
         bool isFavourite (int lane) const { return favourites::contains (lanes[(size_t) lane].file); }
         void toggleFavourite (int lane);
+        int getFavouritesCount() const { return favourites::count(); }
+        void clearFavourites();
         bool isFavouritesOnly (int lane) const { return lanes[(size_t) lane].favouritesOnly; }
         void setFavouritesOnly (int lane, bool on) { lanes[(size_t) lane].favouritesOnly = on; sendChangeMessage(); }
         juce::Array<juce::File> getFavourites (int lane) const { return favourites::forLane (lanes[(size_t) lane].category, lanes[(size_t) lane].isLoop()); }
@@ -204,6 +206,9 @@ namespace dovaky
         //== Export vers Ableton ==================================================
         /** buildupBars > 0 : build-up de 4 / 8 / 16 mesures (roulement, filtre, reverb, pitch) au lieu du beat. */
         ExportResult exportToAbleton (int buildupBars = 0, bool updateLinked = false);
+        /** Glisser une piste vers Ableton : exporte cette piste seule et renvoie le fichier a glisser (.mid, ou la
+            boucle d'origine). Le script Ableton trouve le clip depose et regle sa piste comme "Send to Ableton". */
+        juce::File prepareLaneDrag (int lane);
         /** Tout ce que l'export enverrait (pistes, tempo, swing...), sans rien ecrire. */
         ExportRequest makeExportRequest();
 
@@ -318,6 +323,9 @@ namespace dovaky
         juce::String exportStatus;
         ExportResult lastExport;
         juce::File pendingJob;
+        struct PendingDrop { juce::File job; int lane; juce::Time deadline; };
+        std::vector<PendingDrop> pendingDrops;
+        void checkPendingDrops();
         bool autoKitDone = false;
         bool jobPickedUp = false;
         bool pendingIsBuildup = false;

@@ -69,8 +69,8 @@ namespace dovaky
         addAndMakeVisible (allStyleBox);
 
         settingsButton.setButtonText ("Settings");
-        settingsButton.setTooltip ("Sample library, loudness normalization, export folder");
-        settingsButton.onClick = [this] { showSettingsMenu(); };
+        settingsButton.setTooltip ("Sample library, loudness, track colours, favourites, Ableton");
+        settingsButton.onClick = [this] { openSettings(); };
         addAndMakeVisible (settingsButton);
 
         swing.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -227,37 +227,37 @@ namespace dovaky
         libraryPanel->setBounds (getLocalBounds());
     }
 
-    void DovakyBeatEditor::showSettingsMenu()
+    void DovakyBeatEditor::openSettings()
     {
-        juce::PopupMenu menu;
-        menu.addSectionHeader ("Settings");
-        menu.addItem (1, juce::String::fromUTF8 ("Sample library\u2026"));
-        menu.addItem (3, "Normalize loudness", true, processor.isNormalizing());
-        menu.addItem (4, juce::String::fromUTF8 ("Track colours\u2026"));
-        menu.addItem (2, "Open export folder");
+        settingsPanel = std::make_unique<SettingsPanel> (processor);
         juce::Component::SafePointer<DovakyBeatEditor> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&settingsButton),
-                            [safe] (int result)
-                            {
-                                if (safe == nullptr)
-                                    return;
-                                if (result == 1)
-                                    safe->openLibrary();
-                                else if (result == 4)
-                                    safe->openTypeColours();
-                                else if (result == 3)
-                                {
-                                    // Meme volume percu pour tous les samples (EBU R128 sur l'attaque), sans saturer
-                                    if (auto* param = safe->processor.apvts.getParameter ("normalize"))
-                                        param->setValueNotifyingHost (safe->processor.isNormalizing() ? 0.0f : 1.0f);
-                                    safe->refreshAll();
-                                }
-                                else if (result == 2)
-                                {
-                                    const auto folder = safe->processor.getLastExport().folder;
-                                    (folder.isDirectory() ? folder : defaultExportRoot()).revealToUser();
-                                }
-                            });
+        settingsPanel->onClose = [safe]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->settingsPanel.reset(); });
+        };
+        settingsPanel->onOpenLibrary = [safe]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->settingsPanel.reset(); safe->openLibrary(); } });
+        };
+        settingsPanel->onOpenColours = [safe] (juce::Rectangle<int> screenArea)
+        {
+            if (safe == nullptr)
+                return;
+            auto panel = std::make_unique<TypeColoursPanel> (safe->processor.getDatabase().getSettings(), catKick);
+            panel->onChange = [safe]
+            {
+                if (safe == nullptr)
+                    return;
+                safe->refreshAll();
+                safe->repaint();
+                if (safe->settingsPanel != nullptr)
+                    safe->settingsPanel->repaint();
+            };
+            juce::CallOutBox::launchAsynchronously (std::move (panel), safe->getLocalArea (nullptr, screenArea), safe.getComponent());
+        };
+        settingsPanel->onChanged = [safe] { if (safe != nullptr) safe->refreshAll(); };
+        addAndMakeVisible (*settingsPanel);
+        settingsPanel->setBounds (getLocalBounds());
     }
 
     void DovakyBeatEditor::openTypeColours (int category)
@@ -312,6 +312,7 @@ namespace dovaky
         libraryPanel.reset();
         shapePanel.reset();
         fxPanel.reset();
+        settingsPanel.reset();
         setLookAndFeel (nullptr);
     }
 
@@ -613,6 +614,8 @@ namespace dovaky
             shapePanel->setBounds (getLocalBounds());
         if (fxPanel != nullptr)
             fxPanel->setBounds (getLocalBounds());
+        if (settingsPanel != nullptr)
+            settingsPanel->setBounds (getLocalBounds());
     }
 }
 

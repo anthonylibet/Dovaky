@@ -6,6 +6,7 @@
 #include "ShapePanel.h"
 #include "FxPanel.h"
 #include "TypeColoursPanel.h"
+#include "SettingsPanel.h"
 #include "Look.h"
 #include "StylePicker.h"
 
@@ -45,6 +46,8 @@ namespace dovaky
         void openFxPanel();
         /** Settings > Track colours : couleur de chaque type de son. */
         void openTypeColours (int category = catKick);
+        /** Ouvre le panneau Settings (bibliotheque, volume, couleurs, favoris, Ableton). */
+        void openSettings();
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -58,7 +61,6 @@ namespace dovaky
         void updateBridgeStatus();
         void updateKeyStatus();
         void updateLoopLength();
-        void showSettingsMenu();   // bibliotheque de sons, dossier d'export
         void openAllStylePicker();
         void updateAllStyle();
         void updateFxButton();
@@ -107,6 +109,7 @@ namespace dovaky
         std::unique_ptr<LibraryPanel> libraryPanel;
         std::unique_ptr<ShapePanel> shapePanel;
         std::unique_ptr<FxPanel> fxPanel;
+        std::unique_ptr<SettingsPanel> settingsPanel;
         int lastPlayStep = -2;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DovakyBeatEditor)

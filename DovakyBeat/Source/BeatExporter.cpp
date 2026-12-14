@@ -562,14 +562,19 @@ namespace dovaky
                 result.loopFiles.add (loopFile);
             }
 
+            const bool drop = request.dropToken.isNotEmpty();
+            const auto dragName = lane.name + " " + request.dropToken;   // le clip depose dans Ableton porte ce nom
             {
-                const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
-                if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, laneClip))
+                const auto midiFile = result.folder.getChildFile (safeFileName (drop ? dragName + ".mid"
+                                                                                      : lane.name + (buildup ? " (build-up).mid" : ".mid")));
+                if (! writeMidiFile (midiFile, notes, request.bpm, drop ? dragName : lane.name, laneClip))
                 {
                     result.error = juce::String ("Cannot write ") + midiFile.getFullPathName();
                     return result;
                 }
                 result.midiFiles.add (midiFile);
+                if (drop)
+                    result.dragFile = midiFile;
             }
 
             auto* t = new juce::DynamicObject();
@@ -634,6 +639,13 @@ namespace dovaky
                         mutes.add (juce::Array<juce::var> { m.first, m.second });
                     a->setProperty ("mutes", mutes);
                     t->setProperty ("audio", juce::var (a));
+                    if (drop)
+                    {
+                        // La boucle d'origine se glisse telle quelle : Ableton en fait un clip audio
+                        const auto loopCopy = result.folder.getChildFile (safeFileName (dragName + lane.sample->file.getFileExtension()));
+                        if (lane.sample->file.copyFileTo (loopCopy))
+                            result.dragFile = loopCopy;
+                    }
                 }
                 else
                 {
@@ -672,7 +684,13 @@ namespace dovaky
                 job->setProperty ("buildup", juce::var (b));
             }
             job->setProperty ("target", request.target);
-            if (! buildup)
+            if (request.dropToken.isNotEmpty())
+            {
+                job->setProperty ("mode", "drop");
+                job->setProperty ("token", request.dropToken);
+                job->setProperty ("created", now.toMilliseconds() / 1000.0);
+            }
+            else if (! buildup)
                 job->setProperty ("mode", request.updateLinked ? "update" : "new");
             job->setProperty ("tracks", tracks);
 
@@ -684,7 +702,7 @@ namespace dovaky
 
             // Ecriture atomique : le script Ableton ne lit que les .json complets.
             const auto tmp = request.jobsDir.getChildFile (result.jobId + ".tmp");
-            result.jobFile = request.jobsDir.getChildFile (result.jobId + ".json");
+            result.jobFile = request.jobsDir.getChildFile (result.jobId + (request.dropToken.isNotEmpty() ? ".drop" : ".json"));
             if (! tmp.replaceWithText (juce::JSON::toString (juce::var (job))) || ! tmp.moveFileTo (result.jobFile))
             {
                 result.error = juce::String ("Cannot write the Ableton request in ") + request.jobsDir.getFullPathName();

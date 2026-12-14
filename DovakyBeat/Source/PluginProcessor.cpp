@@ -891,6 +891,15 @@ namespace dovaky
         return list;
     }
 
+    void DovakyBeatProcessor::clearFavourites()
+    {
+        favourites::clear (database->getSettings());
+        for (auto& l : lanes)
+            l.favouritesOnly = false;
+        setStatus (fr ("Favourites cleared."));
+        sendChangeMessage();
+    }
+
     void DovakyBeatProcessor::toggleFavourite (int lane)
     {
         auto& l = lanes[(size_t) lane];
@@ -1171,6 +1180,54 @@ namespace dovaky
         return lastExport;
     }
 
+    juce::File DovakyBeatProcessor::prepareLaneDrag (int lane)
+    {
+        if (lane < 0 || lane >= numLanes)
+            return {};
+        auto request = makeExportRequest();
+        for (int l = 0; l < numLanes; ++l)
+            request.lanes[(size_t) l].muted = l != lane;   // la piste glissee seule (meme mutee dans le plugin)
+        request.dropToken = "dk" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt (0xffffff) + 0x100000);
+        const auto result = exportBeat (request);
+        if (! result.ok || result.dragFile == juce::File())
+        {
+            setStatus (result.ok ? juce::String ("Nothing to drag on this track.") : result.error);
+            return {};
+        }
+        pendingDrops.push_back ({ result.jobFile, lane, juce::Time::getCurrentTime() + juce::RelativeTime::seconds (150.0) });
+        setStatus (isAbletonBridgeAlive (request.jobsDir)
+                       ? getLaneName (lane) + fr (": drop it in Ableton, the track is set up like with Send to Ableton.")
+                       : getLaneName (lane) + fr (": drop it in Ableton (without the DovakyBeat script, you only get the clip)."));
+        return result.dragFile;
+    }
+
+    void DovakyBeatProcessor::checkPendingDrops()
+    {
+        const auto now = juce::Time::getCurrentTime();
+        for (auto it = pendingDrops.begin(); it != pendingDrops.end();)
+        {
+            const auto resultFile = it->job.getSiblingFile (it->job.getFileNameWithoutExtension() + ".result.json");
+            if (resultFile.existsAsFile())
+            {
+                const auto result = juce::JSON::parse (resultFile.loadFileAsString());
+                resultFile.deleteFile();
+                const bool ok = result.getProperty ("ok", false);
+                if (ok)
+                    applyLinksFromResult (result);   // la piste deposee devient la piste liee
+                setStatus (ok ? fr ("✓ ") + getLaneName (it->lane) + fr (" set up in Ableton. ") + result.getProperty ("message", "").toString()
+                              : fr ("Ableton reported a problem: ") + result.getProperty ("message", "").toString());
+                it = pendingDrops.erase (it);
+            }
+            else if (now > it->deadline)
+            {
+                it->job.deleteFile();   // glisser abandonne (ou depose sans le script)
+                it = pendingDrops.erase (it);
+            }
+            else
+                ++it;
+        }
+    }
+
     bool DovakyBeatProcessor::hasLinks() const
     {
         for (auto& link : links)
@@ -1334,6 +1391,8 @@ namespace dovaky
             autoKitDone = true;
             randomKit();
         }
+
+        checkPendingDrops();
 
         // Reponse du script Ableton ?
         if (pendingJob != juce::File())
