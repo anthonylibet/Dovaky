@@ -286,8 +286,9 @@ namespace dovaky
     constexpr int similarListSize = 40;     // sons proposes par les fleches en mode similaire
     constexpr int similarRandomPool = 12;   // le de choisit parmi les 12 plus proches
 
-    /** Export Ableton d'une piste one-shot : notes MIDI de la duree du son (Simpler en Classic) ; par defaut sur le kick. */
-    inline bool defaultGateNotes (int category) { return category == catKick; }
+    /** Export Ableton d'une piste one-shot : notes MIDI de la duree du son (Simpler en Classic, la fin de la note coupe
+        le son) ; par defaut sur le kick et les basses. */
+    inline bool defaultGateNotes (int category) { return category == catKick || category == catBass || category == cat808; }
     /** Export Ableton : Simpler transpose pour que le son soit sur C, notes MIDI = notes reelles ; par defaut sur la basse. */
     inline bool defaultRootOnC (int category) { return category == catBass; }
 

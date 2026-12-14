@@ -973,6 +973,8 @@ class JobRunner(object):
                 simpler.retrigger = True
             except Exception:
                 pass
+            # Le relachement de la note doit couper le son (Gate), jamais "Trigger" qui joue tout le sample
+            _set_choice(simpler, "gate", ("trigger mode",))
             for names, ms, label in ((("ve attack",), float(settings.get("attackMs", 0.0)), "Attack"),
                                      (("ve release",), float(settings.get("releaseMs", 0.0)), "Release")):
                 if not self._set_ms(simpler, names, ms) and ms > 0.0:
@@ -981,7 +983,7 @@ class JobRunner(object):
             if sample is None or not self._set_markers(sample, settings):
                 if settings.get("start") or int(settings.get("end", -1)) >= 0:
                     missing.append("Start / End")
-            _set_choice(simpler, "trigger")
+            _set_choice(simpler, "trigger", ("trigger mode",))
             try:
                 simpler.retrigger = True   # chaque coup coupe le precedent, comme dans le plugin
             except Exception:
@@ -1348,10 +1350,13 @@ def _find_simpler(track):
     return None
 
 
-def _set_choice(device, wanted):
-    """Met sur "wanted" (ex. "gate") le premier parametre a choix qui le propose. Renvoie True si fait.
+def _set_choice(device, wanted, names=None):
+    """Met sur "wanted" (ex. "gate") le premier parametre a choix qui le propose (parmi ceux dont le nom
+    contient un de "names", si donne). Renvoie True si fait.
     Live leve une erreur si on lit value_items d'un parametre continu : on ne lit que les parametres quantifies."""
     for param in list(getattr(device, "parameters", []) or []):
+        if names and not any(n in str(getattr(param, "name", "")).lower() for n in names):
+            continue
         try:
             if not getattr(param, "is_quantized", True):
                 continue

@@ -559,7 +559,7 @@ class BridgeTests(unittest.TestCase):
         self.assertAlmostEqual(simpler.param("Ve Release").value, 40.0, delta=0.05)
         self.assertEqual(simpler.param("Ve Sustain").value, 1.0)
         self.assertEqual(simpler.param("S Loop On").value, 0)
-        self.assertEqual(simpler.param("Trigger Mode").value, 0, "Trigger / Gate : reglage du mode One-Shot, pas touche")
+        self.assertEqual(simpler.param("Trigger Mode").value, 1, "Gate : la fin de la note coupe le son")
         clip = song.tracks[1].clip_slots[1].clip
         self.assertEqual([n[2] for n in clip.notes], [0.5, 0.5])
         self.assertEqual(runner.warnings, [])
