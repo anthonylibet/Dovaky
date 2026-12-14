@@ -28,13 +28,36 @@ namespace dovaky
         float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, Transpose + Detune du Simpler)
         int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
         juce::String linkTrack, linkSample;     // piste Ableton liee (creee par un export precedent) et son sample
-        bool loop = false;                      // mode loop : "steps" = tranches jouees (on) ou mutees (off)
+        bool loop = false;                      // mode loop : "loopSteps" = tranches jouees (on) ou mutees (off)
+        std::vector<uint8_t> loopSteps;         // mode loop : grille de mutes, longueur de la piste (boucle ou motif)
+        bool midi = false;                      // mode MIDI : les notes du clip glisse sur la piste
+        std::vector<NoteEvent> midiNotes;       // hauteur = note du clip (sans PITCH)
+        double midiBeats = 0.0;                 // longueur du clip
+        float midiRoot = (float) simplerRootNote;   // hauteur du sample (racine), le Simpler est cale sur C
         bool gateNotes = false;                 // notes MIDI de la duree du son, Simpler en Classic
         bool rootOnC = false;                   // Simpler transpose pour mettre le son sur C, notes a la hauteur reelle
         float detectedPitch = -1.0f;            // hauteur du sample (note MIDI fractionnaire, < 0 : inconnue)
 
         bool hasHits (int bars = numBars) const;
     };
+
+    /** Longueur exportee d'une piste, en temps : le motif ; une boucle plus longue ; le clip MIDI. */
+    double laneLengthBeats (const LaneExport& lane, int bars);
+    /** Mode MIDI : notes du clip a la hauteur entendue (note + PITCH). */
+    std::vector<NoteEvent> buildMidiLaneNotes (const LaneExport& lane);
+    /** Mode MIDI : relache de chaque note (plugin et Release du Simpler). */
+    constexpr double midiReleaseMs = 8.0;
+
+    /** Mode loop exporte en audio : le fichier d'origine dans un clip audio (warp au tempo du projet).
+        Les 1/16 mutes deviennent des marches a -inf sur le Gain d'un Utility (automation du clip).
+        ok = false : les mutes changent d'une repetition de la boucle a l'autre (le clip ne peut pas les porter). */
+    struct AudioLoopExport
+    {
+        bool ok = false;
+        double clipBeats = 0.0;                           // longueur du clip : celle de la boucle
+        std::vector<std::pair<double, double>> mutes;     // (debut, duree) en temps, dans le clip
+    };
+    AudioLoopExport audioLoopFor (const LaneExport& lane, float swing, int bars);
 
     /** Reglages du Simpler qui rejouent dans Ableton le son de la piste a partir du sample d'origine. */
     struct SimplerSettings

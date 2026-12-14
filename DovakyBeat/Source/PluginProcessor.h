@@ -7,6 +7,8 @@
 #include "BeatExporter.h"
 #include "Tuning.h"
 #include "TypeColours.h"
+#include "MidiClip.h"
+#include "Favourites.h"
 
 namespace dovaky
 {
@@ -52,9 +54,24 @@ namespace dovaky
         void clearPattern();
         /** Mode loop : la piste joue une boucle decoupee en tranches de 1/16 calees sur le tempo ;
             sa grille sert a muter des tranches (1 = joue, 0 = mute). */
-        bool isLoopMode (int lane) const { return lanes[(size_t) lane].loopMode.load(); }
-        void setLoopMode (int lane, bool loop);
-        bool getLoopStep (int lane, int step) const { return loopSteps[(size_t) lane][(size_t) step].load() != 0; }
+        bool isLoopMode (int lane) const { return lanes[(size_t) lane].isLoop(); }
+        void setLoopMode (int lane, bool loop) { setLaneMode (lane, loop ? modeLoop : modeShot); }
+        /** Mode de la piste : SHOT, LOOP ou MIDI. Le one-shot est partage par SHOT et MIDI. */
+        int getLaneMode (int lane) const { return lanes[(size_t) lane].mode.load(); }
+        void setLaneMode (int lane, int mode);
+        bool isMidiMode (int lane) const { return getLaneMode (lane) == modeMidi; }
+        /** Glisser un fichier .mid sur une piste : elle passe en mode MIDI et joue son sample a la hauteur des notes. */
+        bool loadMidi (int lane, const juce::File& file);
+        void setMidiClip (int lane, MidiClip::Ptr clip, const juce::File& file = {});
+        MidiClip::Ptr getMidiClip (int lane) const;
+        juce::File getMidiFile (int lane) const { return lanes[(size_t) lane].midiFile; }
+        /** Hauteur du sample en mode MIDI (note MIDI fractionnaire ; 60 si inconnue) : la note n joue le sample
+            transpose de n - racine (+ PITCH), comme un Simpler cale sur C. */
+        float getMidiRoot (int lane) const { return lanes[(size_t) lane].midiRoot.load(); }
+        bool isMidiRootDetected (int lane) const { return lanes[(size_t) lane].midiRootDetected; }
+        /** Longueur de la piste en pas : le motif (SHOT), la boucle si elle est plus longue (LOOP), le clip (MIDI). */
+        int getLaneSteps (int lane) const;
+        bool getLoopStep (int lane, int step) const { return step >= 0 && step < maxLaneSteps && loopSteps[(size_t) lane][(size_t) step].load() != 0; }
         void setLoopStep (int lane, int step, bool plays);
         /** Tempo d'origine et longueur (temps) de la boucle chargee, 0 si one-shot. */
         double getLoopBpm (int lane) const;
@@ -98,6 +115,12 @@ namespace dovaky
         /** "Similaire" : fleches et hasard proposent les sons les plus proches du son en cours a l'activation. */
         bool isSimilar (int lane) const { return lanes[(size_t) lane].similarRef != juce::File(); }
         void setSimilar (int lane, bool on);
+        /** Favoris : l'etoile garde le son de cote ; "favoris seulement" fait parcourir les favoris du type de la piste. */
+        bool isFavourite (int lane) const { return favourites::contains (lanes[(size_t) lane].file); }
+        void toggleFavourite (int lane);
+        bool isFavouritesOnly (int lane) const { return lanes[(size_t) lane].favouritesOnly; }
+        void setFavouritesOnly (int lane, bool on) { lanes[(size_t) lane].favouritesOnly = on; sendChangeMessage(); }
+        juce::Array<juce::File> getFavourites (int lane) const { return favourites::forLane (lanes[(size_t) lane].category, lanes[(size_t) lane].isLoop()); }
         /** Son de reference du mode similaire (vide si le mode est coupe). */
         juce::File getSimilarReference (int lane) const { return lanes[(size_t) lane].similarRef; }
         /** Filtre "recent" : date de telechargement minimale (ms depuis 1970), 0 = tous les sons. */
@@ -175,10 +198,14 @@ namespace dovaky
         int getPatternBars() const { return barsForLengthChoice ((int) std::round (lengthParam->load())); }
         bool isHostPlaying() const { return hostPlaying.load(); }
         int getPlayStep() const { return playStep.load(); }
+        /** Pas en cours sur la longueur propre de la piste (loop ou clip MIDI plus longs que le motif), -1 a l'arret. */
+        int getLanePlayStep (int lane) const;
 
         //== Export vers Ableton ==================================================
         /** buildupBars > 0 : build-up de 4 / 8 / 16 mesures (roulement, filtre, reverb, pitch) au lieu du beat. */
         ExportResult exportToAbleton (int buildupBars = 0, bool updateLinked = false);
+        /** Tout ce que l'export enverrait (pistes, tempo, swing...), sans rien ecrire. */
+        ExportRequest makeExportRequest();
 
         /** Pistes Ableton liees : creees par un export precedent, mises a jour au lieu d'etre recreees. */
         bool hasLinks() const;
@@ -222,6 +249,9 @@ namespace dovaky
         std::array<bool, numFxSlots> fxWasActive {};   // thread audio
 
         void processFx (juce::AudioBuffer<float>& buffer, bool playing, double ppq, double bpm, bool muteAll);
+        LaneExport makeLaneExport (int lane);
+        void updateMidiRoot (int lane);
+        double lastLaneBlockEndPpq = -1.0;        // thread audio : saut de la tete de lecture (notes MIDI)
 
         struct KitSnapshot { std::array<juce::File, numLanes> files; std::array<bool, numLanes> loops {}; };
         std::vector<KitSnapshot> kitHistory;               // thread message, le plus recent a la fin
@@ -237,7 +267,12 @@ namespace dovaky
             SampleData::Ptr current;
             LaneEngine engine;              // thread audio uniquement
             std::atomic<bool> previewRequest { false };
-            std::atomic<bool> loopMode { false };
+            std::atomic<int> mode { modeShot };
+            bool isLoop() const { return mode.load() == modeLoop; }
+            MidiClip::Ptr midiClip;         // protege par "lock" (mode MIDI)
+            std::atomic<float> midiRoot { (float) simplerRootNote };
+            bool midiRootDetected = false;
+            juce::File midiFile;
 
             // thread message uniquement
             juce::File file;
@@ -245,13 +280,14 @@ namespace dovaky
             int category = catKick;
             bool locked = false;
             bool samePack = false;
+            bool favouritesOnly = false;
             bool gateNotes = false, rootOnC = false;   // reglages d'export (par defaut selon le type)
             juce::File similarRef;                 // mode similaire : son de reference (vide = coupe)
             std::array<juce::File, 2> modeFiles;   // dernier son one-shot / boucle (retrouve en changeant de mode)
         };
 
         std::array<std::array<std::atomic<uint8_t>, numSteps>, numLanes> steps;
-        std::array<std::array<std::atomic<uint8_t>, numSteps>, numLanes> loopSteps;
+        std::array<std::array<std::atomic<uint8_t>, maxLaneSteps>, numLanes> loopSteps;
         std::array<Lane, numLanes> lanes;
         juce::ReferenceCountedArray<SampleData> pool;   // garde les samples en vie, nettoye par le timer
 

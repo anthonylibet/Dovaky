@@ -87,6 +87,11 @@ class FakeEffect(object):
                                FakeLiveParam("Filter Type", 0, 3, 0, ["Lowpass", "Highpass", "Bandpass", "Notch"]),
                                FakeLiveParam("Frequency", 0.0, 1.0, 0.8, display=hz_display),
                                FakeLiveParam("Resonance", 0.0, 1.0, 0.2)]
+        elif browser_name == "Utility":
+            self.class_name = "StereoGain"
+            self.parameters = [FakeLiveParam("Device On", 0, 1, 1),
+                               FakeLiveParam("Gain", -100.0, 35.0, 0.0, display=lambda v: "-inf dB" if v <= -100 else "%.1f dB" % v),
+                               FakeLiveParam("Mute", 0, 1, 0, ["Off", "On"])]
         else:
             self.class_name = "Reverb"
             self.parameters = [FakeLiveParam("Device On", 0, 1, 1),
@@ -107,6 +112,57 @@ class FakeSlot(object):
 
     def delete_clip(self):
         self.clip = None
+
+
+class FakeAudioClip(object):
+    """Clip audio de Live 12 : Live devine le tempo a l'import (ici, deux fois trop lent)."""
+
+    def __init__(self, path, seconds=2.0, guessed_beats=8.0):
+        self.file_path = path
+        self.name = os.path.splitext(os.path.basename(path))[0]
+        self.warping = False
+        self.warp_mode = 4
+        self.start_marker = 0.0
+        self.warp_markers = [types.SimpleNamespace(beat_time=0.0, sample_time=0.0),
+                             types.SimpleNamespace(beat_time=guessed_beats, sample_time=seconds)]
+        self.gain = 0.4
+        self.pitch_coarse = 0
+        self.looping = True
+        self.loop_start = 0.0
+        self.loop_end = guessed_beats
+        self.envelopes = {}
+
+    @property
+    def end_marker(self):
+        return self.warp_markers[-1].beat_time
+
+    @end_marker.setter
+    def end_marker(self, value):
+        if value > self.end_marker + 1e-6:
+            raise RuntimeError("marker after the end of the sample")
+
+    def move_warp_marker(self, beat_time, distance):
+        for marker in self.warp_markers:
+            if abs(marker.beat_time - beat_time) < 1e-9:
+                marker.beat_time += distance
+                return
+        raise RuntimeError("no warp marker there")
+
+    @property
+    def gain_display_string(self):
+        return "%.1f dB" % ((self.gain - 0.4) * 40.0)   # 0.4 -> 0 dB, 1.0 -> +24 dB
+
+    def automation_envelope(self, param):
+        return self.envelopes.get(id(param))
+
+    def create_automation_envelope(self, param):
+        self.envelopes[id(param)] = FakeEnvelope()
+        return self.envelopes[id(param)]
+
+
+class FakeSlot12(FakeSlot):
+    def create_audio_clip(self, path):
+        self.clip = FakeAudioClip(path)
 
 
 class FakeSample(object):
@@ -203,12 +259,18 @@ class FakeTrack12(FakeTrack):
 
     def __init__(self, name=""):
         FakeTrack.__init__(self, name)
+        self.clip_slots = [FakeSlot12() for _ in range(8)]
+
     def insert_device(self, name):
         device = FakeDevice(None) if name == "Simpler" else FakeEffect(name)
         if name == "Simpler":
             device.replace_sample = lambda path: setattr(device, "sample", FakeSample(path))
         self.devices.append(device)
         return device
+
+
+class FakeAudioTrack(FakeTrack12):
+    has_midi_input = False
 
 
 class FakeSong(object):
@@ -223,6 +285,9 @@ class FakeSong(object):
 
     def create_midi_track(self, index):
         self.tracks.insert(index, self.track_class())
+
+    def create_audio_track(self, index):
+        self.tracks.insert(index, FakeAudioTrack())
 
     def create_scene(self, index):
         self.scenes.insert(index, types.SimpleNamespace(name=""))
@@ -704,6 +769,60 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(runner.updated), 2)
         self.assertIn("Beat 2", drums.devices[0].sample.file_path)
         self.assertEqual(runner.warnings, [])
+
+    def _loop_job_with_audio(self):
+        self._write_job(names=("Kick", "Drums"))
+        path = os.path.join(self.jobs_dir, "123-abc.json")
+        with open(path) as handle:
+            job = json.load(handle)
+        job["tracks"][1]["lengthBeats"] = 4.0
+        job["tracks"][1]["audio"] = {"loopBeats": 4.0, "seconds": 2.0, "gainDb": -3.0, "pitch": 2,
+                                     "mutes": [[1.0, 0.25], [3.0, 0.5]]}
+        with open(path, "w") as handle:
+            json.dump(job, handle)
+        return jobs.pick_next_job(self.jobs_dir)
+
+    def test_loop_lane_becomes_original_audio_clip_live12(self):
+        data, working = self._loop_job_with_audio()
+        song = FakeSong(FakeTrack12)
+        app = types.SimpleNamespace(browser=FakeBrowser(self.library, 5, song))
+        runner = jobs.JobRunner(song, app, types.SimpleNamespace(Clip=types.SimpleNamespace()), data, working,
+                                self.library, log=lambda m: None)
+        for _ in runner.steps():
+            pass
+        drums = song.tracks[2]
+        self.assertEqual(drums.name, "Drums")
+        self.assertFalse(drums.has_midi_input)                  # piste audio, pas de Simpler
+        clip = drums.clip_slots[1].clip
+        self.assertTrue(clip.file_path.endswith("Drums - test.wav"))
+        self.assertEqual(clip.name, "Drums")
+        self.assertTrue(clip.warping)
+        self.assertEqual(clip.warp_mode, jobs.WARP_BEATS)
+        self.assertAlmostEqual(clip.end_marker, 4.0)            # warp corrige : 1 mesure, pas 2
+        self.assertEqual(clip.loop_end, 4.0)
+        self.assertEqual(clip.pitch_coarse, 2)
+        self.assertAlmostEqual(jobs._parse_db(clip.gain_display_string), -3.0, places=1)
+        utility = [d for d in drums.devices if d.name == jobs.MUTES_DEVICE][0]
+        mute = [p for p in utility.parameters if p.name == "Mute"][0]
+        envelope = clip.envelope_for(mute) if hasattr(clip, "envelope_for") else clip.envelopes[id(mute)]
+        self.assertEqual(envelope.value_at(1.1), mute.max)      # 1/16 mute
+        self.assertIsNone(envelope.value_at(2.0))
+        self.assertEqual(envelope.value_at(3.4), mute.max)
+        self.assertEqual(mute.value, mute.min)                  # hors des mutes, le son passe
+        self.assertEqual(runner.warnings, [])
+        self.assertEqual(song.tracks[1].devices[0].class_name, "OriginalSimpler")   # le kick garde son Simpler
+
+    def test_loop_lane_stays_in_simpler_on_old_live(self):
+        data, working = self._loop_job_with_audio()
+        song = FakeSong()
+        app = types.SimpleNamespace(browser=FakeBrowser(self.library, 5, song))
+        runner = jobs.JobRunner(song, app, types.SimpleNamespace(Clip=types.SimpleNamespace()), data, working,
+                                self.library, log=lambda m: None)
+        for _ in runner.steps():
+            pass
+        drums = song.tracks[2]
+        self.assertEqual(drums.devices[0].playback_mode, jobs.SIMPLER_SLICING)
+        self.assertTrue(any("Live 12" in w for w in runner.warnings))
 
     def test_missing_simpler_controls_are_reported(self):
         class OldSimplerTrack(FakeTrack12):   # un Simpler sans "Fade Out"

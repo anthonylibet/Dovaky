@@ -54,6 +54,8 @@ set(DOVAKY_SOURCES
     Source/FxPanel.cpp
     Source/TypeColours.cpp
     Source/TypeColoursPanel.cpp
+    Source/MidiClip.cpp
+    Source/Favourites.cpp
     Source/Tuning.cpp
     Source/Look.cpp)
 

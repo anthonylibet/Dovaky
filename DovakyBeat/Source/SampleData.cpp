@@ -302,6 +302,41 @@ namespace dovaky
         current = (current + 1) % numVoices;
         voices[(size_t) current].stop();
         voices[(size_t) current].start (s, increment, gain, shape);
+        voices[(size_t) current].note = -1;
+    }
+
+    /** Relache d'une note MIDI : 8 ms, sans clic. */
+    static int noteReleaseSamples (double outputSampleRate) { return (int) (outputSampleRate * 0.008); }
+
+    void LaneEngine::triggerNote (int note, SampleData::Ptr s, double increment, float gain, double outputSampleRate, VoiceShape shape)
+    {
+        const int fade = (int) (outputSampleRate * 0.003);
+        for (auto& v : voices)
+            if (v.isActive() && v.note == note)
+                v.fadeOut (fade);   // la meme note rejouee coupe la precedente
+
+        int slot = -1;
+        for (int i = 1; i <= numVoices && slot < 0; ++i)
+        {
+            const int candidate = (current + i) % numVoices;
+            if (! voices[(size_t) candidate].isActive())
+                slot = candidate;
+        }
+        if (slot < 0)
+        {
+            slot = (current + 1) % numVoices;   // plus de voix libre : la plus ancienne laisse sa place
+            voices[(size_t) slot].stop();
+        }
+        current = slot;
+        voices[(size_t) slot].start (s, increment, gain, shape);
+        voices[(size_t) slot].note = note;
+    }
+
+    void LaneEngine::releaseNote (int note, double outputSampleRate)
+    {
+        for (auto& v : voices)
+            if (v.isActive() && v.note == note)
+                v.fadeOut (noteReleaseSamples (outputSampleRate));
     }
 
     void LaneEngine::release (double outputSampleRate)

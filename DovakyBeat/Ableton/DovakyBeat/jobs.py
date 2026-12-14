@@ -20,6 +20,8 @@ SIMPLER_SLICING = 2
 SLICING_MANUAL = 3         # Sample.slicing_style : 0 transient, 1 beat, 2 region, 3 manual
 SLICING_THRU = 2           # SimplerDevice.slicing_playback_mode : 0 mono, 1 poly, 2 thru
 SLICE_RELEASE_S = 0.003    # comme le plugin : 3 ms pour couper une tranche
+WARP_BEATS = 0             # Clip.warp_mode : 0 beats, 1 tones, 2 texture, 3 re-pitch, 4 complex, 6 complex pro
+MUTES_DEVICE = "Dovaky Mutes"   # Utility dont le clip automatise le gain : les 1/16 mutes d'une boucle
 
 # Build-up : effets ajoutes sur les pistes et automations dessinees dans le clip.
 BUILDUP_STEP = 0.25        # une marche d'automation par double croche
@@ -235,7 +237,10 @@ class JobRunner(object):
         for i, spec in enumerate(specs):
             if track_for[i] is not None:
                 continue
-            song.create_midi_track(index)
+            if self._wants_audio(spec):
+                song.create_audio_track(index)   # boucle : le fichier d'origine dans un clip audio
+            else:
+                song.create_midi_track(index)
             track = song.tracks[index]
             index += 1
             self._rename_track(track, spec)
@@ -250,7 +255,9 @@ class JobRunner(object):
             raise RuntimeError("impossible de creer une scene pour le build-up")
         clips = []
         for track, spec in zip(track_for, specs):
-            if track in self.updated:
+            if self._wants_audio(spec) and not _is_midi_track(track):
+                clips.append(self._audio_clip(track, spec, scene_index, replace=track in self.updated))
+            elif track in self.updated:
                 clips.append(self._replace_clip(track, spec))
             else:
                 clips.append(self._create_clip(track, spec, scene_index))
@@ -259,12 +266,14 @@ class JobRunner(object):
         # 3. Un Simpler avec le sample d'origine sur chaque nouvelle piste ; nouveau sample dans le Simpler des
         #    pistes liees. Debut, fin, fondus, hauteur et tranches sont des reglages du Simpler.
         self._browser_wait = BROWSER_WAIT_TICKS
-        for track, spec in zip(track_for, specs):
+        for track, spec, clip in zip(track_for, specs, clips):
             if track not in self.created and track not in self.updated:
                 continue
             # Une erreur sur une piste ne doit jamais empecher les suivantes d'avoir leur Simpler.
             try:
-                for _ in self._setup_instrument(track, spec, library_folder):
+                setup = self._setup_audio(track, spec, clip) if not _is_midi_track(track) \
+                    else self._setup_instrument(track, spec, library_folder)
+                for _ in setup:
                     yield
             except Exception as error:
                 self.log("Dovaky Beat: piste %s\n%s" % (spec.get("name"), traceback.format_exc()))
@@ -385,8 +394,9 @@ class JobRunner(object):
             link = spec.get("link") or {}
             if not link.get("track"):
                 continue
+            wanted_midi = not self._wants_audio(spec)
             candidates = [t for t in self.song.tracks
-                          if t.name == link["track"] and t not in taken and getattr(t, "has_midi_input", True)]
+                          if t.name == link["track"] and t not in taken and _is_midi_track(t) == wanted_midi]
             if not candidates:
                 continue
             wanted = _normalise(link.get("sample"))
@@ -398,7 +408,7 @@ class JobRunner(object):
     def _replace_clip(self, track, spec):
         """Piste liee : remplace le clip Dovaky existant (meme nom) a sa place, sinon en cree un."""
         names = (spec.get("name"), (spec.get("link") or {}).get("track"))
-        length = float(self.job.get("lengthBeats", 16.0))
+        length = self._length(spec)
         if self.job.get("target") == "arrangement" and hasattr(track, "create_midi_clip"):
             bar = self._bar_length()
             cursor = math.floor(self.song.current_song_time / bar) * bar
@@ -448,8 +458,17 @@ class JobRunner(object):
         except Exception:
             return 4.0
 
+    def _length(self, spec):
+        """Longueur du clip : celle de la piste (une boucle ou un clip MIDI peut depasser le motif)."""
+        return float(spec.get("lengthBeats", self.job.get("lengthBeats", 16.0)))
+
+    def _scene_index(self):
+        scenes = list(self.song.scenes)
+        selected_scene = self.song.view.selected_scene
+        return scenes.index(selected_scene) if selected_scene in scenes else 0
+
     def _create_clip(self, track, spec, scene_index=None):
-        length = float(self.job.get("lengthBeats", 16.0))
+        length = self._length(spec)
         clip = None
 
         if scene_index is None and self.job.get("target") == "arrangement":
@@ -470,9 +489,7 @@ class JobRunner(object):
 
         if clip is None:
             if scene_index is None:
-                scenes = list(self.song.scenes)
-                selected_scene = self.song.view.selected_scene
-                scene_index = scenes.index(selected_scene) if selected_scene in scenes else 0
+                scene_index = self._scene_index()
             slot = track.clip_slots[scene_index]
             if slot.has_clip:
                 slot.delete_clip()
@@ -484,6 +501,198 @@ class JobRunner(object):
             clip.name = "%s - build-up" % spec.get("name", "Drum")
         self._add_notes(clip, spec.get("notes", []))
         return clip
+
+    # ---- boucles en clips audio
+
+    def _audio_clips_supported(self):
+        """Live 12 : ClipSlot.create_audio_clip / Track.create_audio_clip. Avant, la boucle reste dans un Simpler."""
+        cached = getattr(self, "_audio_supported", None)
+        if cached is not None:
+            return cached
+        supported = False
+        cls = getattr(getattr(self.live, "ClipSlot", None), "ClipSlot", None)
+        if cls is not None:
+            supported = hasattr(cls, "create_audio_clip")
+        else:
+            for track in self.song.tracks:
+                for slot in list(getattr(track, "clip_slots", []))[:1]:
+                    supported = hasattr(slot, "create_audio_clip")
+                break
+        self._audio_supported = supported
+        return supported
+
+    def _wants_audio(self, spec):
+        if not spec.get("audio") or self.job.get("buildup"):
+            return False
+        if self._audio_clips_supported():
+            return True
+        note = "Live 12 needed to place loops as audio clips: loops are in a Simpler (Slicing)"
+        if note not in self.warnings:
+            self.warnings.append(note)
+        return False
+
+    def _audio_clip(self, track, spec, scene_index, replace=False):
+        """Clip audio du fichier d'origine (Session : case de la scene choisie ; Arrangement : a la tete de lecture)."""
+        path = spec.get("sample") or ""
+        names = (spec.get("name"), (spec.get("link") or {}).get("track"))
+        if self.job.get("target") == "arrangement" and hasattr(track, "create_audio_clip"):
+            bar = self._bar_length()
+            start = math.floor(self.song.current_song_time / bar) * bar
+            if replace:
+                for old in list(getattr(track, "arrangement_clips", [])):
+                    if old.name in names and old.start_time <= start + 1e-6 < old.end_time:
+                        start = old.start_time
+                        try:
+                            track.delete_clip(old)
+                        except Exception as error:
+                            self.log("Dovaky Beat: clip Arrangement non remplace (%s)" % error)
+                        break
+            clip = None
+            try:
+                clip = track.create_audio_clip(path, start)
+            except Exception as error:
+                self.log("Dovaky Beat: create_audio_clip (Arrangement) a echoue (%s)" % error)
+            if clip is None:
+                for candidate in getattr(track, "arrangement_clips", []):
+                    if abs(candidate.start_time - start) < 1e-6:
+                        clip = candidate
+            if clip is not None:
+                return clip
+        slot = None
+        if replace:
+            for candidate in track.clip_slots:
+                if candidate.has_clip and candidate.clip.name in names:
+                    slot = candidate
+                    break
+        if slot is None:
+            slot = track.clip_slots[scene_index if scene_index is not None else self._scene_index()]
+        if slot.has_clip:
+            slot.delete_clip()
+        try:
+            slot.create_audio_clip(path)
+        except Exception as error:
+            self.log("Dovaky Beat: create_audio_clip a echoue (%s)" % error)
+            self.warnings.append("%s: drag the loop in by hand (%s)" % (spec.get("name"), os.path.basename(path)))
+            return None
+        return slot.clip if slot.has_clip else None
+
+    def _setup_audio(self, track, spec, clip):
+        """Boucle d'origine : warp au tempo du projet (longueur exacte), volume, hauteur, 1/16 mutes."""
+        if clip is None:
+            return
+        audio = spec.get("audio") or {}
+        name = spec.get("name", "?")
+        loop_beats = float(audio.get("loopBeats", 4.0))
+        clip.name = name
+        try:
+            clip.warping = True
+        except Exception:
+            pass
+        try:
+            clip.warp_mode = WARP_BEATS   # comme le plugin : chaque 1/16 garde son attaque, la hauteur ne bouge pas
+        except Exception:
+            pass
+        if not self._warp_to_length(clip, loop_beats, float(audio.get("seconds", 0.0))):
+            self.warnings.append("%s: check the warp (the loop is %g beats long)" % (name, loop_beats))
+        for attribute, value in (("loop_end", loop_beats), ("loop_start", 0.0), ("end_marker", loop_beats),
+                                 ("start_marker", 0.0), ("looping", True)):
+            try:
+                setattr(clip, attribute, value)
+            except Exception:
+                pass
+        pitch = int(audio.get("pitch", 0))
+        if pitch:
+            try:
+                clip.pitch_coarse = pitch
+            except Exception:
+                self.warnings.append("%s: set Transpose %+d st by hand" % (name, pitch))
+        yield
+        mutes = audio.get("mutes") or []
+        if mutes:
+            holder = []
+            for _ in self._ensure_effect(track, "Utility", MUTES_DEVICE, holder):
+                yield
+            if not holder or not self._automate_mutes(clip, holder[0], mutes):
+                self.warnings.append("%s: %d muted 1/16 not applied" % (name, len(mutes)))
+        self._apply_audio_levels(track, clip, float(audio.get("gainDb", 0.0)))
+        self.instruments_loaded += 1
+
+    def _warp_to_length(self, clip, beats, seconds):
+        """Le clip doit durer "beats" temps : Live devine le tempo a l'import, on corrige ses warp markers."""
+        def length():
+            try:
+                return float(clip.end_marker) - float(clip.start_marker)
+            except Exception:
+                return None
+        current = length()
+        if current is not None and abs(current - beats) < 0.02:
+            return True
+        if seconds <= 0.0:
+            return False
+        markers = sorted(list(getattr(clip, "warp_markers", None) or []), key=lambda m: m.beat_time)
+        try:
+            if len(markers) >= 2:
+                first = markers[0]
+                targets = [(m, first.beat_time + (m.sample_time - first.sample_time) * beats / seconds) for m in markers[1:]]
+                growing = targets[-1][1] > targets[-1][0].beat_time
+                for marker, target in (reversed(targets) if growing else targets):
+                    clip.move_warp_marker(marker.beat_time, target - marker.beat_time)
+            else:
+                self._add_warp_marker(clip, beats, seconds)
+        except Exception as error:
+            self.log("Dovaky Beat: warp markers non regles (%s)" % error)
+        current = length()
+        return current is not None and abs(current - beats) < 0.02
+
+    def _add_warp_marker(self, clip, beat_time, sample_time):
+        marker_class = getattr(getattr(self.live, "Clip", None), "WarpMarker", None)
+        attempts = [lambda: clip.add_warp_marker({"beat_time": beat_time, "sample_time": sample_time})]
+        if marker_class is not None:
+            attempts.insert(0, lambda: clip.add_warp_marker(marker_class(beat_time=beat_time, sample_time=sample_time)))
+        for attempt in attempts:
+            try:
+                attempt()
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _automate_mutes(self, clip, device, mutes):
+        """Un 1/16 mute = une marche de l'automation du clip : Mute de l'Utility (sinon son Gain a -inf)."""
+        mute = _find_param(device, ("mute",))
+        param = mute if mute is not None else _find_param(device, ("gain",))
+        if param is None:
+            return False
+        if mute is not None:
+            _set_value(mute, mute.min)
+            silent = mute.max
+        else:
+            try:
+                _set_param_db(param, 0.0)
+            except Exception:
+                pass
+            silent = param.min
+        envelope = self._envelope(clip, param)
+        if envelope is None:
+            return False
+        for start, duration in mutes:
+            envelope.insert_step(float(start), float(duration), silent)
+        return True
+
+    def _apply_audio_levels(self, track, clip, db):
+        """Meme volume que le plugin : le Gain du clip (le fader reste a 0 dB), le reste sur le fader."""
+        rest = db
+        if hasattr(clip, "gain_display_string"):
+            try:
+                rest = db - _set_clip_gain_db(clip, db)
+            except Exception as error:
+                self.log("Dovaky Beat: gain du clip non regle (%s)" % error)
+        try:
+            rest -= _set_param_db(track.mixer_device.volume, rest)
+        except Exception as error:
+            self.log("Dovaky Beat: volume non regle (%s)" % error)
+        if abs(rest) > 0.5:
+            self.warnings.append("%s: %+.1f dB missing (volume at maximum)" % (track.name, rest))
 
     def _add_notes(self, clip, notes):
         clip_module = getattr(self.live, "Clip", None)
@@ -952,6 +1161,29 @@ class JobRunner(object):
         # Sur 8 et 16 mesures le roulement ne monte que dans la seconde moitie.
         return self._ramp(clip, transpose, base, top, length, from_beat=length / 2.0 if bars >= 8 else 0.0,
                           neutral=base)
+
+
+def _is_midi_track(track):
+    return bool(getattr(track, "has_midi_input", True))
+
+
+def _set_clip_gain_db(clip, db):
+    """Gain d'un clip audio (0..1, affiche en dB) a la valeur "db" bornee. Renvoie les dB obtenus."""
+    def shown(value):
+        clip.gain = value
+        return _parse_db(clip.gain_display_string)
+    low, high = 0.0, 1.0
+    if shown(high) <= db:
+        return shown(high)
+    if shown(low) >= db:
+        return shown(low)
+    for _ in range(40):
+        mid = (low + high) / 2.0
+        if shown(mid) < db:
+            low = mid
+        else:
+            high = mid
+    return shown(high)
 
 
 def _find_simpler(track):

@@ -2071,8 +2071,8 @@ public:
             lane.sample = SampleData::load (loopFile, formats, 40.0);
             lane.sample->loopBpm = 120.0;
             lane.sample->loopBeats = 4;
-            lane.steps.fill (stepOn);
-            lane.steps[4] = stepOff;
+            lane.loopSteps.assign (16, stepOn);
+            lane.loopSteps[4] = stepOff;
             const auto res = exportBeat (req);
             expect (res.ok, res.error);
             expectEquals (res.sampleFiles[0].getFileName(), "Drums - " + loopFile.getFileName());
@@ -2097,6 +2097,42 @@ public:
             expectEquals ((int) notes[4][0], firstSliceNote + 5);
             expectEquals ((double) notes[4][1], 1.25);
             expectEquals ((double) notes[4][2], 0.25);
+
+            // Dans Ableton : la boucle d'origine en clip audio, le 1/16 mute = une marche du Gain de l'Utility
+            const auto audio = job["tracks"][0]["audio"];
+            expect (audio.isObject(), "boucle exportee en audio");
+            expectEquals ((double) audio["loopBeats"], 4.0);
+            expectEquals ((double) job["tracks"][0]["lengthBeats"], 4.0);
+            expectEquals (audio["mutes"].size(), 1);
+            expectEquals ((double) audio["mutes"][0][0], 1.0);
+            expectEquals ((double) audio["mutes"][0][1], 0.25);
+        }
+
+        beginTest ("loop plus longue que le motif : la grille fait la longueur de la boucle ; plus courte : mutes par tour");
+        {
+            LaneExport lane;
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            lane.loop = true;
+            lane.sample = SampleData::load (loopFile, formats, 40.0);
+            lane.sample->loopBpm = 120.0;
+            lane.sample->loopBeats = 4;                   // 1 mesure, motif de 2 mesures : la grille fait le motif
+            lane.loopSteps.assign (32, stepOn);
+            expectEquals (laneLengthBeats (lane, 2), 8.0);
+            lane.loopSteps[2] = lane.loopSteps[18] = stepOff;   // le meme 1/16 a chaque tour : clip audio d'1 mesure
+            auto audio = audioLoopFor (lane, 0.0f, 2);
+            expect (audio.ok);
+            expectEquals (audio.clipBeats, 4.0);
+            expectEquals ((int) audio.mutes.size(), 1);
+            lane.loopSteps[18] = stepOn;                  // un tour different de l'autre : repli sur le Simpler
+            expect (! audioLoopFor (lane, 0.0f, 2).ok);
+
+            lane.sample->loopBeats = 32;                  // 8 mesures, motif d'1 mesure
+            lane.loopSteps.assign (128, stepOn);
+            expectEquals (laneLengthBeats (lane, 1), 32.0);
+            audio = audioLoopFor (lane, 0.0f, 1);
+            expect (audio.ok);
+            expectEquals (audio.clipBeats, 32.0);
         }
 
         dir.deleteRecursively();
@@ -2443,6 +2479,197 @@ static juce::File writeSyntheticHit (const juce::File& dir, const juce::String& 
     return file;
 }
 
+//==============================================================================
+class MidiLaneTests : public juce::UnitTest
+{
+public:
+    MidiLaneTests() : juce::UnitTest ("Piste MIDI : un .mid joue le son, cale sur C ; favoris") {}
+
+    /** Rampe lente : la valeur dit ou en est la lecture du sample (donc a quelle vitesse il est joue). */
+    static float ramp (double position) { return (float) (position / 96000.0 * 0.9); }
+
+    static juce::File writeMidi (const juce::File& file)
+    {
+        // 2 mesures (960 ticks par temps) : C3 sur le temps 1, C4 au debut de la 2e mesure
+        juce::MidiMessageSequence seq;
+        seq.addEvent (juce::MidiMessage::textMetaEvent (3, "Bassline"), 0);
+        seq.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), 0);
+        seq.addEvent (juce::MidiMessage::noteOff (1, 60), 960);
+        seq.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 127), 4 * 960);
+        seq.addEvent (juce::MidiMessage::noteOff (1, 72), 5 * 960);
+        seq.addEvent (juce::MidiMessage::endOfTrack(), 8 * 960);
+        seq.updateMatchedPairs();
+        juce::MidiFile midi;
+        midi.setTicksPerQuarterNote (960);
+        midi.addTrack (seq);
+        file.deleteFile();
+        juce::FileOutputStream out (file);
+        midi.writeTo (out, 1);
+        return file;
+    }
+
+    void runTest() override
+    {
+        const auto dir = juce::File::createTempFile ("dovaky-midi");
+        dir.createDirectory();
+
+        beginTest ("lecture d'un .mid : notes, longueur en mesures entieres");
+        const auto midiFile = writeMidi (dir.getChildFile ("Bassline.mid"));
+        juce::String error;
+        auto clip = MidiClip::load (midiFile, error);
+        expect (clip != nullptr, error);
+        expectEquals ((int) clip->notes.size(), 2);
+        expectEquals (clip->lengthBeats, 8.0);
+        expectEquals (clip->bars(), 2);
+        expectEquals (clip->notes[1].note, 72);
+        expectEquals (clip->notes[1].start, 4.0);
+        expectEquals (clip->notes[1].length, 1.0);
+        const auto copy = MidiClip::fromString (clip->notesToString(), clip->name, clip->lengthBeats);
+        expectEquals ((int) copy->notes.size(), 2);
+        expectEquals (copy->notes[0].velocity, 127);
+        expect (isMidiFileName ("a/b/Groove.MID"));
+        expect (! isMidiFileName ("a/b/Groove.wav"));
+
+        beginTest ("plugin : deposer un .mid = mode MIDI, le clip boucle sur sa longueur (plus long que le motif)");
+        juce::AudioBuffer<float> rampBuffer (1, 96000);
+        for (int i = 0; i < 96000; ++i)
+            rampBuffer.setSample (0, i, ramp (i));
+        const auto rampFile = dir.getChildFile ("Sub_Ramp.wav");
+        writeWav (rampFile, rampBuffer, 48000.0);
+
+        DovakyBeatProcessor proc;
+        exactLevels (proc);
+        FakeHead head;
+        proc.setPlayHead (&head);
+        proc.prepareToPlay (48000.0, 512);
+        expect (proc.loadMidi (0, midiFile));
+        expect (proc.isMidiMode (0));
+        expect (proc.loadSample (0, rampFile));
+        expect (proc.isMidiMode (0), "charger un son garde le mode MIDI");
+        expectEquals (proc.getLaneSteps (0), 32, "2 mesures de clip, motif d'1 mesure");
+        const double root = proc.getMidiRoot (0);
+
+        auto render = [&] (int totalSamples)
+        {
+            juce::AudioBuffer<float> out (2, totalSamples), block (2, 512);
+            out.clear();
+            juce::MidiBuffer midi;
+            for (int pos = 0; pos < totalSamples; pos += 512)
+            {
+                const int n = juce::jmin (512, totalSamples - pos);
+                block.setSize (2, n, false, false, true);
+                head.ppq = pos / 24000.0;   // 120 BPM a 48 kHz
+                proc.processBlock (block, midi);
+                out.copyFrom (0, pos, block, 0, 0, n);
+            }
+            return out;
+        };
+        head.bpm = 120.0;
+        const auto out = render (24000 * 10);
+        const double r60 = std::pow (2.0, (60.0 - root) / 12.0), r72 = std::pow (2.0, (72.0 - root) / 12.0);
+        expectWithinAbsoluteError (out.getSample (0, 6000), ramp (6000 * r60), 0.01f);
+        expectWithinAbsoluteError (out.getSample (0, 4 * 24000 + 6000), ramp (6000 * r72), 0.01f);
+        expectWithinAbsoluteError (out.getMagnitude (0, 24000 + 1000, 2 * 24000), 0.0f, 1e-4f);   // note-off : silence
+        expectWithinAbsoluteError (out.getSample (0, 8 * 24000 + 6000), ramp (6000 * r60), 0.01f,
+                                   "3e mesure : le clip de 2 mesures recommence");
+        head.ppq = 4.5;   // 2e mesure du clip, alors que le motif ne fait qu'une mesure
+        juce::AudioBuffer<float> one (2, 512);
+        juce::MidiBuffer none;
+        proc.processBlock (one, none);
+        expectEquals (proc.getLanePlayStep (0), 18);
+        expectEquals (proc.getPlayStep(), 2);
+
+        beginTest ("le son est cale sur C : sa hauteur devient la racine");
+        {
+            juce::AudioBuffer<float> sine (1, 48000);
+            for (int i = 0; i < 48000; ++i)
+                sine.setSample (0, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 110.0 * i / 48000.0));
+            const auto sineFile = dir.getChildFile ("Bass_A.wav");
+            writeWav (sineFile, sine, 48000.0);
+            proc.setCategory (0, catBass);
+            expect (proc.loadSample (0, sineFile));
+            expect (proc.isMidiMode (0));
+            expect (proc.isMidiRootDetected (0));
+            expectEquals (juce::roundToInt (proc.getMidiRoot (0)) % 12, 9, "un La");
+            expect (! proc.getTuningInfo (0).available, "pas d'accordage en mode MIDI : les notes donnent la hauteur");
+        }
+
+        beginTest ("etat : mode MIDI et clip sauvegardes");
+        {
+            juce::MemoryBlock state;
+            proc.getStateInformation (state);
+            DovakyBeatProcessor other;
+            other.setStateInformation (state.getData(), (int) state.getSize());
+            expect (other.isMidiMode (0));
+            const auto restored = other.getMidiClip (0);
+            expect (restored != nullptr);
+            if (restored != nullptr)
+            {
+                expectEquals ((int) restored->notes.size(), 2);
+                expectEquals (restored->lengthBeats, 8.0);
+                expectEquals (restored->notes[1].note, 72);
+            }
+            expect (other.getMidiFile (0) == midiFile);
+        }
+
+        beginTest ("export : Simpler en Classic cale sur C, les notes du clip, longueur du clip");
+        {
+            auto req = proc.makeExportRequest();
+            req.exportRoot = dir.getChildFile ("Exports");
+            req.jobsDir = dir.getChildFile ("Jobs");
+            for (int l = 1; l < numLanes; ++l)
+                req.lanes[(size_t) l].muted = true;
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            const auto track = job["tracks"][0];
+            expectEquals ((double) track["lengthBeats"], 8.0);
+            expectEquals (track["simpler"]["mode"].toString(), juce::String ("classic"));
+            const double transpose = (double) track["simpler"]["transpose"];
+            expectWithinAbsoluteError (std::fmod (transpose + 120.0, 12.0), 3.0, 0.3, "un La remonte de 3 demi-tons sur C");
+            expectEquals (track["notes"].size(), 2);
+            expectEquals ((int) track["notes"][1][0], 72);
+            expectEquals ((double) track["notes"][1][1], 4.0);
+        }
+
+        beginTest ("retour en one-shot puis en MIDI : le clip reste");
+        proc.setLaneMode (0, modeShot);
+        expect (! proc.isMidiMode (0));
+        proc.setLaneMode (0, modeMidi);
+        expect (proc.getMidiClip (0) != nullptr);
+
+        beginTest ("favoris : etoile, liste par type et par mode");
+        {
+            juce::PropertiesFile::Options options;
+            options.applicationName = "dovaky-test-favourites";
+            options.filenameSuffix = ".settings";
+            options.folderName = dir.getFullPathName();
+            juce::PropertiesFile settings (dir.getChildFile ("fav.settings"), options);
+            favourites::load (settings);
+            const auto a = writeTestSample (dir, "Bass_01.wav", 4800, 0.5f, false);
+            const auto b = writeTestSample (dir, "Kick_01.wav", 4800, 0.5f, false);
+            expect (favourites::toggle (settings, a, catBass, false));
+            expect (favourites::toggle (settings, b, catKick, false));
+            expect (favourites::contains (a));
+            expectEquals (favourites::forLane (catBass, false).size(), 1);
+            expectEquals (favourites::forLane (catBass, true).size(), 0, "une boucle ne liste pas les one-shots");
+            expectEquals (favourites::forLane (catKick, false)[0].getFileName(), juce::String ("Kick_01.wav"));
+            expect (! favourites::toggle (settings, a, catBass, false), "deuxieme clic : retire");
+            expect (! favourites::contains (a));
+            expect (favourites::toggle (settings, a, catBass, false));
+            favourites::load (settings);   // relu des reglages
+            expectEquals (favourites::count(), 2);
+            expectEquals (favourites::forLane (catBass, false)[0].getFileName(), juce::String ("Bass_01.wav"));
+            settings.setValue ("favourites", juce::String());
+            favourites::load (settings);
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static MidiLaneTests midiLaneTests;
+
 enum class SnapshotView { main, library, shape, styles, fx, colours };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
@@ -2488,8 +2715,8 @@ static int snapshot (const juce::File& png, SnapshotView view)
         proc.loadSample (l, writeSyntheticHit (dir, names[l], l == 0 || l == numLanes - 1, decays[l], lengths[l]));
     }
     {
-        // Piste 6 en mode loop : une boucle de batterie synthetique (2 temps de kick/hat), 1er 1/16 de chaque temps mute
-        const int rate = 44100, length = rate * 2;
+        // Piste 6 en mode loop : une boucle de batterie synthetique de 4 mesures, 1er 1/16 de chaque temps mute
+        const int rate = 44100, length = rate * 8;   // 4 mesures a 120 BPM, plus longue que le motif d'une mesure
         juce::AudioBuffer<float> loop (1, length);
         loop.clear();
         juce::Random noise (3);
@@ -2505,9 +2732,25 @@ static int snapshot (const juce::File& png, SnapshotView view)
         proc.setCategory (5, catDrums);
         proc.setLoopMode (5, true);
         proc.loadSample (5, file);
-        for (int step = 0; step < numSteps; step += 4)
-            proc.setLoopStep (5, step, false);        proc.setStatus ({});   // bibliotheque vide dans la capture : pas de message "aucune loop"
+        for (int step = 0; step < 64; step += 4)
+            proc.setLoopStep (5, step, false);
     }
+    {
+        // Piste 7 en mode MIDI : une ligne de basse de 4 mesures (plus longue que le motif d'une mesure)
+        juce::String notes;
+        const int roots[] = { 41, 41, 44, 39 };
+        for (int bar = 0; bar < 4; ++bar)
+            for (int k = 0; k < 8; ++k)
+            {
+                if (k == 3 || (bar == 3 && k >= 6))
+                    continue;
+                const int note = roots[bar] + (k == 5 ? 12 : k == 7 ? 7 : 0);
+                notes << juce::String (bar * 4 + k * 0.5) << ":" << (k == 0 ? "0.75" : "0.4") << ":" << note << ":" << (k % 2 == 0 ? 120 : 90) << ";";
+            }
+        proc.setMidiClip (6, MidiClip::fromString (notes, "Reese Bassline", 16.0), dir.getChildFile ("Reese Bassline.mid"));
+        proc.setLaneMode (6, modeMidi);
+    }
+    proc.setStatus ({});   // bibliotheque vide dans la capture : pas de message "aucune loop"
     juce::Random r (7);
     auto pattern = defaultPattern();
     pattern[3] = randomLane (catOpenHat, r);

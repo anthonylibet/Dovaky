@@ -9,7 +9,9 @@ namespace dovaky
 {
     /** Les 16 pas d'une mesure pour une piste. Clic = on/off, glisser = peindre.
         Clic droit + glisser vers le haut / le bas = velocite du pas (Maj : 8 crans) ; la case se remplit a sa velocite.
-        En mode loop : la forme d'onde de la boucle, decoupee en 1/16 ; un clic coupe (ou rejoue) ce 1/16. */
+        En mode loop : la forme d'onde de la boucle, decoupee en 1/16 ; un clic coupe (ou rejoue) ce 1/16
+        (plus longue que le motif, la boucle entiere tient dans la grille).
+        En mode MIDI : les notes du clip, en entier (il boucle sur sa propre longueur). */
     class StepGrid : public juce::Component
     {
     public:
@@ -26,7 +28,14 @@ namespace dovaky
         juce::Rectangle<float> cellBounds (int cell) const;
         void apply (int cell);
         void paintLoop (juce::Graphics&, SampleData&);
+        void paintMidi (juce::Graphics&);
+        void paintBarLines (juce::Graphics&, int bars);
         bool showsLoop() const;
+
+        /** Une loop plus longue que le motif : toute la boucle tient dans la grille (une case par 1/16). */
+        bool isWhole() const;
+        int numCells() const;
+        int firstStep() const { return isWhole() ? 0 : currentBar * stepsPerBar; }
 
         DovakyBeatProcessor& processor;
         const int lane;
@@ -67,6 +76,9 @@ namespace dovaky
         void openFilter();
         void openStylePicker();
         void updateTuneButton();
+        void openModeMenu();
+        void openFavourites();
+        void chooseMidiFile();
 
         DovakyBeatProcessor& processor;
         const int lane;
@@ -86,8 +98,11 @@ namespace dovaky
                    samePack { IconButton::Icon::pack, "Stay in the same pack" },
                    similar { IconButton::Icon::similar, "Similar sounds" },
                    filterButton { IconButton::Icon::filter, "Word filter" },
-                   tune { IconButton::Icon::tune, "Tune to the project key" };
-        juce::TextButton mute { "M" }, solo { "S" }, loopButton { "SHOT" };
+                   tune { IconButton::Icon::tune, "Tune to the project key" },
+                   star { IconButton::Icon::star, "Keep this sound in the favourites" },
+                   favouritesButton { IconButton::Icon::favourites, "Favourites" };
+        juce::TextButton mute { "M" }, solo { "S" }, modeButton { "SHOT" };
+        std::unique_ptr<juce::FileChooser> midiChooser;
         juce::Slider volume, pitch;
         juce::Label volumeLabel, pitchLabel, shapeLabel;
         WaveThumbnail thumbnail;

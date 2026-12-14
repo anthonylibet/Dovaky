@@ -5,8 +5,25 @@ namespace dovaky
 {
     StepGrid::StepGrid (DovakyBeatProcessor& p, int laneIndex) : processor (p), lane (laneIndex) {}
 
+    bool StepGrid::isWhole() const
+    {
+        return showsLoop() && processor.getLaneSteps (lane) > stepsForBars (processor.getPatternBars());
+    }
+
+    int StepGrid::numCells() const
+    {
+        return isWhole() ? processor.getLaneSteps (lane) : stepsPerBar;
+    }
+
     juce::Rectangle<float> StepGrid::cellBounds (int cell) const
     {
+        if (isWhole())
+        {
+            // Toute la boucle : des cases serrees, un trait entre les mesures
+            const float w = (float) getWidth() / (float) juce::jmax (1, numCells());
+            const float gap = w >= 6.0f ? 1.0f : 0.0f;
+            return { (float) cell * w + gap * 0.5f, 0.0f, juce::jmax (0.5f, w - gap), (float) getHeight() };
+        }
         constexpr float groupGap = 10.0f, gap = 4.0f;
         const float w = ((float) getWidth() - 3 * groupGap - 12 * gap) / (float) stepsPerBar;
         const float x = (float) cell * (w + gap) + (float) (cell / 4) * (groupGap - gap);
@@ -15,6 +32,11 @@ namespace dovaky
 
     int StepGrid::cellAt (juce::Point<int> pos) const
     {
+        if (isWhole())
+        {
+            const int n = numCells();
+            return juce::jlimit (0, n - 1, (int) std::floor ((float) pos.x * (float) n / (float) juce::jmax (1, getWidth())));
+        }
         for (int c = 0; c < stepsPerBar; ++c)
         {
             const auto b = cellBounds (c);
@@ -24,10 +46,31 @@ namespace dovaky
         return -1;
     }
 
+    void StepGrid::paintBarLines (juce::Graphics& g, int bars)
+    {
+        // Separateurs de mesures (et numeros si la place le permet)
+        const float w = (float) getWidth() / (float) juce::jmax (1, bars);
+        g.setFont (juce::Font (juce::FontOptions (9.5f)));
+        for (int b = 0; b < bars; ++b)
+        {
+            const float x = (float) b * w;
+            if (b > 0)
+            {
+                g.setColour (colours::text.withAlpha (b % 4 == 0 ? 0.35f : 0.16f));
+                g.fillRect (x - 0.5f, 0.0f, 1.0f, (float) getHeight());
+            }
+            if (w >= 18.0f && (bars <= 16 || b % 4 == 0))
+            {
+                g.setColour (colours::textDim.withAlpha (0.7f));
+                g.drawText (juce::String (b + 1), juce::Rectangle<float> (x + 3.0f, 1.0f, 24.0f, 11.0f), juce::Justification::topLeft);
+            }
+        }
+    }
+
     void StepGrid::paintLoop (juce::Graphics& g, SampleData& sample)
     {
         const auto colour = processor.getLaneColour (lane);
-        const int playing = processor.getPlayStep();
+        const int playing = processor.getLanePlayStep (lane);
         const auto& peaks = sample.overview();
         const int length = sample.buffer.getNumSamples();
         if (peaks.empty() || length <= 0)
@@ -37,22 +80,26 @@ namespace dovaky
         for (auto v : peaks)
             maxPeak = juce::jmax (maxPeak, v);
 
+        const bool whole = isWhole();
+        const int cells = numCells();
+        const int first = firstStep();
         const int slices = sample.numSlices();
-        for (int c = 0; c < stepsPerBar; ++c)
+        for (int c = 0; c < cells; ++c)
         {
-            const int step = currentBar * stepsPerBar + c;
+            const int step = first + c;
             const bool plays = processor.getLoopStep (lane, step);
             const auto cell = cellBounds (c).reduced (0.0f, 2.0f);
+            const float corner = whole ? 1.5f : 4.0f;
 
             g.setColour (plays ? colour.withAlpha (0.16f)
                                : ((c / 4) % 2 == 0 ? colours::cellOff : colours::cellOffAlt).darker (0.35f));
-            g.fillRoundedRectangle (cell, 4.0f);
+            g.fillRoundedRectangle (cell, corner);
 
             // Tranche de la loop jouee sur ce pas (la loop se repete si elle est plus courte que le pattern)
             const int slice = step % juce::jmax (1, slices);
             const int from = sample.sliceStart (slice);
             const int to = slice + 1 >= slices ? length : juce::jmax (from + 1, sample.sliceStart (slice + 1));
-            const auto area = cell.reduced (2.0f, 3.0f);
+            const auto area = whole ? cell.reduced (0.0f, 3.0f) : cell.reduced (2.0f, 3.0f);
             const int width = juce::jmax (1, (int) area.getWidth());
             const float mid = area.getCentreY(), half = area.getHeight() * 0.5f / maxPeak;
             g.setColour (plays ? colour : colours::textDim.withAlpha (0.35f));
@@ -72,8 +119,84 @@ namespace dovaky
             if (step == playing)
             {
                 g.setColour (juce::Colours::white.withAlpha (plays ? 0.5f : 0.25f));
-                g.drawRoundedRectangle (cellBounds (c).reduced (1.0f, 3.0f), 4.0f, 2.0f);
+                if (whole)
+                    g.fillRect (cellBounds (c).withTrimmedTop (2.0f).withTrimmedBottom (2.0f).withWidth (juce::jmax (2.0f, cellBounds (c).getWidth())));
+                else
+                    g.drawRoundedRectangle (cellBounds (c).reduced (1.0f, 3.0f), 4.0f, 2.0f);
             }
+        }
+
+        if (whole)
+            paintBarLines (g, cells / stepsPerBar);
+    }
+
+    void StepGrid::paintMidi (juce::Graphics& g)
+    {
+        const auto colour = processor.getLaneColour (lane);
+        const auto clip = processor.getMidiClip (lane);
+        auto area = getLocalBounds().toFloat().reduced (0.0f, 2.0f);
+        g.setColour (colours::cellOff.darker (0.2f));
+        g.fillRoundedRectangle (area, 4.0f);
+
+        if (clip == nullptr || clip->notes.empty())
+        {
+            g.setColour (colours::textDim);
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText (clip == nullptr ? fr ("MIDI mode: drop a .mid file on this track")
+                                        : fr ("This MIDI file has no notes"),
+                        getLocalBounds(), juce::Justification::centred);
+            return;
+        }
+
+        const double length = juce::jmax (0.25, clip->lengthBeats);
+        const int bars = juce::jmax (1, (int) std::round (length / 4.0));   // mesures de 4 temps
+        const int low = clip->lowestNote(), high = clip->highestNote();
+        const int range = juce::jmax (12, high - low + 1);
+        const int bottomNote = low - (range - (high - low + 1)) / 2;
+        auto roll = area.reduced (2.0f, 4.0f).withTrimmedTop (bars <= 16 ? 9.0f : 0.0f);
+        const float rowH = roll.getHeight() / (float) range;
+        const float beatW = area.getWidth() / (float) length;
+
+        // Temps (traits fins) quand ils sont assez espaces
+        if (beatW >= 8.0f)
+        {
+            g.setColour (colours::text.withAlpha (0.06f));
+            for (int b = 1; b < (int) std::ceil (length); ++b)
+                if (b % 4 != 0)
+                    g.fillRect ((float) b * beatW, area.getY(), 1.0f, area.getHeight());
+        }
+        // Les C, reperes de la hauteur
+        g.setColour (colours::text.withAlpha (0.05f));
+        for (int n = bottomNote; n < bottomNote + range; ++n)
+            if (n % 12 == 0)
+                g.fillRect (roll.getX(), roll.getBottom() - (float) (n - bottomNote + 1) * rowH, roll.getWidth(), rowH);
+
+        paintBarLines (g, bars);
+
+        const bool hasSample = processor.getSample (lane) != nullptr;
+        for (const auto& n : clip->notes)
+        {
+            const float x = area.getX() + (float) (n.start * beatW);
+            const float w = juce::jmax (2.0f, (float) (n.length * beatW) - 1.0f);
+            const float y = roll.getBottom() - (float) (n.note - bottomNote + 1) * rowH;
+            g.setColour ((hasSample ? colour : colours::textDim).withMultipliedBrightness (0.55f + 0.45f * (float) n.velocity / 127.0f));
+            g.fillRoundedRectangle (x, y - juce::jmax (0.0f, 3.0f - rowH) * 0.5f, w, juce::jmax (3.0f, rowH - 1.0f), 1.5f);
+        }
+
+        // Tete de lecture, sur la longueur propre du clip
+        if (processor.getPlayStep() >= 0)
+        {
+            const double pos = std::fmod (processor.getPlayPosition(), length);
+            const float x = area.getX() + (float) ((pos < 0.0 ? pos + length : pos) * beatW);
+            g.setColour (juce::Colours::white.withAlpha (0.6f));
+            g.fillRect (x - 1.0f, area.getY(), 2.0f, area.getHeight());
+        }
+
+        if (! hasSample)
+        {
+            g.setColour (colours::text);
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText (fr ("Pick a sound: the notes will play it, tuned on C"), getLocalBounds(), juce::Justification::centred);
         }
     }
 
@@ -87,6 +210,11 @@ namespace dovaky
 
     void StepGrid::paint (juce::Graphics& g)
     {
+        if (processor.isMidiMode (lane))
+        {
+            paintMidi (g);
+            return;
+        }
         if (processor.isLoopMode (lane))
         {
             if (auto s = processor.getSample (lane); s != nullptr && s->isLoop())
@@ -143,7 +271,7 @@ namespace dovaky
             return;
         lastPainted = cell;
         if (loopEditing)
-            processor.setLoopStep (lane, currentBar * stepsPerBar + cell, paintValue != stepOff);
+            processor.setLoopStep (lane, firstStep() + cell, paintValue != stepOff);
         else
             processor.setStep (lane, currentBar * stepsPerBar + cell, paintValue);
         repaint();
@@ -151,6 +279,8 @@ namespace dovaky
 
     void StepGrid::mouseDown (const juce::MouseEvent& e)
     {
+        if (processor.isMidiMode (lane))
+            return;   // le clip MIDI se change en deposant un autre .mid
         const int cell = cellAt (e.getPosition());
         if (cell < 0)
             return;
@@ -159,7 +289,7 @@ namespace dovaky
         if (loopEditing)
         {
             // A l'envers d'un pattern : un clic coupe ce 1/16 de la loop, un second le rejoue.
-            paintValue = processor.getLoopStep (lane, currentBar * stepsPerBar + cell) ? stepOff : stepOn;
+            paintValue = processor.getLoopStep (lane, firstStep() + cell) ? stepOff : stepOn;
             lastPainted = -1;
             apply (cell);
             return;
@@ -194,7 +324,8 @@ namespace dovaky
             repaint();
             return;
         }
-        apply (cellAt (e.getPosition()));
+        if (! processor.isMidiMode (lane))
+            apply (cellAt (e.getPosition()));
     }
 
     void StepGrid::mouseUp (const juce::MouseEvent&)
@@ -370,21 +501,21 @@ namespace dovaky
         tune.onClick = [this] { processor.setTuned (lane, tune.getToggleState()); updateTuneButton(); };
         addAndMakeVisible (tune);
 
-        loopButton.setClickingTogglesState (true);
-        loopButton.setTooltip (fr ("SHOT / LOOP: click to switch.\n"
+        modeButton.setTooltip (fr ("Track mode (click to change):\n"
                                    "SHOT: a one-shot sound triggered by the pattern.\n"
-                                   "LOOP: a loop synced to the tempo; the grid shows its waveform, "
-                                   "click a 1/16 to mute it."));
-        loopButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
-        loopButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        loopButton.onClick = [this]
-        {
-            processor.setLoopMode (lane, loopButton.getToggleState());
-            loopButton.setButtonText (loopButton.getToggleState() ? "LOOP" : "SHOT");
-            refresh();
-            grid.repaint();
-        };
-        addAndMakeVisible (loopButton);
+                                   "LOOP: a loop synced to the tempo; the grid shows its waveform, click a 1/16 to mute it.\n"
+                                   "MIDI: drop a .mid file: its notes play the sound, tuned on C."));
+        modeButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
+        modeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        modeButton.onClick = [this] { openModeMenu(); };
+        addAndMakeVisible (modeButton);
+
+        star.setIconColour (juce::Colour (0xffffc23d));
+        star.onClick = [this] { processor.toggleFavourite (lane); refresh(); };
+        addAndMakeVisible (star);
+        favouritesButton.setClickingTogglesState (false);
+        favouritesButton.onClick = [this] { openFavourites(); };
+        addAndMakeVisible (favouritesButton);
 
         mute.setClickingTogglesState (true);
         mute.setTooltip ("Mute");
@@ -480,7 +611,7 @@ namespace dovaky
         category.setColour (juce::ComboBox::textColourId, colour);
         play.setIconColour (colour);
         tune.setIconColour (colour);
-        loopButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
+        modeButton.setColour (juce::TextButton::buttonOnColourId, colour.withMultipliedBrightness (0.8f));
         for (auto* s : { &volume, &pitch })
             s->setColour (juce::Slider::rotarySliderFillColourId, colour);
         thumbnail.repaint();
@@ -498,9 +629,10 @@ namespace dovaky
         }
         rebuildCategories();
         category.setSelectedId (processor.getCategory (lane) + 1, juce::dontSendNotification);
-        loopButton.setToggleState (processor.isLoopMode (lane), juce::dontSendNotification);
-        loopButton.setButtonText (processor.isLoopMode (lane) ? "LOOP" : "SHOT");
-        shapeLabel.setText (processor.isLoopMode (lane) ? "LOOP" : "SHAPE", juce::dontSendNotification);
+        const int mode = processor.getLaneMode (lane);
+        modeButton.setToggleState (mode != modeShot, juce::dontSendNotification);
+        modeButton.setButtonText (laneModeName (mode));
+        shapeLabel.setText (mode == modeLoop ? "LOOP" : "SHAPE", juce::dontSendNotification);
         rebuildStyles();
 
         const auto file = processor.getSampleFile (lane);
@@ -526,6 +658,29 @@ namespace dovaky
             tip << "\n" << fr ("Drag the name into Ableton to drop the original sample.");
             sampleName.setTooltip (tip);
         }
+        if (mode == modeMidi)
+        {
+            const auto clip = processor.getMidiClip (lane);
+            juce::String tip = clip == nullptr ? fr ("MIDI mode: drop a .mid file on this track")
+                                               : fr ("MIDI: ") + clip->name + " (" + juce::String (clip->bars()) + (clip->bars() > 1 ? " bars, " : " bar, ")
+                                                     + juce::String ((int) clip->notes.size()) + " notes)";
+            if (file != juce::File())
+                tip << "\n" << (processor.isMidiRootDetected (lane)
+                                    ? fr ("Sound pitch: ") + juce::MidiMessage::getMidiNoteName (juce::roundToInt (processor.getMidiRoot (lane)), true, true, 3)
+                                          + fr (", moved to C so the notes are in tune")
+                                    : fr ("Sound pitch unknown: played as if it were a C"));
+            sampleName.setTooltip (tip + "\n\n" + sampleName.getTooltip());
+        }
+
+        const bool fav = processor.isFavourite (lane);
+        star.setToggleState (fav, juce::dontSendNotification);
+        star.setEnabled (file != juce::File());
+        star.setTooltip (fav ? fr ("In your favourites (click to remove)")
+                             : fr ("Keep this sound in the favourites, then keep searching"));
+        const int favCount = processor.getFavourites (lane).size();
+        favouritesButton.setToggleState (processor.isFavouritesOnly (lane), juce::dontSendNotification);
+        favouritesButton.setTooltip (fr ("Favourites (") + juce::String (favCount) + fr (" for this type): list them, switch between them")
+                                     + (processor.isFavouritesOnly (lane) ? fr ("\n◀ ▶ and 🎲 only browse the favourites") : juce::String()));
 
         int total = 0;
         const int index = processor.getLibraryPosition (lane, total);
@@ -639,12 +794,14 @@ namespace dovaky
         auto top = left.removeFromTop (rowH);
         category.setBounds (top.removeFromLeft (104));
         top.removeFromLeft (6);
-        loopButton.setBounds (top.removeFromLeft (46));
+        modeButton.setBounds (top.removeFromLeft (46));
         top.removeFromLeft (8);
         position.setBounds (top.removeFromRight (56));
         top.removeFromRight (4);
         tune.setBounds (top.removeFromRight (28));
-        top.removeFromRight (6);
+        top.removeFromRight (4);
+        star.setBounds (top.removeFromRight (26));
+        top.removeFromRight (4);
         sampleName.setBounds (top);
 
         left.removeFromTop (6);
@@ -656,20 +813,110 @@ namespace dovaky
         }
         bottom.removeFromLeft (4);
         filterButton.setBounds (bottom.removeFromRight (30));
+        bottom.removeFromRight (4);
+        favouritesButton.setBounds (bottom.removeFromRight (30));
         bottom.removeFromRight (6);
         style.setBounds (bottom);
     }
 
     bool LaneComponent::isInterestedInFileDrag (const juce::StringArray& files)
     {
-        return files.size() == 1 && isAudioFile (juce::File (files[0]));
+        return files.size() == 1 && (isAudioFile (juce::File (files[0])) || isMidiFileName (files[0]));
     }
 
     void LaneComponent::filesDropped (const juce::StringArray& files, int, int)
     {
         dragHover = false;
         repaint();
-        if (! files.isEmpty())
-            processor.loadSample (lane, juce::File (files[0]));
+        if (files.isEmpty())
+            return;
+        const juce::File file (files[0]);
+        if (isMidiFileName (file.getFullPathName()))
+            processor.loadMidi (lane, file);   // la piste passe en mode MIDI
+        else
+            processor.loadSample (lane, file);
+        refresh();
+        grid.repaint();
+    }
+
+    void LaneComponent::chooseMidiFile()
+    {
+        const auto current = processor.getMidiFile (lane);
+        midiChooser = std::make_unique<juce::FileChooser> (fr ("MIDI file for this track"),
+                                                           current != juce::File() ? current.getParentDirectory()
+                                                                                   : juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                           "*.mid;*.midi");
+        juce::Component::SafePointer<LaneComponent> safe (this);
+        midiChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [safe] (const juce::FileChooser& chooser)
+                                  {
+                                      if (safe == nullptr || chooser.getResult() == juce::File())
+                                          return;
+                                      safe->processor.loadMidi (safe->lane, chooser.getResult());
+                                      safe->refresh();
+                                      safe->grid.repaint();
+                                  });
+    }
+
+    void LaneComponent::openModeMenu()
+    {
+        const int mode = processor.getLaneMode (lane);
+        const auto clip = processor.getMidiClip (lane);
+        juce::PopupMenu menu;
+        menu.addSectionHeader (fr ("Track mode"));
+        menu.addItem (1, fr ("One-shot  (pattern steps)"), true, mode == modeShot);
+        menu.addItem (2, fr ("Loop  (tempo-synced loop)"), true, mode == modeLoop);
+        menu.addItem (3, clip != nullptr ? fr ("MIDI  (") + clip->name + ")" : fr ("MIDI  (drop a .mid file)"), true, mode == modeMidi);
+        menu.addSeparator();
+        menu.addItem (4, clip != nullptr ? fr ("Choose another MIDI file…") : fr ("Choose a MIDI file…"));
+
+        juce::Component::SafePointer<LaneComponent> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&modeButton), [safe, clip] (int result)
+        {
+            if (safe == nullptr || result == 0)
+                return;
+            auto& p = safe->processor;
+            if (result == 4 || (result == 3 && clip == nullptr))
+            {
+                safe->chooseMidiFile();
+                return;
+            }
+            p.setLaneMode (safe->lane, result == 1 ? modeShot : result == 2 ? modeLoop : modeMidi);
+            safe->refresh();
+            safe->grid.repaint();
+        });
+    }
+
+    void LaneComponent::openFavourites()
+    {
+        const auto favourites = processor.getFavourites (lane);
+        const auto current = processor.getSampleFile (lane);
+        const bool only = processor.isFavouritesOnly (lane);
+
+        juce::PopupMenu menu;
+        menu.addSectionHeader (fr ("Favourites  \xc2\xb7  ") + processor.getLaneName (lane) + (processor.isLoopMode (lane) ? " loops" : ""));
+        menu.addItem (1, fr ("Browse the favourites only  (◀ ▶ 🎲)"), ! favourites.isEmpty() || only, only);
+        menu.addSeparator();
+        if (favourites.isEmpty())
+            menu.addItem (-1, fr ("No favourite yet: click ☆ next to a sound's name to keep it"), false);
+        for (int i = 0; i < favourites.size(); ++i)
+            menu.addItem (100 + i, favourites[i].getFileNameWithoutExtension(), true, favourites[i] == current);
+
+        juce::Component::SafePointer<LaneComponent> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&favouritesButton).withMaximumNumColumns (2),
+                            [safe, favourites, only] (int result)
+        {
+            if (safe == nullptr || result == 0)
+                return;
+            auto& p = safe->processor;
+            if (result == 1)
+                p.setFavouritesOnly (safe->lane, ! only);
+            else if (result >= 100 && result - 100 < favourites.size())
+            {
+                if (p.loadSample (safe->lane, favourites[result - 100]))
+                    p.preview (safe->lane);   // reecouter tout de suite
+            }
+            safe->refresh();
+        });
     }
 }

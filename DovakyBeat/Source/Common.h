@@ -19,6 +19,18 @@ namespace dovaky
     constexpr double beatsPerStep = 0.25;                 // double-croches
     constexpr double patternBeats = numSteps * beatsPerStep;
 
+    /** Mode d'une piste : one-shot (le motif declenche un son), loop (une boucle calee au tempo, grille de mutes)
+        ou MIDI (un fichier MIDI glisse sur la piste joue son sample a la hauteur des notes). */
+    enum LaneMode { modeShot = 0, modeLoop, modeMidi, numLaneModes };
+    inline const char* laneModeName (int mode)
+    {
+        static const char* names[numLaneModes] = { "SHOT", "LOOP", "MIDI" };
+        return names[juce::jlimit (0, numLaneModes - 1, mode)];
+    }
+    /** Une piste loop ou MIDI peut etre plus longue que le motif : jusqu'a 32 mesures. */
+    constexpr int maxLaneBars = 32;
+    constexpr int maxLaneSteps = maxLaneBars * 16;
+
     /** Longueurs de motif proposees (parametre "length") : 1, 2 ou 4 mesures. */
     inline int barsForLengthChoice (int choice) { return choice <= 0 ? 1 : (choice == 1 ? 2 : 4); }
     inline int stepsForBars (int bars) { return juce::jlimit (1, numBars, bars) * stepsPerBar; }

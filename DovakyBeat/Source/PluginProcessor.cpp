@@ -49,7 +49,11 @@ namespace dovaky
         lengthParam = apvts.getRawParameterValue ("length");
 
         static std::once_flag coloursLoaded;   // couleurs des types : une fois pour toutes les instances
-        std::call_once (coloursLoaded, [this] { loadCategoryColours (database->getSettings()); });
+        std::call_once (coloursLoaded, [this]
+        {
+            loadCategoryColours (database->getSettings());
+            favourites::load (database->getSettings());
+        });
 
         for (int l = 0; l < numLanes; ++l)
         {
@@ -147,6 +151,7 @@ namespace dovaky
         }
         lastTriggeredStep = std::numeric_limits<long long>::min();
         lastBlockEndPpq = -1.0;
+        lastLaneBlockEndPpq = -1.0;
     }
 
     bool DovakyBeatProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -168,6 +173,8 @@ namespace dovaky
         std::array<bool, numLanes> muted {};
         std::array<VoiceShape, numLanes> shapes {};
         std::array<bool, numLanes> loops {};
+        std::array<MidiClip::Ptr, numLanes> clips;   // mode MIDI
+        std::array<int, numLanes> loopLengths {};    // mode loop : longueur de la grille de mutes (pas)
         const double blockBpm = hostBpm.load();
 
         const bool normalize = normalizeParam->load() > 0.5f;
@@ -177,11 +184,16 @@ namespace dovaky
         for (int l = 0; l < numLanes; ++l)
         {
             auto& lane = lanes[(size_t) l];
+            const int mode = lane.mode.load();
             {
                 const juce::SpinLock::ScopedLockType sl (lane.lock);
                 samples[(size_t) l] = lane.current;
+                if (mode == modeMidi && samples[(size_t) l] != nullptr)
+                    clips[(size_t) l] = lane.midiClip;
             }
-            loops[(size_t) l] = lane.loopMode.load() && samples[(size_t) l] != nullptr && samples[(size_t) l]->isLoop();
+            loops[(size_t) l] = mode == modeLoop && samples[(size_t) l] != nullptr && samples[(size_t) l]->isLoop();
+            if (loops[(size_t) l])
+                loopLengths[(size_t) l] = juce::jlimit (stepsForBars (getPatternBars()), maxLaneSteps, samples[(size_t) l]->numSlices());
             if (samples[(size_t) l] != nullptr)
                 increments[(size_t) l] = samples[(size_t) l]->sampleRate / currentSampleRate
                                          * pitchToRatio (pitchParams[(size_t) l]->load() + tuneShifts[(size_t) l].load());
@@ -196,14 +208,15 @@ namespace dovaky
         }
 
         // --- Evenements du bloc : (position, piste, velocite)
-        // velocity 0 : arret (tranche de boucle mutee) ; slice : tranche a jouer en mode loop
-        struct Event { int offset; int lane; float velocity; long long slice; };
-        std::array<Event, 512> events;
+        // velocity 0 : arret (tranche de boucle mutee, ou note-off en mode MIDI) ; slice : tranche a jouer en mode loop ;
+        // note >= 0 : note MIDI (mode MIDI)
+        struct Event { int offset; int lane; float velocity; long long slice; int note; };
+        std::array<Event, 1024> events;
         int numEvents = 0;
-        auto addEvent = [&] (int offset, int lane, float velocity, long long slice = 0)
+        auto addEvent = [&] (int offset, int lane, float velocity, long long slice = 0, int note = -1)
         {
             if (numEvents < (int) events.size())
-                events[(size_t) numEvents++] = { juce::jlimit (0, juce::jmax (0, numSamples - 1), offset), lane, velocity, slice };
+                events[(size_t) numEvents++] = { juce::jlimit (0, juce::jmax (0, numSamples - 1), offset), lane, velocity, slice, note };
         };
 
         for (const auto metadata : midi)
@@ -217,7 +230,12 @@ namespace dovaky
 
         for (int l = 0; l < numLanes; ++l)
             if (lanes[(size_t) l].previewRequest.exchange (false))
-                addEvent (0, l, (float) normalVelocity / 127.0f);
+            {
+                if (clips[(size_t) l] != nullptr && ! clips[(size_t) l]->notes.empty())
+                    addEvent (0, l, (float) normalVelocity / 127.0f, -1, clips[(size_t) l]->notes.front().note);   // 1re note du clip
+                else
+                    addEvent (0, l, (float) normalVelocity / 127.0f);
+            }
 
         // --- Sequenceur cale sur la tete de lecture de l'hote
         bool playing = false;
@@ -240,9 +258,13 @@ namespace dovaky
 
         // Une boucle joue tant qu'on ne la coupe pas : mute ou arret du transport = fondu de 3 ms tout de suite
         // (un one-shot, lui, finit son son).
+        const bool jumped = playing && (lastLaneBlockEndPpq < 0.0 || std::abs (ppq - lastLaneBlockEndPpq) > 1.0e-3);
         for (int l = 0; l < numLanes; ++l)
-            if (lanes[(size_t) l].loopMode.load() && (muted[(size_t) l] || (wasPlaying && ! playing)))
-                lanes[(size_t) l].engine.release (currentSampleRate);
+        {
+            const int mode = lanes[(size_t) l].mode.load();
+            if (mode != modeShot && (muted[(size_t) l] || (wasPlaying && ! playing) || (mode == modeMidi && jumped && wasPlaying)))
+                lanes[(size_t) l].engine.release (currentSampleRate);   // notes MIDI : un saut laisserait des notes sans fin
+        }
         wasPlaying = playing;
 
         if (playing && bpm > 0.0 && numSamples > 0)
@@ -267,27 +289,57 @@ namespace dovaky
                 {
                     if (loops[(size_t) l])
                     {
-                        // Tranche k de la boucle (position dans le morceau) ou arret si le pas est mute.
-                        addEvent (offset, l, loopSteps[(size_t) l][(size_t) step].load() != 0 ? 1.0f : 0.0f, k);
+                        // Tranche k de la boucle (position dans le morceau) ou arret si le pas est mute ; la grille de
+                        // mutes fait la longueur de la boucle (ou du motif, s'il est plus long).
+                        const int mutes = wrapStep (k, loopLengths[(size_t) l]);
+                        addEvent (offset, l, loopSteps[(size_t) l][(size_t) mutes].load() != 0 ? 1.0f : 0.0f, k);
                         continue;
                     }
+                    if (clips[(size_t) l] != nullptr)
+                        continue;   // mode MIDI : les notes du clip, plus bas
                     const auto s = steps[(size_t) l][(size_t) step].load();
                     if (s != stepOff)
                         addEvent (offset, l, (float) velocityForStep (s) / 127.0f);
                 }
             }
 
+            // Mode MIDI : le clip boucle sur sa propre longueur, quel que soit le motif.
+            for (int l = 0; l < numLanes; ++l)
+            {
+                const auto& clip = clips[(size_t) l];
+                if (clip == nullptr || clip->lengthBeats <= 0.0)
+                    continue;
+                const double length = clip->lengthBeats;
+                for (long long c = (long long) std::floor (ppq / length); c <= (long long) std::floor (ppqEnd / length); ++c)
+                {
+                    const double base = (double) c * length;
+                    for (const auto& n : clip->notes)
+                    {
+                        const double on = base + n.start;
+                        const double off = base + juce::jmin (n.start + n.length, length);
+                        if (off >= ppq - tolerance && off < ppqEnd - tolerance)
+                            addEvent ((int) std::round (juce::jmax (0.0, off - ppq) * samplesPerBeat), l, 0.0f, -1, n.note);
+                        if (on >= ppq - tolerance && on < ppqEnd - tolerance)
+                            addEvent ((int) std::round (juce::jmax (0.0, on - ppq) * samplesPerBeat), l, (float) n.velocity / 127.0f, -1, n.note);
+                    }
+                }
+            }
+
             playStep = wrapStep (floorDiv (ppq, beatsPerStep), patternSteps);
+            lastLaneBlockEndPpq = ppqEnd;
         }
         else
         {
             playStep = -1;
             lastTriggeredStep = std::numeric_limits<long long>::min();
+            lastLaneBlockEndPpq = -1.0;
         }
 
         // --- Rendu, decoupe aux positions des evenements
-        std::sort (events.begin(), events.begin() + numEvents,
-                   [] (const Event& a, const Event& b) { return a.offset < b.offset; });
+        // A la meme position, les note-off d'abord (une note rejouee a la suite d'elle-meme)
+        std::stable_sort (events.begin(), events.begin() + numEvents,
+                          [] (const Event& a, const Event& b) { return a.offset != b.offset ? a.offset < b.offset
+                                                                                           : (a.velocity <= 0.0f && b.velocity > 0.0f); });
 
         int cursor = 0;
         for (int e = 0; e < numEvents; ++e)
@@ -298,6 +350,24 @@ namespace dovaky
             cursor = ev.offset;
 
             const auto l = (size_t) ev.lane;
+            if (ev.note >= 0)
+            {
+                // Mode MIDI : le sample (cale sur C) joue a la hauteur de la note, polyphonique.
+                if (ev.velocity <= 0.0f)
+                    lanes[l].engine.releaseNote (ev.note, currentSampleRate);
+                else if (! muted[l] && samples[l] != nullptr)
+                {
+                    const float shift = (float) ev.note - lanes[l].midiRoot.load() + pitchParams[l]->load();
+                    const double increment = samples[l]->sampleRate / currentSampleRate * pitchToRatio (shift);
+                    auto shape = makeVoiceShape (getShapeSettings (ev.lane), blockBpm, currentSampleRate, samples[l]->sampleRate,
+                                                 samples[l]->buffer.getNumSamples(), increment);
+                    VoiceShape held;   // la note tient le son : debut et attaque du shape, la fin vient du note-off
+                    held.start = shape.start;
+                    held.fadeIn = shape.fadeIn;
+                    lanes[l].engine.triggerNote (ev.note, samples[l], increment, gains[l] * ev.velocity, currentSampleRate, held);
+                }
+                continue;
+            }
             if (ev.velocity <= 0.0f)
                 lanes[l].engine.release (currentSampleRate);
             else if (! muted[l] && samples[l] != nullptr)
@@ -518,45 +588,129 @@ namespace dovaky
     {
         setPattern (Pattern {});
         for (int l = 0; l < numLanes; ++l)   // boucles : plus aucune tranche mutee
-            for (int s = 0; s < numSteps; ++s)
+            for (int s = 0; s < maxLaneSteps; ++s)
                 setLoopStep (l, s, true);
     }
 
     void DovakyBeatProcessor::setLoopStep (int lane, int step, bool plays)
     {
-        if (lane >= 0 && lane < numLanes && step >= 0 && step < numSteps)
+        if (lane >= 0 && lane < numLanes && step >= 0 && step < maxLaneSteps)
             loopSteps[(size_t) lane][(size_t) step] = plays ? 1 : 0;
     }
 
-    void DovakyBeatProcessor::setLoopMode (int lane, bool loop)
+    int DovakyBeatProcessor::getLanePlayStep (int lane) const
+    {
+        if (playStep.load() < 0)
+            return -1;
+        return wrapStep (floorDiv (playPpq.load(), beatsPerStep), getLaneSteps (lane));
+    }
+
+    int DovakyBeatProcessor::getLaneSteps (int lane) const
+    {
+        const int pattern = stepsForBars (getPatternBars());
+        const auto mode = getLaneMode (lane);
+        if (mode == modeMidi)
+        {
+            const auto clip = getMidiClip (lane);
+            return clip != nullptr ? juce::jlimit (stepsPerBar, maxLaneSteps, (int) std::round (clip->lengthBeats / beatsPerStep)) : pattern;
+        }
+        if (mode == modeLoop)
+        {
+            // La boucle joue en entier, meme plus longue que le motif ; plus courte, elle se repete dans le motif.
+            const auto s = getSample (lane);
+            if (s != nullptr && s->isLoop())
+                return juce::jlimit (pattern, maxLaneSteps, s->numSlices());
+        }
+        return pattern;
+    }
+
+    void DovakyBeatProcessor::setLaneMode (int lane, int mode)
+    {
+        if (lane < 0 || lane >= numLanes || mode < 0 || mode >= numLaneModes)
+            return;
+        auto& l = lanes[(size_t) lane];
+        const int old = l.mode.load();
+        if (old == mode)
+            return;
+        const bool wasLoop = old == modeLoop, loop = mode == modeLoop;
+        l.modeFiles[wasLoop ? 1 : 0] = l.file;
+        l.mode = mode;
+        if (wasLoop != loop)
+        {
+            l.similarRef = juce::File();   // la reference etait de l'autre mode
+            if (! loop && isLoopOnlyCategory (l.category))
+            {
+                // Drums / Tops n'existent qu'en boucle ; une piste MIDI devient une basse
+                l.category = mode == modeMidi ? (int) catBass : defaultLaneCategory (lane);
+                l.gateNotes = defaultGateNotes (l.category);
+                l.rootOnC = defaultRootOnC (l.category);
+            }
+            l.style = styleToKeep (l.style, l.category, loop);
+            const auto remembered = l.modeFiles[loop ? 1 : 0];
+            if (remembered == juce::File() || ! loadSample (lane, remembered))
+            {
+                {
+                    const juce::SpinLock::ScopedLockType sl (l.lock);
+                    l.current = nullptr;   // pas de one-shot joue en boucle (ni l'inverse) en attendant
+                }
+                l.file = juce::File();
+                randomSample (lane);
+            }
+        }
+        updateMidiRoot (lane);
+        refreshTuning();
+        sendChangeMessage();
+    }
+
+    MidiClip::Ptr DovakyBeatProcessor::getMidiClip (int lane) const
+    {
+        const auto& l = lanes[(size_t) lane];
+        const juce::SpinLock::ScopedLockType sl (l.lock);
+        return l.midiClip;
+    }
+
+    void DovakyBeatProcessor::setMidiClip (int lane, MidiClip::Ptr clip, const juce::File& file)
     {
         if (lane < 0 || lane >= numLanes)
             return;
         auto& l = lanes[(size_t) lane];
-        if (l.loopMode.load() == loop)
-            return;
-        l.modeFiles[l.loopMode.load() ? 1 : 0] = l.file;
-        l.loopMode = loop;
-        l.similarRef = juce::File();   // la reference etait de l'autre mode
-        if (! loop && isLoopOnlyCategory (l.category))
         {
-            l.category = defaultLaneCategory (lane);   // Drums / Tops n'existent qu'en boucle
-            l.gateNotes = defaultGateNotes (l.category);
-            l.rootOnC = defaultRootOnC (l.category);
+            const juce::SpinLock::ScopedLockType sl (l.lock);
+            l.midiClip = clip;
         }
-        l.style = styleToKeep (l.style, l.category, loop);
-        const auto remembered = l.modeFiles[loop ? 1 : 0];
-        if (remembered == juce::File() || ! loadSample (lane, remembered))
-        {
-            {
-                const juce::SpinLock::ScopedLockType sl (l.lock);
-                l.current = nullptr;   // pas de one-shot joue en boucle (ni l'inverse) en attendant
-            }
-            l.file = juce::File();
-            randomSample (lane);
-        }
-        refreshTuning();
+        l.midiFile = file;
         sendChangeMessage();
+    }
+
+    bool DovakyBeatProcessor::loadMidi (int lane, const juce::File& file)
+    {
+        if (lane < 0 || lane >= numLanes)
+            return false;
+        juce::String error;
+        auto clip = MidiClip::load (file, error);
+        if (clip == nullptr)
+        {
+            setStatus (error);
+            return false;
+        }
+        setMidiClip (lane, clip, file);
+        setLaneMode (lane, modeMidi);
+        updateMidiRoot (lane);
+        setStatus (getLaneName (lane) + ": MIDI \"" + clip->name + "\" (" + juce::String (clip->bars()) + (clip->bars() > 1 ? " bars, " : " bar, ")
+                   + juce::String ((int) clip->notes.size()) + " notes)" + (error.isNotEmpty() ? ". " + error : juce::String()));
+        return true;
+    }
+
+    void DovakyBeatProcessor::updateMidiRoot (int lane)
+    {
+        auto& l = lanes[(size_t) lane];
+        if (l.mode.load() != modeMidi)
+            return;
+        float root = -1.0f;
+        if (const auto s = getSample (lane); s != nullptr)
+            root = s->detectedPitch (isBassTuningCategory (l.category) || ! isTunableCategory (l.category));
+        l.midiRootDetected = root >= 0.0f;
+        l.midiRoot = l.midiRootDetected ? root : (float) simplerRootNote;
     }
 
     double DovakyBeatProcessor::getLoopBpm (int lane) const
@@ -619,8 +773,9 @@ namespace dovaky
         l.gateNotes = defaultGateNotes (category);   // nouveau type : ses reglages d'export par defaut
         l.rootOnC = defaultRootOnC (category);
         l.similarRef = juce::File();
-        l.style = styleToKeep (l.style, category, l.loopMode.load());
+        l.style = styleToKeep (l.style, category, l.isLoop());
         randomSample (lane);
+        updateMidiRoot (lane);
         refreshTuning();
         sendChangeMessage();
     }
@@ -632,7 +787,7 @@ namespace dovaky
             return false;
 
         auto& lc = lanes[(size_t) lane];
-        const bool loop = lc.loopMode.load();
+        const bool loop = lc.isLoop();
         auto data = SampleData::load (file, formats, loop ? 40.0 : 20.0);
         if (data == nullptr)
             return false;
@@ -655,6 +810,7 @@ namespace dovaky
         }
         l.file = file;
         autoKitDone = true;
+        updateMidiRoot (lane);
         refreshTuning();
         sendChangeMessage();
         return true;
@@ -698,7 +854,7 @@ namespace dovaky
     {
         const auto& lc = lanes[(size_t) lane];
         restrictedToPack = false;
-        const bool loops = lc.loopMode.load();
+        const bool loops = lc.isLoop();
 
         // Sons recents d'abord ; si aucun son recent ne correspond, tous les sons.
         auto query = [&] (const juce::String& pack)
@@ -708,6 +864,9 @@ namespace dovaky
                     return recent;
             return database->getFiles (lc.category, lc.style, lc.filter, pack, loops);
         };
+
+        if (lc.favouritesOnly)
+            return favourites::forLane (lc.category, loops);   // les favoris du type, sans autre filtre
 
         juce::Array<juce::File> list;
         if (lc.samePack)
@@ -730,6 +889,16 @@ namespace dovaky
             }
         }
         return list;
+    }
+
+    void DovakyBeatProcessor::toggleFavourite (int lane)
+    {
+        auto& l = lanes[(size_t) lane];
+        if (l.file == juce::File())
+            return;
+        const bool now = favourites::toggle (database->getSettings(), l.file, l.category, l.isLoop());
+        setStatus ((now ? fr ("\u2605 Kept in favourites: ") : fr ("Removed from favourites: ")) + l.file.getFileNameWithoutExtension());
+        sendChangeMessage();
     }
 
     void DovakyBeatProcessor::setSimilar (int lane, bool on)
@@ -759,8 +928,10 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus (juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
-                       + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
+            setStatus (isFavouritesOnly (lane)
+                ? fr ("No favourite ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound") + fr (" yet: click \u2606 to keep a sound.")
+                : juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
+                  + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
             return;
         }
 
@@ -780,8 +951,10 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus (juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
-                       + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
+            setStatus (isFavouritesOnly (lane)
+                ? fr ("No favourite ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound") + fr (" yet: click \u2606 to keep a sound.")
+                : juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
+                  + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
             return;
         }
 
@@ -820,7 +993,7 @@ namespace dovaky
         for (int l = 0; l < numLanes; ++l)
         {
             before.files[(size_t) l] = lanes[(size_t) l].file;
-            before.loops[(size_t) l] = lanes[(size_t) l].loopMode.load();
+            before.loops[(size_t) l] = lanes[(size_t) l].isLoop();
             anySound = anySound || before.files[(size_t) l] != juce::File();
         }
         if (anySound)   // premier kit au lancement : rien a retrouver
@@ -851,7 +1024,7 @@ namespace dovaky
         {
             const auto& file = kit.files[(size_t) l];
             // Une piste passee entre-temps de SHOT a LOOP (ou l'inverse) garde son son actuel.
-            if (file == juce::File() || file == lanes[(size_t) l].file || kit.loops[(size_t) l] != lanes[(size_t) l].loopMode.load())
+            if (file == juce::File() || file == lanes[(size_t) l].file || kit.loops[(size_t) l] != lanes[(size_t) l].isLoop())
                 continue;
             loadSample (l, file);
         }
@@ -865,7 +1038,7 @@ namespace dovaky
         for (int l = 0; l < numLanes; ++l)
         {
             auto& lane = lanes[(size_t) l];
-            lane.style = styleToKeep (style, lane.category, lane.loopMode.load());
+            lane.style = styleToKeep (style, lane.category, lane.isLoop());
             allStyleApplied[(size_t) l] = lane.style;
         }
         sendChangeMessage();
@@ -895,11 +1068,68 @@ namespace dovaky
         database->getSettings().saveIfNeeded();
     }
 
-    ExportResult DovakyBeatProcessor::exportToAbleton (int buildupBars, bool updateLinked)
+    LaneExport DovakyBeatProcessor::makeLaneExport (int l)
+    {
+        LaneExport out;
+        auto& lane = lanes[(size_t) l];
+        out.name = getLaneName (l);
+        int sameBefore = 0, sameTotal = 0;
+        for (int o = 0; o < numLanes; ++o)
+            if (lanes[(size_t) o].category == lanes[(size_t) l].category)
+            {
+                ++sameTotal;
+                if (o < l) ++sameBefore;
+            }
+        if (sameTotal > 1)
+            out.name << " " << (sameBefore + 1);     // deux pistes "Perc" -> "Perc 1", "Perc 2"
+        out.colour = getLaneColour (l).getARGB();
+        MidiClip::Ptr clip;
+        {
+            const juce::SpinLock::ScopedLockType sl (lane.lock);
+            out.sample = lane.current;
+            clip = lane.midiClip;
+        }
+        const int mode = lane.mode.load();
+        out.loop = mode == modeLoop && out.sample != nullptr && out.sample->isLoop();
+        out.midi = mode == modeMidi && clip != nullptr;
+        for (int s = 0; s < numSteps; ++s)
+            out.steps[(size_t) s] = getStep (l, s);
+        if (out.loop)
+            for (int s = 0; s < getLaneSteps (l); ++s)
+                out.loopSteps.push_back (getLoopStep (l, s) ? stepOn : stepOff);
+        if (out.midi)
+        {
+            out.midiBeats = clip->lengthBeats;
+            out.midiRoot = lane.midiRoot.load();
+            for (auto& n : clip->notes)
+            {
+                NoteEvent e;
+                e.pitch = n.note;
+                e.startBeats = n.start;
+                e.durationBeats = n.length;
+                e.velocity = n.velocity;
+                out.midiNotes.push_back (e);
+            }
+        }
+        out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
+        out.volumeDb = volumeParams[(size_t) l]->load();
+        out.gainDb = getNormalizeGainDb (l);
+        out.muted = muteParams[(size_t) l]->load() > 0.5f;
+        out.shape = getShapeSettings (l);
+        out.tuneSemitones = mode == modeShot ? tuneShifts[(size_t) l].load() : 0.0f;
+        out.category = lane.category;
+        out.gateNotes = lane.gateNotes;
+        out.rootOnC = lane.rootOnC;
+        if (lane.rootOnC && out.sample != nullptr && mode == modeShot)
+            out.detectedPitch = out.sample->detectedPitch (isBassTuningCategory (lane.category));
+        out.linkTrack = links[(size_t) l].track;
+        out.linkSample = links[(size_t) l].sample;
+        return out;
+    }
+
+    ExportRequest DovakyBeatProcessor::makeExportRequest()
     {
         ExportRequest request;
-        request.buildupBars = buildupBars;
-        request.updateLinked = updateLinked && buildupBars <= 0;
         request.bpm = hostBpm.load();
         request.sampleRate = currentSampleRate;
         request.swing = swingParam->load() / 100.0f;
@@ -907,43 +1137,16 @@ namespace dovaky
         request.target = getExportTarget();
         request.exportRoot = defaultExportRoot();
         request.jobsDir = jobsDirectory();
-
         for (int l = 0; l < numLanes; ++l)
-        {
-            auto& out = request.lanes[(size_t) l];
-            auto& lane = lanes[(size_t) l];
-            out.name = getLaneName (l);
-            int sameBefore = 0, sameTotal = 0;
-            for (int o = 0; o < numLanes; ++o)
-                if (lanes[(size_t) o].category == lanes[(size_t) l].category)
-                {
-                    ++sameTotal;
-                    if (o < l) ++sameBefore;
-                }
-            if (sameTotal > 1)
-                out.name << " " << (sameBefore + 1);     // deux pistes "Perc" -> "Perc 1", "Perc 2"
-            out.colour = getLaneColour (l).getARGB();
-            {
-                const juce::SpinLock::ScopedLockType sl (lane.lock);
-                out.sample = lane.current;
-            }
-            out.loop = lane.loopMode.load() && out.sample != nullptr && out.sample->isLoop();
-            for (int s = 0; s < numSteps; ++s)
-                out.steps[(size_t) s] = out.loop ? (getLoopStep (l, s) ? stepOn : stepOff) : getStep (l, s);
-            out.pitchSemitones = (int) std::round (pitchParams[(size_t) l]->load());
-            out.volumeDb = volumeParams[(size_t) l]->load();
-            out.gainDb = getNormalizeGainDb (l);
-            out.muted = muteParams[(size_t) l]->load() > 0.5f;
-            out.shape = getShapeSettings (l);
-            out.tuneSemitones = out.loop ? 0.0f : tuneShifts[(size_t) l].load();
-            out.category = lane.category;
-            out.gateNotes = lane.gateNotes;
-            out.rootOnC = lane.rootOnC;
-            if (lane.rootOnC && out.sample != nullptr && ! out.loop)
-                out.detectedPitch = out.sample->detectedPitch (isBassTuningCategory (lane.category));
-            out.linkTrack = links[(size_t) l].track;
-            out.linkSample = links[(size_t) l].sample;
-        }
+            request.lanes[(size_t) l] = makeLaneExport (l);
+        return request;
+    }
+
+    ExportResult DovakyBeatProcessor::exportToAbleton (int buildupBars, bool updateLinked)
+    {
+        auto request = makeExportRequest();
+        request.buildupBars = buildupBars;
+        request.updateLinked = updateLinked && buildupBars <= 0;
 
         // On abandonne une demande precedente restee sans reponse.
         if (pendingJob != juce::File())
@@ -1077,11 +1280,12 @@ namespace dovaky
             const auto sample = getSample (l);
             const int category = lanes[(size_t) l].category;
 
-            if (sample == nullptr || ! isTunableCategory (category) || lanes[(size_t) l].loopMode.load())
+            const int mode = lanes[(size_t) l].mode.load();
+            if (sample == nullptr || ! isTunableCategory (category) || mode != modeShot)
             {
-                info.description = lanes[(size_t) l].loopMode.load()
-                                       ? fr ("Tune: one-shots only (not in loop mode)")
-                                       : fr ("Tune to the project key: for kicks, 808s, toms, bass and vocals");
+                info.description = mode == modeLoop ? fr ("Tune: one-shots only (not in loop mode)")
+                                 : mode == modeMidi ? fr ("Tune: not needed in MIDI mode (the notes set the pitch, the sample is on C)")
+                                                    : fr ("Tune to the project key: for kicks, 808s, toms, bass and vocals");
             }
             else
             {
@@ -1186,6 +1390,7 @@ namespace dovaky
             e->setAttribute ("style", lanes[(size_t) l].style);
             e->setAttribute ("locked", lanes[(size_t) l].locked);
             e->setAttribute ("samePack", lanes[(size_t) l].samePack);
+            e->setAttribute ("favOnly", lanes[(size_t) l].favouritesOnly);
             e->setAttribute ("gate", lanes[(size_t) l].gateNotes);
             e->setAttribute ("rootC", lanes[(size_t) l].rootOnC);
             e->setAttribute ("similarRef", lanes[(size_t) l].similarRef.getFullPathName());
@@ -1195,11 +1400,22 @@ namespace dovaky
             for (int s = 0; s < numSteps; ++s)
                 laneSteps[(size_t) s] = getStep (l, s);
             e->setAttribute ("steps", laneToString (laneSteps));
-            e->setAttribute ("loop", lanes[(size_t) l].loopMode.load());
+            e->setAttribute ("loop", lanes[(size_t) l].isLoop());
+            e->setAttribute ("mode", laneModeName (lanes[(size_t) l].mode.load()));
             juce::String mask;
-            for (int s = 0; s < numSteps; ++s)
+            for (int s = 0; s < maxLaneSteps; ++s)
                 mask << (getLoopStep (l, s) ? "1" : "0");
+            while (mask.length() > numSteps && mask.endsWithChar ('1'))   // au-dela de 4 mesures : seulement si mute
+                mask = mask.dropLastCharacters (1);
             e->setAttribute ("loopSteps", mask);
+            if (const auto clip = getMidiClip (l); clip != nullptr)
+            {
+                auto* m = e->createNewChildElement ("Midi");
+                m->setAttribute ("name", clip->name);
+                m->setAttribute ("file", lanes[(size_t) l].midiFile.getFullPathName());
+                m->setAttribute ("length", clip->lengthBeats);
+                m->setAttribute ("notes", clip->notesToString());
+            }
             e->setAttribute ("oneShotFile", lanes[(size_t) l].modeFiles[0].getFullPathName());
             e->setAttribute ("loopFile", lanes[(size_t) l].modeFiles[1].getFullPathName());
         }
@@ -1252,15 +1468,25 @@ namespace dovaky
                 lanes[(size_t) l].category = c == catFx ? catPerc : c;   // FX n'est plus un type de piste
             lanes[(size_t) l].locked = e->getBoolAttribute ("locked");
             lanes[(size_t) l].samePack = e->getBoolAttribute ("samePack");
+            lanes[(size_t) l].favouritesOnly = e->getBoolAttribute ("favOnly");
             lanes[(size_t) l].gateNotes = e->getBoolAttribute ("gate", defaultGateNotes (lanes[(size_t) l].category));
             lanes[(size_t) l].rootOnC = e->getBoolAttribute ("rootC", defaultRootOnC (lanes[(size_t) l].category));
             const auto similarRef = e->getStringAttribute ("similarRef");
             lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
             links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
-            lanes[(size_t) l].loopMode = e->getBoolAttribute ("loop");
+            int mode = e->getBoolAttribute ("loop") ? modeLoop : modeShot;
+            for (int m = 0; m < numLaneModes; ++m)
+                if (e->getStringAttribute ("mode") == laneModeName (m))
+                    mode = m;
+            lanes[(size_t) l].mode = mode;
             const auto mask = e->getStringAttribute ("loopSteps");
-            for (int s = 0; s < numSteps; ++s)
+            for (int s = 0; s < maxLaneSteps; ++s)
                 setLoopStep (l, s, s >= mask.length() || mask[s] != '0');
+            MidiClip::Ptr clip;
+            if (auto* m = e->getChildByName ("Midi"))
+                clip = MidiClip::fromString (m->getStringAttribute ("notes"), m->getStringAttribute ("name"), m->getDoubleAttribute ("length", 16.0));
+            const auto midiPath = e->getChildByName ("Midi") != nullptr ? e->getChildByName ("Midi")->getStringAttribute ("file") : juce::String();
+            setMidiClip (l, clip, midiPath.isNotEmpty() ? juce::File (midiPath) : juce::File());
             for (int m = 0; m < 2; ++m)
             {
                 const auto path = e->getStringAttribute (m == 0 ? "oneShotFile" : "loopFile");

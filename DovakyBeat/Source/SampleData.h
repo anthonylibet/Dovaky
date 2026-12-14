@@ -77,6 +77,7 @@ namespace dovaky
         int fadeLeft = -1, fadeLength = 0;
         VoiceShape shape;
         int elapsed = 0;
+        int note = -1;   // mode MIDI : note jouee (relachee par son note-off), -1 sinon
 
         bool isActive() const { return sample != nullptr; }
         void start (SampleData::Ptr s, double inc, float g, VoiceShape sh = {});
@@ -100,11 +101,14 @@ namespace dovaky
     /** Moteur d'une piste : monophonique (chaque coup coupe le precedent avec un fondu de 3 ms). */
     struct LaneEngine
     {
-        static constexpr int numVoices = 4;
+        static constexpr int numVoices = 12;
         std::array<DrumVoice, numVoices> voices;
         int current = 0;
 
         void trigger (SampleData::Ptr s, double increment, float gain, double outputSampleRate, VoiceShape shape = {});
+        /** Mode MIDI (polyphonique) : la note joue jusqu'a son note-off (ou la fin du sample) ; les autres notes continuent. */
+        void triggerNote (int note, SampleData::Ptr s, double increment, float gain, double outputSampleRate, VoiceShape shape = {});
+        void releaseNote (int note, double outputSampleRate);
         /** Coupe ce qui joue, avec un court fondu (pas mute d'une boucle). */
         void release (double outputSampleRate);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);

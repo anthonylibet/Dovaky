@@ -238,6 +238,28 @@ namespace dovaky
                 break;
             }
 
+            case Icon::star:
+            case Icon::favourites:
+            {
+                // etoile (pleine si le son est favori) ; "favourites" : etoile + lignes de liste
+                const bool list = icon == Icon::favourites;
+                auto starBox = list ? box.withWidth (s * 0.62f).withHeight (s * 0.62f).translated (-s * 0.12f, -s * 0.1f) : box.expanded (s * 0.12f);
+                juce::Path star;
+                star.addStar (starBox.getCentre(), 5, starBox.getWidth() * 0.22f, starBox.getWidth() * 0.52f);
+                if (icon == Icon::star && ! getToggleState())
+                    g.strokePath (star, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                else
+                    g.fillPath (star);
+                if (list)
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        const float y = box.getY() + s * (0.62f + 0.19f * (float) i);
+                        const float x0 = i == 0 ? box.getX() + s * 0.62f : box.getX() - s * 0.05f;
+                        g.drawLine (x0, y, box.getRight() + s * 0.1f, y, 1.6f);
+                    }
+                break;
+            }
+
             case Icon::close:
                 g.drawLine ({ box.getTopLeft(), box.getBottomRight() }, 2.0f);
                 g.drawLine ({ box.getTopRight(), box.getBottomLeft() }, 2.0f);

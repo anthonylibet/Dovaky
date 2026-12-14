@@ -4,10 +4,76 @@ namespace dovaky
 {
     bool LaneExport::hasHits (int bars) const
     {
+        if (midi)
+            return ! midiNotes.empty();
+        if (loop)
+        {
+            for (auto v : loopSteps)
+                if (v != stepOff)
+                    return true;
+            return false;
+        }
         for (int i = 0; i < stepsForBars (bars); ++i)
             if (steps[(size_t) i] != stepOff)
                 return true;
         return false;
+    }
+
+    double laneLengthBeats (const LaneExport& lane, int bars)
+    {
+        if (lane.midi && lane.midiBeats > 0.0)
+            return lane.midiBeats;
+        if (lane.loop)
+            return juce::jmax (beatsForBars (bars), (double) lane.loopSteps.size() * beatsPerStep);
+        return beatsForBars (bars);
+    }
+
+    std::vector<NoteEvent> buildMidiLaneNotes (const LaneExport& lane)
+    {
+        std::vector<NoteEvent> notes;
+        for (auto n : lane.midiNotes)
+        {
+            n.pitch = juce::jlimit (0, 127, n.pitch + lane.pitchSemitones);
+            notes.push_back (n);
+        }
+        return notes;
+    }
+
+    AudioLoopExport audioLoopFor (const LaneExport& lane, float swing, int bars)
+    {
+        AudioLoopExport a;
+        if (! lane.loop || lane.sample == nullptr || ! lane.sample->isLoop())
+            return a;
+        const int slices = lane.sample->numSlices();
+        const int steps = (int) lane.loopSteps.size();
+        if (slices <= 0 || steps <= 0)
+            return a;
+        // La grille fait la longueur de la boucle, ou du motif s'il est plus long : le clip audio, lui, fait la
+        // longueur de la boucle. Les mutes doivent donc se repeter a chaque tour de boucle.
+        if (steps > slices)
+        {
+            if (steps % slices != 0)
+                return a;
+            for (int k = slices; k < steps; ++k)
+                if ((lane.loopSteps[(size_t) k] != stepOff) != (lane.loopSteps[(size_t) (k % slices)] != stepOff))
+                    return a;
+        }
+        const int period = juce::jmin (steps, slices);
+        a.ok = true;
+        a.clipBeats = lane.sample->loopBeats;
+        juce::ignoreUnused (bars);
+        for (int k = 0; k < period;)
+        {
+            if (lane.loopSteps[(size_t) k] != stepOff) { ++k; continue; }
+            int e = k;
+            while (e < period && lane.loopSteps[(size_t) e] == stepOff)
+                ++e;
+            const double from = stepStartBeats (k, swing);
+            const double to = e < period ? stepStartBeats (e, swing) : a.clipBeats;
+            a.mutes.push_back ({ from, to - from });
+            k = e;
+        }
+        return a;
     }
 
     namespace
@@ -51,6 +117,22 @@ namespace dovaky
             st.transpose = (float) lane.pitchSemitones;
             for (int k = 0; k < lane.sample->numSlices(); ++k)
                 st.slices.push_back (lane.sample->sliceStart (k));
+            return st;
+        }
+
+        if (lane.midi)
+        {
+            // Mode MIDI : Simpler en Classic cale sur C (la racine du sample joue sur C3), les notes du clip donnent
+            // la hauteur ; debut et attaque du shape, relache courte comme dans le plugin.
+            st.classic = true;
+            double transpose = simplerRootNote - lane.midiRoot;
+            while (transpose > 48.0) transpose -= 12.0;
+            while (transpose < -48.0) transpose += 12.0;
+            st.transpose = (float) transpose;
+            const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, frames, 1.0);
+            st.startFrame = shape.start;
+            st.attackMs = shape.fadeIn / sr * 1000.0;
+            st.releaseMs = midiReleaseMs;
             return st;
         }
 
@@ -114,7 +196,7 @@ namespace dovaky
     RootOnC rootOnCFor (const LaneExport& lane)
     {
         RootOnC r;
-        if (! lane.rootOnC || lane.loop || lane.sample == nullptr || lane.detectedPitch < 0.0f)
+        if (! lane.rootOnC || lane.loop || lane.midi || lane.sample == nullptr || lane.detectedPitch < 0.0f)
             return r;
         // Hauteur jouee par le plugin : celle du sample + PITCH + accordage. La note MIDI la porte (arrondie),
         // et le Simpler (racine C3) est transpose pour que le sample sonne sur C : note n -> hauteur n.
@@ -137,17 +219,18 @@ namespace dovaky
         std::vector<NoteEvent> notes;
         if (lane.sample == nullptr || ! lane.sample->isLoop())
             return notes;
-        const int steps = stepsForBars (bars);
-        const int slices = lane.sample->numSlices();
+        const int steps = (int) lane.loopSteps.size();
+        const int slices = juce::jmax (1, lane.sample->numSlices());
+        const double end = laneLengthBeats (lane, bars);
         for (int k = 0; k < steps; ++k)
         {
-            if (lane.steps[(size_t) k] == stepOff)
+            if (lane.loopSteps[(size_t) k] == stepOff)
                 continue;
             NoteEvent n;
             n.pitch = juce::jlimit (0, 127, firstSliceNote + k % slices);
             n.startBeats = stepStartBeats (k, swing);
             // La tranche joue jusqu'au 1/16 suivant (swing compris) : un 1/16 mute la coupe.
-            const double next = k + 1 < steps ? stepStartBeats (k + 1, swing) : beatsForBars (bars);
+            const double next = k + 1 < steps ? stepStartBeats (k + 1, swing) : end;
             n.durationBeats = juce::jmax (1.0e-3, next - n.startBeats);
             n.velocity = 127;
             notes.push_back (n);
@@ -279,7 +362,7 @@ namespace dovaky
                                          bool withVolume)
     {
         const double samplesPerBeat = sampleRate * 60.0 / juce::jmax (1.0, bpm);
-        const int loopLength = (int) std::round (beatsForBars (bars) * samplesPerBeat);
+        const int loopLength = (int) std::round (laneLengthBeats (lane, bars) * samplesPerBeat);
 
         juce::AudioBuffer<float> loop (2, juce::jmax (1, loopLength));
         loop.clear();
@@ -290,7 +373,11 @@ namespace dovaky
         const auto shape = laneShape (lane, bpm, sampleRate);
 
         const double increment = lane.sample->sampleRate / sampleRate * laneRatio (lane);
-        const int tail = (int) std::ceil (lane.sample->buffer.getNumSamples() / increment) + 16;
+        double slowest = increment;   // mode MIDI : la note la plus grave joue le sample le plus lentement
+        for (const auto& n : lane.midiNotes)
+            slowest = juce::jmin (slowest, lane.sample->sampleRate / sampleRate
+                                             * pitchToRatio ((float) n.pitch - lane.midiRoot + (float) lane.pitchSemitones));
+        const int tail = (int) std::ceil (lane.sample->buffer.getNumSamples() / juce::jmax (0.01, slowest)) + 16;
 
         juce::AudioBuffer<float> work (2, loopLength + tail);
         work.clear();
@@ -302,12 +389,12 @@ namespace dovaky
         {
             // Mode loop : la tranche k de la boucle sur chaque pas joue, coupure sur chaque pas mute,
             // exactement comme dans le plugin.
-            for (int k = 0; k < stepsForBars (bars); ++k)
+            for (int k = 0; k < (int) lane.loopSteps.size(); ++k)
             {
                 const int at = juce::jlimit (0, loopLength - 1, (int) std::round (stepStartBeats (k, swing) * samplesPerBeat));
                 engine.render (work, cursor, at - cursor);
                 cursor = at;
-                if (lane.steps[(size_t) k] != stepOff)
+                if (lane.loopSteps[(size_t) k] != stepOff)
                     engine.trigger (lane.sample, increment, levelGain, sampleRate, loopSliceShape (*lane.sample, k, sampleRate));
                 else
                     engine.release (sampleRate);
@@ -316,6 +403,36 @@ namespace dovaky
             engine.render (work, cursor, loopLength - cursor);
             cursor = loopLength;
             engine.release (sampleRate);
+        }
+        else if (lane.midi)
+        {
+            // Mode MIDI : polyphonique, chaque note tient jusqu'a sa fin (puis 8 ms de relache)
+            struct Ev { int at; bool on; int note; float velocity; };
+            std::vector<Ev> evs;
+            for (const auto& n : lane.midiNotes)
+            {
+                evs.push_back ({ (int) std::round (n.startBeats * samplesPerBeat), true, n.pitch, (float) n.velocity / 127.0f });
+                evs.push_back ({ (int) std::round ((n.startBeats + n.durationBeats) * samplesPerBeat), false, n.pitch, 0.0f });
+            }
+            std::stable_sort (evs.begin(), evs.end(), [] (const Ev& a, const Ev& b) { return a.at != b.at ? a.at < b.at : (! a.on && b.on); });
+            const auto oneShot = laneShape (lane, bpm, sampleRate);
+            for (const auto& ev : evs)
+            {
+                const int at = juce::jlimit (0, loopLength, ev.at);
+                engine.render (work, cursor, at - cursor);
+                cursor = at;
+                if (! ev.on)
+                {
+                    engine.releaseNote (ev.note, sampleRate);
+                    continue;
+                }
+                const double inc = lane.sample->sampleRate / sampleRate
+                                 * pitchToRatio ((float) ev.note - lane.midiRoot + (float) lane.pitchSemitones);
+                VoiceShape held;
+                held.start = oneShot.start;
+                held.fadeIn = oneShot.fadeIn;
+                engine.triggerNote (ev.note, lane.sample, inc, levelGain * ev.velocity, sampleRate, held);
+            }
         }
         else
         {
@@ -402,16 +519,18 @@ namespace dovaky
             const auto& original = request.lanes[(size_t) laneIndex];
             if (original.muted || (! original.hasHits (request.bars) && laneIndex != rollLane))
                 continue;
-            if (buildup && original.loop)
+            if (buildup && (original.loop || original.midi))
                 continue;   // le build-up ne concerne que les pistes one-shot
+            const double laneClip = buildup ? clipBeats : laneLengthBeats (original, request.bars);
             const auto role = buildup ? buildUpRole (request, laneIndex) : BuildUpRole::keep;
 
             const auto& lane = original;
             auto notes = buildup ? buildUpNotes (lane, role, request.swing, request.bars, request.buildupBars)
-                                       : (lane.loop ? buildSliceNotes (lane, request.swing, request.bars)
-                                                    : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars));
-            if (! lane.loop && lane.gateNotes && lane.sample != nullptr)
-                applyGateLengths (notes, gateLengthBeats (lane, request.bpm), clipBeats);
+                       : lane.midi ? buildMidiLaneNotes (lane)
+                       : (lane.loop ? buildSliceNotes (lane, request.swing, request.bars)
+                                    : buildNotes (lane.steps, lane.pitchSemitones, request.swing, request.bars));
+            if (! lane.loop && ! lane.midi && lane.gateNotes && lane.sample != nullptr)
+                applyGateLengths (notes, gateLengthBeats (lane, request.bpm), laneClip);
             // Racine sur C : les notes (fichier MIDI et clip) portent la hauteur reelle du son
             const auto root = rootOnCFor (lane);
             if (root.ok)
@@ -445,7 +564,7 @@ namespace dovaky
 
             {
                 const auto midiFile = result.folder.getChildFile (safeFileName (lane.name + (buildup ? " (build-up).mid" : ".mid")));
-                if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, clipBeats))
+                if (! writeMidiFile (midiFile, notes, request.bpm, lane.name, laneClip))
                 {
                     result.error = juce::String ("Cannot write ") + midiFile.getFullPathName();
                     return result;
@@ -466,10 +585,11 @@ namespace dovaky
                 link->setProperty ("sample", lane.linkSample);
                 t->setProperty ("link", juce::var (link));
             }
+            t->setProperty ("lengthBeats", laneClip);
             t->setProperty ("volumeDb", lane.volumeDb);
             t->setProperty ("gainDb", lane.gainDb);
             auto simplerNotes = notes;   // dans Ableton, la hauteur est dans le Simpler : notes sur la note de base
-            if (! lane.loop && ! root.ok)
+            if (! lane.loop && ! lane.midi && ! root.ok)
                 for (auto& n : simplerNotes)
                     n.pitch = juce::jlimit (0, 127, n.pitch - lane.pitchSemitones);
             t->setProperty ("notes", notesToVar (simplerNotes));
@@ -497,6 +617,28 @@ namespace dovaky
                         simpler->setProperty ("releaseMs", st.releaseMs);
                 }
                 t->setProperty ("simpler", juce::var (simpler));
+            }
+            if (lane.loop && ! buildup)
+            {
+                // La boucle d'origine en clip audio (le Simpler en Slicing reste le repli des vieilles versions de Live).
+                const auto audio = audioLoopFor (lane, request.swing, request.bars);
+                if (audio.ok)
+                {
+                    auto* a = new juce::DynamicObject();
+                    a->setProperty ("loopBeats", audio.clipBeats);
+                    a->setProperty ("seconds", lane.sample->lengthSeconds());
+                    a->setProperty ("gainDb", lane.volumeDb + lane.gainDb);
+                    a->setProperty ("pitch", lane.pitchSemitones);
+                    juce::Array<juce::var> mutes;
+                    for (auto& m : audio.mutes)
+                        mutes.add (juce::Array<juce::var> { m.first, m.second });
+                    a->setProperty ("mutes", mutes);
+                    t->setProperty ("audio", juce::var (a));
+                }
+                else
+                {
+                    t->setProperty ("audioNote", "the mutes change from one repeat of the loop to the next: loop kept in a Simpler");
+                }
             }
             if (buildup)
                 t->setProperty ("buildupRole", role == BuildUpRole::roll ? "roll" : (role == BuildUpRole::cut ? "cut" : "keep"));
