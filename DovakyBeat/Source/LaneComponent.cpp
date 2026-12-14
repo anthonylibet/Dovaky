@@ -1,4 +1,5 @@
 #include "LaneComponent.h"
+#include "SoundBrowser.h"
 #include "SampleClassifier.h"
 
 namespace dovaky
@@ -340,77 +341,6 @@ namespace dovaky
             setMouseCursor (juce::MouseCursor::NormalCursor);
             repaint();
         }
-    }
-
-    //==============================================================================
-    namespace
-    {
-        /** Petite fenetre du filtre par mots (ouverte par le bouton entonnoir). */
-        class FilterPopup : public juce::Component
-        {
-        public:
-            FilterPopup (const juce::String& text, juce::Colour colour)
-            {
-                title.setText (fr ("Word filter"), juce::dontSendNotification);
-                title.setFont (juce::Font (juce::FontOptions (14.0f, juce::Font::bold)));
-                title.setColour (juce::Label::textColourId, colour);
-                addAndMakeVisible (title);
-
-                help.setText (fr ("Only keeps sounds whose tags or path contain all of these words "
-                                  "(e.g. punchy 909). Enter: pick a random sound."), juce::dontSendNotification);
-                help.setFont (juce::Font (juce::FontOptions (12.0f)));
-                help.setColour (juce::Label::textColourId, colours::textDim);
-                help.setJustificationType (juce::Justification::topLeft);
-                addAndMakeVisible (help);
-
-                editor.setText (text, juce::dontSendNotification);
-                editor.setTextToShowWhenEmpty (fr ("punchy, 909, analog…"), colours::textDim);
-                editor.setFont (juce::Font (juce::FontOptions (14.0f)));
-                editor.onTextChange = [this] { if (onChange) onChange (editor.getText()); };
-                editor.onReturnKey = [this] { if (onReturn) onReturn(); dismiss(); };
-                editor.onEscapeKey = [this] { dismiss(); };
-                addAndMakeVisible (editor);
-
-                clear.setButtonText (juce::String ("Clear"));
-                clear.onClick = [this] { editor.setText ({}, juce::sendNotification); editor.grabKeyboardFocus(); };
-                addAndMakeVisible (clear);
-                setSize (330, 128);
-            }
-
-            std::function<void (const juce::String&)> onChange;
-            std::function<void()> onReturn;
-
-            void visibilityChanged() override
-            {
-                if (isShowing())
-                    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::TextEditor> (&editor)]
-                                                     { if (safe != nullptr) safe->grabKeyboardFocus(); });
-            }
-
-            void resized() override
-            {
-                auto r = getLocalBounds().reduced (4);
-                title.setBounds (r.removeFromTop (20));
-                r.removeFromTop (4);
-                auto row = r.removeFromTop (30);
-                clear.setBounds (row.removeFromRight (74));
-                row.removeFromRight (6);
-                editor.setBounds (row);
-                r.removeFromTop (6);
-                help.setBounds (r);
-            }
-
-        private:
-            void dismiss()
-            {
-                if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
-                    box->dismiss();
-            }
-
-            juce::Label title, help;
-            juce::TextEditor editor;
-            juce::TextButton clear;
-        };
     }
 
     void LaneComponent::openFilter()

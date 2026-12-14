@@ -58,6 +58,7 @@ set(DOVAKY_SOURCES
     Source/SettingsPanel.cpp
     Source/MidiClip.cpp
     Source/Favourites.cpp
+    Source/SoundBrowser.cpp
     Source/Tuning.cpp
     Source/Look.cpp)
 
@@ -114,6 +115,15 @@ set(SAMPLER_SOURCES
 target_sources(DovakySampler PRIVATE
     ${SAMPLER_SOURCES}
     Source/SampleData.cpp
+    Source/SampleClassifier.cpp
+    Source/SampleDatabase.cpp
+    Source/SoundFeatures.cpp
+    Source/SpliceDatabase.cpp
+    Source/ClaudeStyles.cpp
+    Source/StylePicker.cpp
+    Source/TypeColours.cpp
+    Source/Favourites.cpp
+    Source/SoundBrowser.cpp
     Source/Tuning.cpp
     Source/Look.cpp)
 target_compile_options(DovakySampler PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
@@ -124,6 +134,7 @@ target_compile_definitions(DovakySampler PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(DovakySampler
     PRIVATE
+        ${DOVAKY_SQLITE}
         juce::juce_audio_utils
         juce::juce_audio_formats
     PUBLIC

@@ -2,22 +2,89 @@
 
 #include "SamplerProcessor.h"
 #include "../Look.h"
+#include "../StylePicker.h"
 
 namespace dovaky::sampler
 {
-    /** Forme d'onde du son joue (depuis le debut), son enveloppe dessinee par-dessus et les voix qui jouent. */
-    class EnvelopeView : public juce::Component
+    /** Forme d'onde haute definition du son et son enveloppe, qu'on regle directement sur la courbe :
+        debut, attaque, decay / sustain, fin (duree), fondu de fin, et en mode Gate le relachement d'une note d'exemple.
+        Les losanges se tirent vers le haut / le bas pour courber chaque segment (double-clic : droit). */
+    class EnvelopeView : public juce::Component, public juce::SettableTooltipClient
     {
     public:
-        explicit EnvelopeView (SamplerProcessor& p) : processor (p) {}
+        explicit EnvelopeView (SamplerProcessor& p);
+
+        enum class Handle { none, start, attack, attackCurve, decay, decayCurve, end, fade, fadeCurve, noteOff, release, releaseCurve };
+
+        /** Ce qui est dessine : la note racine jouee depuis le debut du son. Temps "entendu" = echantillons
+            apres le debut, a la vitesse de la note ; positions "source" = echantillons du sample. */
+        struct Geometry
+        {
+            juce::Rectangle<float> area;
+            double total = 1.0;          // echantillons source affiches (depuis le debut du sample)
+            double rate = 44100.0;       // frequence du sample (le temps entendu est compte a cette frequence)
+            double increment = 1.0;      // echantillons source par echantillon entendu
+            double start = 0.0;          // debut du son (source)
+            double attackEnd = 0.0, decayEnd = 0.0;   // entendu
+            double end = 0.0;            // fin de la forme (entendu) : duree, ou fin du sample
+            double fadeStart = 0.0;      // debut du fondu de fin (entendu)
+            bool hasLength = false;      // duree reglee (sinon le son va jusqu'au bout du sample)
+            double noteOff = -1.0, releaseEnd = -1.0;   // mode Gate : note d'exemple (entendu)
+            float sustain = 1.0f;
+
+            float xForSource (double pos) const { return area.getX() + (float) (pos / total) * area.getWidth(); }
+            float xForHeard (double heard) const { return xForSource (start + heard * increment); }
+            double sourceAt (float x) const { return (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * total; }
+            double heardAt (float x) const { return (sourceAt (x) - start) / increment; }
+            float yFor (float gain) const { return area.getBottom() - gain * area.getHeight(); }
+            float gainAt (float y) const { return juce::jlimit (0.0f, 1.0f, (area.getBottom() - y) / juce::jmax (1.0f, area.getHeight())); }
+        };
+        Geometry computeGeometry() const;
+        /** Gain de l'enveloppe "entendu" echantillons apres le debut (relachement de la note d'exemple compris). */
+        float envelopeAt (const Geometry&, double heard) const;
+        juce::Point<float> handlePosition (const Geometry&, Handle) const;
+        Handle handleAt (juce::Point<float>) const;
+        bool isAvailable (const Geometry&, Handle) const;
+
         void paint (juce::Graphics&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+
+        /** Glisser une poignee jusqu'a un point (aussi pour les tests). */
+        void dragHandleTo (Handle, juce::Point<float>, bool snap = false);
 
     private:
+        struct Peaks
+        {
+            const SampleData* sample = nullptr;
+            double total = 0.0;
+            int columns = 0;
+            float displayGain = 1.0f;
+            std::vector<float> mins, maxs, rms;
+        };
+        void configureVoice() const;
+        void updatePeaks (const SampleData&, double total, int columns) const;
+        void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
+        void setParam (const char* id, float value);
+        float param (const char* id) const;
+        juce::String describe (Handle) const;
+        static const char* curveParam (Handle);
+
         SamplerProcessor& processor;
+        mutable Voice voice;                 // la note racine, configuree comme le moteur
+        mutable Peaks peaks;
+        Handle hover = Handle::none, dragging = Handle::none;
+        double frozenTotal = 0.0;            // la vue ne bouge pas pendant un reglage
+        double noteOffMs = -1.0;             // mode Gate : note d'exemple (ms ; < 0 : automatique)
+        float curveAtDown = 0.0f;
+        juce::String dragText;
     };
 
-    /** Un potard avec son nom au-dessus et sa valeur en dessous, relie a un parametre. */
+    /** Petit potard : nom au-dessus, valeur en dessous, relie a un parametre. */
     struct Knob
     {
         juce::Slider slider { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
@@ -25,7 +92,10 @@ namespace dovaky::sampler
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
-    class SamplerEditor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, private juce::Timer
+    class SamplerEditor : public juce::AudioProcessorEditor,
+                          public juce::FileDragAndDropTarget,
+                          private juce::Timer,
+                          private juce::ChangeListener
     {
     public:
         explicit SamplerEditor (SamplerProcessor&);
@@ -40,31 +110,48 @@ namespace dovaky::sampler
         void fileDragEnter (const juce::StringArray&, int, int) override { dragHover = true; repaint(); }
         void fileDragExit (const juce::StringArray&) override { dragHover = false; repaint(); }
 
+        /** Tout ce qui vient de la bibliotheque (nom, position, styles, boutons) : apres un changement. */
+        void refreshBrowser();
+        EnvelopeView& getEnvelope() { return envelope; }
+
     private:
         void timerCallback() override;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshBrowser(); }
         void addKnob (const char* id, const char* name, const char* tooltip);
-        Knob& knob (const char* id);
+        Knob& knob (const char* id) { return knobs[id]; }
         void setChoice (const char* id, int index);
-        void refresh();
-        void layoutSection (juce::Rectangle<int> area, const juce::String& title, std::initializer_list<const char*> ids);
+        void refreshControls();
+        void applyColour();
+        void openStylePicker();
+        void openFilter();
+        void layoutKnobs (juce::Rectangle<int>& row, std::initializer_list<const char*> ids);
 
         SamplerProcessor& processor;
         DovakyLook look;
         juce::TooltipWindow tooltips { this, 600 };
 
-        juce::Label title, soundName, status, help;
-        juce::TextButton loadButton { juce::String::fromUTF8 ("Load sample…") };
-        IconButton play { IconButton::Icon::play, "Listen (root note)" };
+        juce::Label title, position, status, help, lengthLabel;
+        FileDragLabel soundName;
+        juce::ComboBox category, recent;
+        StyleBox style;
+        IconButton prev { IconButton::Icon::previous, "Previous sound" },
+                   next { IconButton::Icon::next, "Next sound" },
+                   dice { IconButton::Icon::dice, "Random sound (in this style)" },
+                   play { IconButton::Icon::play, "Listen (root note)" },
+                   samePack { IconButton::Icon::pack, "Stay in the same pack" },
+                   similar { IconButton::Icon::similar, "Similar sounds" },
+                   filterButton { IconButton::Icon::filter, "Word filter" },
+                   star { IconButton::Icon::star, "Keep this sound in the favourites" },
+                   favouritesButton { IconButton::Icon::favourites, "Favourites only" };
+        juce::TextButton rootOnC { "On C" }, loadButton { juce::String::fromUTF8 ("Load…") };
         EnvelopeView envelope;
         std::map<juce::String, Knob> knobs;
-        juce::ComboBox lengthBox;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lengthAttachment;
+        std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::MidiKeyboardComponent keyboard;
         std::unique_ptr<juce::FileChooser> chooser;
 
-        struct Section { juce::Rectangle<int> area; juce::String title; };
-        std::vector<Section> sections;
+        std::vector<juce::Rectangle<int>> knobGroups;
         bool dragHover = false;
         juce::Colour shownColour;
 

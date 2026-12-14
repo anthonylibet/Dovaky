@@ -191,19 +191,43 @@ Ableton avec un Dovaky Sampler réglé comme la piste, au lieu d'un Simpler. Les
 clips audio. Sans le plugin installé (ou s'il ne répond pas), le script met un Simpler, comme avant,
 et le signale.
 
+**Choisir le son, comme sur une piste de Dovaky Beat.** Le sampler lit la même bibliothèque que
+Dovaky Beat (c'est Dovaky Beat qui l'analyse et la tient à jour ; le sampler la relit quand elle change) :
+
 | | |
 |---|---|
-| **SAMPLE** | **Start** (début dans le sample), **Root** (note qui joue le sample à sa hauteur, C3 par défaut), **Transpose** (±48 demi-tons) et **Fine** (centièmes). |
-| **ATTACK / DECAY** | **Attack** et sa **Curve** (à gauche : démarre doucement ; à droite : monte tout de suite), **Decay** vers le **Sustain** et sa **Curve**. Par défaut : pas de decay, sustain 100 % (le son de la piste tel quel). |
-| **LENGTH** | Durée en temps (1/32 … 1 bar, suit le tempo du projet), **Full** (tout le sample) ou **Free** (en ms), **Fade** (part de la durée) et sa **Curve** : la même forme que dans Dovaky Beat. |
-| **RELEASE (GATE)** | En mode **Gate**, fondu après le relâchement de la note, et sa **Curve**. |
-| **PLAY** | **One-shot** : le son joue sa forme en entier, quelle que soit la note. **Gate** : la fin de la note coupe le son (avec le release). **Mono** : chaque note coupe la précédente (comme une piste de Dovaky Beat). **Poly** : accords. |
-| **OUTPUT** | **Volume** et **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky Beat). |
+| **Type** | Kick, Snare, Bass… Changer de type tire un son de ce type (le style est gardé s'il a des sons de ce type) ; la couleur suit le type (**Settings → Track colours** de Dovaky Beat). |
+| **Style** | Le même grand panneau des styles que dans Dovaky Beat (plusieurs choix possibles). |
+| **◀ ▶ 🎲 ▶** | Son précédent / suivant, son au hasard (les plus récents sortent plus souvent), écouter. |
+| **Pack · Similaires · Filtre · ★ · Favoris** | Rester dans le pack du son, sons qui sonnent le plus pareil, filtre par mots (*punchy 909*), garder le son en favori, ne parcourir que les favoris : exactement comme sur une piste. |
+| **All sounds / Last 7 days…** | Seulement les sons téléchargés récemment. |
+| **On C** | Transpose / Fine calent la hauteur détectée du son sur la note racine : C3 joue un C (basses, 808…). Recalculé à chaque nouveau son. |
 
-La forme d'onde montre ce qu'on entend (zoomée sur la partie jouée) avec l'enveloppe par-dessus ;
-un clic dessus, ▶ ou le clavier font écouter. Glisse un fichier audio sur la fenêtre (ou **Load sample…**)
-pour changer de son. **Le son est enregistré dans le projet** (en FLAC) : le set Live reste complet
-même si le fichier d'origine disparaît.
+Le nom du son se glisse dans Ableton (le sample d'origine), comme sur une piste. Un sampler exporté par
+Dovaky Beat reprend la recherche de sa piste (type, style, mots, pack, similaires, favoris) : ◀ ▶ et 🎲
+continuent là où la piste en était.
+
+**Régler l'enveloppe directement sur la courbe.** La forme d'onde (haute définition : vrais minimum /
+maximum et RMS de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce qu'on
+entend, avec l'enveloppe par-dessus :
+
+- tirer **le début** (ligne de gauche), **le sommet de l'attaque**, **le point decay / sustain** (en
+  largeur : le decay ; en hauteur : le sustain), **la fin** (ligne de droite : durée libre en ms ;
+  avec **Maj**, la valeur de note la plus proche), **le début du fondu** ;
+- tirer un **losange** vers le haut ou le bas courbe la partie où il est (attaque, decay, fondu, release) ;
+  **double-clic** : droit ;
+- en **Gate**, une note d'exemple (ligne « note off », déplaçable) montre le **release**, qu'on règle en
+  tirant son point d'arrivée ;
+- la grille des doubles croches suit le tempo ; un clic ailleurs fait écouter la note racine.
+
+Sous la courbe : les durées en un clic (**1/32 … 1 bar, Full, Free**), **One-shot / Gate**, **Mono / Poly**,
+et de petits potards pour les valeurs exactes : **Start, Attack, Decay, Sustain, Free ms, Fade, Release**,
+**Root** (note qui joue le sample à sa hauteur, C3), **Transpose, Fine**, **Volume, Velocity** (part du volume
+qui suit la vélocité ; 100 % = comme Dovaky Beat). Par défaut : pas de decay, sustain 100 % (le son de la
+piste tel quel).
+
+Glisse un fichier audio sur la fenêtre (ou **Load…**) pour prendre un autre son. **Le son est enregistré
+dans le projet** (en FLAC) : le set Live reste complet même si le fichier d'origine disparaît.
 
 À l'export, Dovaky Beat règle le sampler ainsi : piste one-shot → **One-shot**, **Mono**, la forme
 exacte (durée en temps, Free, fondu et courbe) ; **MIDI notes = shape length** → **Gate**, durée Full
@@ -266,11 +290,13 @@ Source/
   MidiClip            lecture des fichiers .mid du mode MIDI
   MidiEditor          éditeur MIDI (piano roll) des pistes MIDI
   Favourites          sons favoris (étoile), propres à chaque instance et enregistrés avec le projet
+  SoundBrowser        choix du son d'une piste (type, style, mots, pack, similaires, favoris, récents), commun à Dovaky Beat et au sampler
   SettingsPanel       panneau Settings
   PluginEditor, LaneComponent, LibraryPanel, Look   interface
   FxPanel             panneau FX : six emplacements (2 risers, 2 downlifters, 2 impacts), style, frise calée sur la grille
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
-  Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix), plugin (paramètres, état avec le son), interface
+  Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix), plugin (paramètres, choix du son, état avec le son),
+                      interface (enveloppe réglée sur la courbe, forme d'onde haute définition)
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python

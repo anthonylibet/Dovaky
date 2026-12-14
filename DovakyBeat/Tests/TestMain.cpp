@@ -3160,6 +3160,202 @@ struct SamplerTests : public juce::UnitTest
             expect (! job["tracks"][1].hasProperty ("instrument"));
         }
 
+        beginTest ("Export -> le sampler reprend la recherche de la piste (type, style, sample de la bibliotheque)");
+        {
+            LaneExport lane;
+            lane.name = "Bass";
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            lane.sample = SampleData::load (wav, formats);
+            lane.category = catBass;
+            lane.libraryFile = wav;
+            lane.style = "techno";
+            lane.filter = "reese";
+            lane.samePack = true;
+            lane.recentChoice = 1;
+            lane.favourites = FavouriteList().toString();
+            const auto copy = dir.getChildFile ("Export copy.wav");
+            wav.copyFileTo (copy);
+            const auto patch = samplerPatch (lane, 120.0, copy);
+            expectEquals (patch["browse"]["category"].toString(), juce::String ("bass"));
+            expectEquals (patch["browse"]["libraryFile"].toString(), wav.getFullPathName());
+
+            SamplerProcessor p;
+            expect (p.applyPatch (patch));
+            expectEquals (p.getCategory(), (int) catBass);
+            expect (p.getSampleFile() == wav, "le sample de la bibliotheque, pas la copie");
+            expectEquals (p.getStyle(), juce::String ("techno"));
+            expectEquals (p.getFilter(), juce::String ("reese"));
+            expect (p.isSamePack());
+            expectEquals (p.getRecentChoice(), 1);
+            expect (p.getColour() == categoryColour (catBass), "la couleur suit le type");
+        }
+
+        beginTest ("Choix du son comme une piste : type, fleches, de, mots, meme pack, favoris, etat");
+        {
+            const auto lib = dir.getChildFile ("BrowseLib");
+            const auto packA = lib.getChildFile ("Pack A"), packB = lib.getChildFile ("Pack B");
+            packA.createDirectory();
+            packB.createDirectory();
+            writeTestSample (packA, "Kick_Punchy_01.wav", 4800, 0.5f, false);
+            writeTestSample (packA, "Kick_Deep_02.wav", 4800, 0.5f, false);
+            writeTestSample (packA, "Kick_909_03.wav", 4800, 0.5f, false);
+            writeTestSample (packB, "Kick_Other_04.wav", 4800, 0.5f, false);
+            wav.copyFileTo (packB.getChildFile ("Bass_Reese_F.wav"));
+            SampleDatabase db (dir.getChildFile ("browse-data"), false);
+            for (auto& f : db.getFolders())
+                db.removeFolder (f);
+            db.addFolder (lib);
+            db.scanNow();
+            expectEquals (db.getFiles (catKick).size(), 4);
+            expectEquals (db.getFiles (catBass).size(), 1);
+
+            SamplerProcessor p;
+            p.setDatabase (&db);
+            expectEquals (p.getCategory(), (int) catKick);
+            p.randomSample();
+            expect (p.getSample() != nullptr);
+            int total = 0;
+            expect (p.getLibraryPosition (total) >= 0);
+            expectEquals (total, 4);
+            const auto first = p.getSampleFile();
+            p.stepSample (+1);
+            expect (p.getSampleFile() != first);
+            p.stepSample (-1);
+            expect (p.getSampleFile() == first);
+
+            p.setFilter ("909");
+            p.randomSample();
+            expectEquals (p.getSampleFile().getFileName(), juce::String ("Kick_909_03.wav"));
+            p.setFilter ({});
+
+            p.setSamePack (true);
+            p.getLibraryPosition (total);
+            expectEquals (total, 3, "Pack A seulement");
+            expectEquals (p.getPack(), juce::String ("Pack A"));
+            p.setSamePack (false);
+
+            p.toggleFavourite();
+            expect (p.isFavourite());
+            p.setFavouritesOnly (true);
+            p.getLibraryPosition (total);
+            expectEquals (total, 1);
+            p.stepSample (+1);
+            expectEquals (p.getSampleFile().getFileName(), juce::String ("Kick_909_03.wav"));
+            p.setFavouritesOnly (false);
+
+            p.setCategory (catBass);
+            expectEquals (p.getSampleFile().getFileName(), juce::String ("Bass_Reese_F.wav"));
+            expect (p.getColour() == categoryColour (catBass));
+
+            p.setFavouritesOnly (true);
+            p.getLibraryPosition (total);
+            expectEquals (total, 0, "pas de basse favorite");
+            p.stepSample (+1);
+            expect (p.getStatus().startsWith ("No favourite"), p.getStatus());
+            p.setFavouritesOnly (false);
+
+            p.setRecentChoice (2);
+            p.setStyle ("techno");
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor q;
+            q.setDatabase (&db);
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            expectEquals (q.getCategory(), (int) catBass);
+            expectEquals (q.getStyle(), juce::String ("techno"));
+            expectEquals (q.getRecentChoice(), 2);
+            expect (q.getSampleFile() == p.getSampleFile());
+            q.setStyle ({});
+            q.setCategory (catKick);
+            q.setFavouritesOnly (true);
+            q.getLibraryPosition (total);
+            expectEquals (total, 1, "les favoris sont gardes avec le projet");
+
+            // Bibliotheque relue quand Dovaky Beat la met a jour
+            SampleDatabase reader (dir.getChildFile ("browse-data"), false);
+            expectEquals (reader.getFiles (catKick).size(), 4);
+            writeTestSample (packB, "Kick_New_05.wav", 4800, 0.5f, false);
+            db.scanNow();
+            expectEquals (reader.getFiles (catKick).size(), 4);
+            reader.reloadFromCache();
+            expectEquals (reader.getFiles (catKick).size(), 5);
+        }
+
+        beginTest ("On C : Transpose cale la hauteur du son sur la note racine");
+        {
+            juce::AudioBuffer<float> a2 (1, 48000);
+            for (int i = 0; i < a2.getNumSamples(); ++i)
+                a2.setSample (0, i, 0.7f * (float) std::sin (juce::MathConstants<double>::twoPi * 110.0 * i / 48000.0));   // A2 = 45
+            const auto file = dir.getChildFile ("Sub_A.wav");
+            writeWav (file, a2, 48000.0);
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (file));
+            const float pitch = p.getDetectedPitch();
+            expectWithinAbsoluteError (pitch, 45.0f, 0.3f);
+            p.setRootOnC (true);
+            expectWithinAbsoluteError (p.currentSettings().transpose, 60.0f - pitch, 0.011f);
+            p.setRootOnC (false);
+            expectEquals (p.currentSettings().transpose, 0.0f);
+        }
+
+        beginTest ("Enveloppe reglee directement sur la courbe");
+        {
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (wav));
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            using H = EnvelopeView::Handle;
+            auto value = [&p] (const char* id) { return p.apvts.getRawParameterValue (id)->load(); };
+            auto msPerPixel = [&view]
+            {
+                const auto g = view.computeGeometry();
+                return g.total / g.rate * 1000.0 / g.area.getWidth();
+            };
+
+            auto g = view.computeGeometry();
+            expect (view.handleAt (view.handlePosition (g, H::end)) == H::end);
+            view.dragHandleTo (H::end, { g.xForHeard (0.2 * g.rate), 150.0f });
+            expectEquals (juce::roundToInt (value (ids::length)), freeLengthChoice);
+            expectWithinAbsoluteError ((double) value (ids::lengthMs), 200.0, 2.0 * msPerPixel());
+
+            g = view.computeGeometry();
+            view.dragHandleTo (H::end, { g.xForHeard (0.24 * g.rate), 150.0f }, true);
+            expectEquals (juce::roundToInt (value (ids::length)), 3, "Maj : la valeur de note la plus proche (1/8 a 120 BPM)");
+
+            g = view.computeGeometry();
+            view.dragHandleTo (H::attack, { g.xForHeard (0.02 * g.rate), 0.0f });
+            expectWithinAbsoluteError ((double) value (ids::attack), 20.0, 2.0 * msPerPixel());
+
+            g = view.computeGeometry();
+            view.dragHandleTo (H::decay, { g.xForHeard (g.attackEnd + 0.05 * g.rate), g.yFor (0.4f) });
+            expectWithinAbsoluteError ((double) value (ids::decay), 50.0, 2.0 * msPerPixel());
+            expectWithinAbsoluteError (value (ids::sustain), 40.0f, 1.0f);
+
+            g = view.computeGeometry();
+            view.dragHandleTo (H::fade, { g.xForHeard (g.end * 0.7), 100.0f });
+            expectWithinAbsoluteError (value (ids::fade), 30.0f, 2.0f);
+
+            g = view.computeGeometry();
+            view.dragHandleTo (H::start, { g.xForSource (0.01 * g.rate), 100.0f });
+            expectWithinAbsoluteError ((double) value (ids::start), 10.0, 2.0 * msPerPixel());
+
+            // Courbe : vers le haut = plus bombee
+            g = view.computeGeometry();
+            expect (view.isAvailable (g, H::attackCurve));
+            const auto dot = view.handlePosition (g, H::attackCurve);
+            view.dragHandleTo (H::attackCurve, dot.translated (0.0f, -40.0f));
+            expect (value (ids::attackCurve) > 20.0f);
+
+            // Gate : relachement de la note d'exemple
+            auto* mode = p.apvts.getParameter (ids::mode);
+            mode->setValueNotifyingHost (mode->convertTo0to1 (1.0f));
+            g = view.computeGeometry();
+            expect (g.noteOff >= 0.0 && view.isAvailable (g, H::release));
+            view.dragHandleTo (H::release, { g.xForHeard (g.noteOff + 0.03 * g.rate), g.area.getBottom() });
+            expectWithinAbsoluteError ((double) value (ids::release), 30.0, 2.0 * msPerPixel());
+        }
+
         dir.deleteRecursively();
     }
 };
@@ -3374,10 +3570,21 @@ static int snapshotSampler (const juce::File& png)
         const double saw = 2.0 * std::fmod (t * f, 1.0) - 1.0, sub = std::sin (juce::MathConstants<double>::twoPi * f * t);
         b.setSample (0, i, (float) ((0.35 * saw + 0.55 * sub) * std::exp (-t * 1.2) * juce::jmin (1.0, t * 300.0)));
     }
-    const auto file = dir.getChildFile ("Reese_Bass_F.wav");
+    const auto pack = dir.getChildFile ("Lib/Deep Bass Pack");
+    pack.createDirectory();
+    const auto file = pack.getChildFile ("Reese_Bass_F.wav");
     writeWav (file, b, rate);
+    for (auto* other : { "Sub_Bass_G.wav", "Wobble_Bass_A.wav", "Bass_Pluck_C.wav" })
+        writeWav (pack.getChildFile (other), b, rate);
+
+    SampleDatabase db (dir.getChildFile ("data"), false);
+    for (auto& f : db.getFolders())
+        db.removeFolder (f);
+    db.addFolder (dir.getChildFile ("Lib"));
+    db.scanNow();
 
     sampler::SamplerProcessor proc;
+    proc.setDatabase (&db);
     juce::DynamicObject::Ptr params = new juce::DynamicObject();
     for (auto [id, value] : { std::pair<const char*, double> { sampler::ids::start, 12.0 }, { sampler::ids::attack, 60.0 },
                               { sampler::ids::attackCurve, 60.0 }, { sampler::ids::decay, 320.0 }, { sampler::ids::decayCurve, -50.0 },
@@ -3390,6 +3597,10 @@ static int snapshotSampler (const juce::File& png)
     patch->setProperty ("sample", file.getFullPathName());
     patch->setProperty ("colour", categoryColour (catBass).toString());
     patch->setProperty ("params", juce::var (params.get()));
+    juce::DynamicObject::Ptr browse = new juce::DynamicObject();
+    browse->setProperty ("category", "bass");
+    browse->setProperty ("rootOnC", true);
+    patch->setProperty ("browse", juce::var (browse.get()));
     proc.applyPatch (juce::var (patch.get()));
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());

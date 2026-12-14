@@ -852,6 +852,17 @@ namespace dovaky
             tmp.moveFileTo (file);
     }
 
+    void SampleDatabase::reloadFromCache()
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            cache.clear();
+        }
+        loadCache();
+        rebuildIndex();
+        sendChangeMessage();
+    }
+
     void SampleDatabase::loadCache()
     {
         const auto json = juce::JSON::parse (dataDirectory.getChildFile ("library.json"));

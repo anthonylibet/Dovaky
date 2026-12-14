@@ -1,5 +1,6 @@
 #include "SamplerProcessor.h"
 #include "SamplerEditor.h"
+#include "../Tuning.h"
 
 namespace dovaky::sampler
 {
@@ -84,6 +85,215 @@ namespace dovaky::sampler
     SamplerProcessor::~SamplerProcessor()
     {
         stopTimer();
+        if (auto* lib = getLibrary())
+            lib->removeChangeListener (this);
+    }
+
+    //==============================================================================
+    SamplerLibrary::SamplerLibrary() : db (SampleDatabase::defaultDataDirectory(), false)
+    {
+        loadCategoryColours (db.getSettings());
+        cacheStamp = db.getCacheFile().getLastModificationTime();
+        settingsStamp = db.getSettings().getFile().getLastModificationTime();
+        startTimer (2000);
+    }
+
+    SamplerLibrary::~SamplerLibrary() { stopTimer(); }
+
+    void SamplerLibrary::timerCallback()
+    {
+        // Dovaky Beat analyse et ecrit la bibliotheque ; on relit ce qu'il a ecrit.
+        bool any = false;
+        if (const auto t = db.getCacheFile().getLastModificationTime(); t != cacheStamp)
+        {
+            cacheStamp = t;
+            db.reloadFromCache();
+            any = true;
+        }
+        if (const auto t = db.getSettings().getFile().getLastModificationTime(); t != settingsStamp)
+        {
+            settingsStamp = t;
+            db.getSettings().reload();
+            loadCategoryColours (db.getSettings());
+            any = true;
+        }
+        if (any)
+            sendChangeMessage();
+    }
+
+    //==============================================================================
+    SampleDatabase& SamplerProcessor::getDatabase()
+    {
+        if (database == nullptr)
+        {
+            library = std::make_unique<juce::SharedResourcePointer<SamplerLibrary>>();
+            (*library)->addChangeListener (this);
+            database = &(*library)->database();
+        }
+        return *database;
+    }
+
+    SoundQuery SamplerProcessor::currentQuery() const
+    {
+        SoundQuery q;
+        q.category = category;
+        q.style = style;
+        q.filter = filter;
+        q.loops = false;
+        q.samePack = samePack;
+        q.favouritesOnly = favouritesOnly;
+        q.similarRef = similarRef;
+        q.recentCutoff = recentCutoffFor (recentChoice);
+        return q;
+    }
+
+    juce::Array<juce::File> SamplerProcessor::candidates (bool& restrictedToPack)
+    {
+        return soundCandidates (getDatabase(), favourites, currentQuery(), sampleFile, restrictedToPack);
+    }
+
+    juce::String SamplerProcessor::getPack() { return packOf (getDatabase(), sampleFile); }
+
+    int SamplerProcessor::getLibraryPosition (int& total)
+    {
+        bool inPack = false;
+        const auto list = candidates (inPack);
+        total = list.size();
+        return list.indexOf (sampleFile);
+    }
+
+    void SamplerProcessor::setCategory (int newCategory)
+    {
+        if (newCategory < 0 || newCategory >= numCategories || ! isLaneCategory (newCategory) || isLoopOnlyCategory (newCategory))
+            return;
+        if (newCategory == category && ! colourFromPatch)
+            return;
+        category = newCategory;
+        colourFromPatch = false;
+        similarRef = juce::File();
+        style = styleToKeep (getDatabase(), style, category, false);
+        randomSample();
+        changed();
+    }
+
+    bool SamplerProcessor::setSimilar (bool on)
+    {
+        SampleEntry entry;
+        if (on && (sampleFile == juce::File() || ! getDatabase().getEntry (sampleFile, entry) || entry.features.empty()))
+        {
+            status = "Similar: this sound is not analysed yet (it must be in the sample library).";
+            on = false;
+        }
+        similarRef = on ? sampleFile : juce::File();
+        changed();
+        return on;
+    }
+
+    void SamplerProcessor::toggleFavourite()
+    {
+        if (sampleFile == juce::File())
+            return;
+        const bool now = favourites.toggle (sampleFile, category, false);
+        status = (now ? juce::String::fromUTF8 ("\u2605 Kept in favourites: ") : juce::String ("Removed from favourites: "))
+                 + sampleFile.getFileNameWithoutExtension();
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+        changed();
+    }
+
+    void SamplerProcessor::stepSample (int delta)
+    {
+        bool inPack = false;
+        const auto list = candidates (inPack);
+        if (list.isEmpty())
+        {
+            status = noSoundMessage (currentQuery());
+            changed();
+            return;
+        }
+        int index = list.indexOf (sampleFile);
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            index = index < 0 ? (delta >= 0 ? 0 : list.size() - 1)
+                              : (index + delta + list.size()) % list.size();
+            if (loadLibrarySample (list[index]))
+                return;
+        }
+    }
+
+    void SamplerProcessor::randomSample()
+    {
+        bool inPack = false;
+        const auto list = candidates (inPack);
+        if (list.isEmpty())
+        {
+            status = noSoundMessage (currentQuery());
+            changed();
+            return;
+        }
+        const int current = list.indexOf (sampleFile);
+        auto weights = randomWeights (getDatabase(), list, currentQuery());
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            int index = pickWeighted (weights, current, random);
+            if (index < 0)
+                index = random.nextInt (list.size());
+            if (loadLibrarySample (list[index]))
+                return;
+            weights[(size_t) index] = 0.0;   // illisible : on en tire un autre
+        }
+    }
+
+    bool SamplerProcessor::loadLibrarySample (const juce::File& file)
+    {
+        if (! loadSampleFile (file))
+        {
+            changed();
+            return false;
+        }
+        if (rootOnC)
+            applyRootOnC();
+        changed();
+        return true;
+    }
+
+    void SamplerProcessor::updatePitch()
+    {
+        const auto s = getSample();
+        detectedPitch = s != nullptr ? s->detectedPitch (isBassTuningCategory (category)) : -1.0f;
+    }
+
+    void SamplerProcessor::applyRootOnC()
+    {
+        if (detectedPitch < 0.0f)
+        {
+            status = "On C: the pitch of this sound is unknown (played as it is).";
+            return;
+        }
+        // La note racine joue la hauteur du son : on la decale pour qu'elle joue un C (C3 -> C3).
+        const int rootNote = juce::roundToInt (apvts.getRawParameterValue (ids::root)->load());
+        double t = rootNote - detectedPitch;
+        while (t > 48.0) t -= 12.0;
+        while (t < -48.0) t += 12.0;
+        const int semitones = (int) std::round (t);
+        auto set = [this] (const char* id, float v)
+        {
+            if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+        };
+        set (ids::transpose, (float) semitones);
+        set (ids::fine, (float) std::round ((t - semitones) * 100.0));
+    }
+
+    void SamplerProcessor::setRootOnC (bool on)
+    {
+        rootOnC = on;
+        if (on)
+            applyRootOnC();
+        else
+            for (auto* id : { ids::transpose, ids::fine })
+                if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
+                    param->setValueNotifyingHost (param->convertTo0to1 (0.0f));
+        changed();
     }
 
     bool SamplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -211,6 +421,7 @@ namespace dovaky::sampler
         sampleFile = file;
         soundName = name;
         status = {};
+        updatePitch();
         updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     }
 
@@ -233,17 +444,45 @@ namespace dovaky::sampler
                 if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (p.name.toString())))
                     param->setValueNotifyingHost (param->convertTo0to1 ((float) (double) p.value));
         if (const auto c = patch.getProperty ("colour", juce::var()); c.isString() && c.toString().isNotEmpty())
+        {
             colour = juce::Colour::fromString (c.toString()).withAlpha (1.0f);
+            colourFromPatch = true;
+        }
         else if (c.isInt() || c.isInt64() || c.isDouble())
+        {
             colour = juce::Colour ((juce::uint32) (juce::int64) c).withAlpha (1.0f);
+            colourFromPatch = true;
+        }
 
-        const juce::File file (patch.getProperty ("sample", "").toString());
+        // Recherche du son de la piste : on continue a chercher la ou elle en etait
+        juce::File file (patch.getProperty ("sample", "").toString());
+        if (const auto browse = patch.getProperty ("browse", juce::var()); browse.isObject())
+        {
+            if (const int c = categoryFromId (browse.getProperty ("category", "").toString()); c >= 0)
+            {
+                category = c;
+                colourFromPatch = false;   // la couleur suit le type (et Settings > Track colours)
+            }
+            style = browse.getProperty ("style", "").toString();
+            filter = browse.getProperty ("filter", "").toString();
+            samePack = (bool) browse.getProperty ("samePack", false);
+            favouritesOnly = (bool) browse.getProperty ("favouritesOnly", false);
+            const auto similar = browse.getProperty ("similar", "").toString();
+            similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
+            recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) browse.getProperty ("recent", 0));
+            favourites.fromString (browse.getProperty ("favourites", "").toString());
+            rootOnC = (bool) browse.getProperty ("rootOnC", false);   // Transpose arrive deja calee sur C
+            // Le sample de la bibliotheque (◀ ▶ et les favoris le retrouvent) plutot que la copie du projet
+            if (const juce::File fromLibrary (browse.getProperty ("libraryFile", "").toString()); fromLibrary.existsAsFile())
+                file = fromLibrary;
+        }
         const bool ok = file.existsAsFile() && loadSampleFile (file);
         if (! ok)
             status = "Sample not found: " + file.getFullPathName();
         const auto name = patch.getProperty ("name", "").toString();
         if (name.isNotEmpty() && ok)
             soundName = name + " - " + file.getFileNameWithoutExtension();
+        changed();
         return ok;
     }
 
@@ -285,6 +524,17 @@ namespace dovaky::sampler
         state.setProperty ("name", soundName, nullptr);
         state.setProperty ("file", sampleFile.getFullPathName(), nullptr);
         state.setProperty ("colour", (int) colour.getARGB(), nullptr);
+        state.setProperty ("patchColour", colourFromPatch, nullptr);
+        state.setProperty ("category", juce::String (categoryInfo (category).id), nullptr);
+        state.setProperty ("style", style, nullptr);
+        state.setProperty ("filter", filter, nullptr);
+        state.setProperty ("samePack", samePack, nullptr);
+        state.setProperty ("favouritesOnly", favouritesOnly, nullptr);
+        state.setProperty ("similar", similarRef != juce::File() ? similarRef.getFullPathName() : juce::String(), nullptr);
+        state.setProperty ("recent", recentChoice, nullptr);
+        state.setProperty ("rootOnC", rootOnC, nullptr);
+        if (favourites.count() > 0)
+            state.setProperty ("favourites", favourites.toString(), nullptr);
         if (encodedAudio.getSize() > 0)
             state.setProperty ("audio", encodedAudio, nullptr);
         state.appendChild (apvts.copyState(), nullptr);
@@ -302,6 +552,19 @@ namespace dovaky::sampler
         if (params.isValid())
             apvts.replaceState (params);
         colour = juce::Colour ((juce::uint32) (int) state.getProperty ("colour", (int) colour.getARGB()));
+        const int savedCategory = categoryFromId (state.getProperty ("category", "").toString());
+        colourFromPatch = savedCategory < 0 || (bool) state.getProperty ("patchColour", false);
+        if (savedCategory >= 0)
+            category = savedCategory;
+        style = state.getProperty ("style", "").toString();
+        filter = state.getProperty ("filter", "").toString();
+        samePack = (bool) state.getProperty ("samePack", false);
+        favouritesOnly = (bool) state.getProperty ("favouritesOnly", false);
+        const auto similar = state.getProperty ("similar", "").toString();
+        similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
+        recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) state.getProperty ("recent", 0));
+        rootOnC = (bool) state.getProperty ("rootOnC", false);
+        favourites.fromString (state.getProperty ("favourites", "").toString());
         const juce::File file (state.getProperty ("file", "").toString());
         SampleData::Ptr s;
         if (const auto* block = state.getProperty ("audio").getBinaryData())
@@ -313,6 +576,7 @@ namespace dovaky::sampler
         setSample (s, file, state.getProperty ("name", "").toString());
         if (s == nullptr && file != juce::File())
             status = "Sample not found: " + file.getFullPathName();
+        changed();
     }
 
     //==============================================================================

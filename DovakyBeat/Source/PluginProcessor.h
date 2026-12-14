@@ -9,6 +9,7 @@
 #include "TypeColours.h"
 #include "MidiClip.h"
 #include "Favourites.h"
+#include "SoundBrowser.h"
 
 namespace dovaky
 {
@@ -276,6 +277,7 @@ namespace dovaky
         std::array<juce::String, numLanes> allStyleApplied;  // ce que chaque piste en a garde
         /** Sons proposes pour une piste (categorie, style, filtre, et pack si "meme pack"). */
         juce::Array<juce::File> candidatesFor (int lane, bool& restrictedToPack) const;
+        SoundQuery queryFor (int lane) const;
 
         struct Lane
         {

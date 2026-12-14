@@ -112,6 +112,10 @@ namespace dovaky
         bool isScanning() const { return scanning.load(); }
         float getProgress() const { return progress.load(); }
 
+        /** Relit library.json (ecrit par une autre instance, p. ex. Dovaky Beat pour le Dovaky Sampler) sans rien analyser. */
+        void reloadFromCache();
+        juce::File getCacheFile() const { return dataDirectory.getChildFile ("library.json"); }
+
         /** Analyse complete, synchrone (le thread l'appelle ; les tests aussi). */
         void scanNow();
 

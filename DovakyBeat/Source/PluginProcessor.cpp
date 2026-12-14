@@ -780,24 +780,7 @@ namespace dovaky
     juce::String DovakyBeatProcessor::styleToKeep (const juce::String& style, int category, bool loops) const
     {
         // Le style suit le changement de type s'il y a des sons de ce style ; sinon sa famille ; sinon tous styles.
-        if (style.isEmpty())
-            return {};
-        if (style.contains ("|"))   // plusieurs styles : on garde chacun (ou sa famille) s'il a des sons
-        {
-            juce::StringArray kept;
-            for (auto& p : styleFilterParts (style))
-                kept.add (styleToKeep (p, category, loops));
-            return joinStyleFilter (kept);
-        }
-        if (! database->getFiles (category, style, {}, {}, loops).isEmpty())
-            return style;
-        if (! style.startsWith ("family:"))
-        {
-            const auto family = familyFilter (styleFamily (style));
-            if (! database->getFiles (category, family, {}, {}, loops).isEmpty())
-                return family;
-        }
-        return {};
+        return dovaky::styleToKeep (*database, style, category, loops);
     }
 
     void DovakyBeatProcessor::setCategory (int lane, int category)
@@ -877,56 +860,32 @@ namespace dovaky
 
     juce::String DovakyBeatProcessor::getLanePack (int lane) const
     {
-        SampleEntry entry;
-        const auto& file = lanes[(size_t) lane].file;
-        return file != juce::File() && database->getEntry (file, entry) ? entry.pack : juce::String();
+        return packOf (*database, lanes[(size_t) lane].file);
     }
 
     juce::int64 DovakyBeatProcessor::getRecentCutoff() const
     {
-        const int days = recentChoiceDays (juce::roundToInt (recentParam->load()));
-        return days > 0 ? juce::Time::currentTimeMillis() - (juce::int64) days * 24 * 3600 * 1000 : 0;
+        return recentCutoffFor (juce::roundToInt (recentParam->load()));
     }
 
     juce::Array<juce::File> DovakyBeatProcessor::candidatesFor (int lane, bool& restrictedToPack) const
     {
+        return soundCandidates (*database, favouriteList, queryFor (lane), lanes[(size_t) lane].file, restrictedToPack);
+    }
+
+    SoundQuery DovakyBeatProcessor::queryFor (int lane) const
+    {
         const auto& lc = lanes[(size_t) lane];
-        restrictedToPack = false;
-        const bool loops = lc.isLoop();
-
-        // Sons recents d'abord ; si aucun son recent ne correspond, tous les sons.
-        auto query = [&] (const juce::String& pack)
-        {
-            if (const auto cutoff = getRecentCutoff(); cutoff > 0)
-                if (auto recent = database->getFiles (lc.category, lc.style, lc.filter, pack, loops, cutoff); ! recent.isEmpty())
-                    return recent;
-            return database->getFiles (lc.category, lc.style, lc.filter, pack, loops);
-        };
-
-        if (lc.favouritesOnly)
-            return favouriteList.forLane (lc.category, loops);   // les favoris du type, sans autre filtre
-
-        juce::Array<juce::File> list;
-        if (lc.samePack)
-            if (const auto pack = getLanePack (lane); pack.isNotEmpty())
-            {
-                list = query (pack);
-                restrictedToPack = ! list.isEmpty();
-            }
-        if (! restrictedToPack)
-            list = query ({});
-
-        // Mode similaire : la reference puis les sons les plus proches, du plus au moins ressemblant
-        if (lc.similarRef != juce::File())
-        {
-            auto similar = database->getSimilar (lc.similarRef, list, similarListSize);
-            if (! similar.isEmpty())
-            {
-                similar.insert (0, lc.similarRef);
-                return similar;
-            }
-        }
-        return list;
+        SoundQuery q;
+        q.category = lc.category;
+        q.style = lc.style;
+        q.filter = lc.filter;
+        q.loops = lc.isLoop();
+        q.samePack = lc.samePack;
+        q.favouritesOnly = lc.favouritesOnly;
+        q.similarRef = lc.similarRef;
+        q.recentCutoff = getRecentCutoff();
+        return q;
     }
 
     void DovakyBeatProcessor::clearFavourites()
@@ -975,10 +934,7 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus (isFavouritesOnly (lane)
-                ? fr ("No favourite ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound") + fr (" yet: click \u2606 to keep a sound.")
-                : juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
-                  + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
+            setStatus (noSoundMessage (queryFor (lane)));
             return;
         }
 
@@ -998,29 +954,14 @@ namespace dovaky
         const auto list = candidatesFor (lane, inPack);
         if (list.isEmpty())
         {
-            setStatus (isFavouritesOnly (lane)
-                ? fr ("No favourite ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound") + fr (" yet: click \u2606 to keep a sound.")
-                : juce::String ("No ") + getLaneName (lane) + (isLoopMode (lane) ? " loop" : " sound")
-                  + " found with this style / filter. Add your Splice folder in Settings > Sample library, or widen the search.");
+            setStatus (noSoundMessage (queryFor (lane)));
             return;
         }
 
         const int current = list.indexOf (lanes[(size_t) lane].file);
 
         // Mode similaire : un des plus proches. Sinon tirage pondere : un son recent sort plus souvent.
-        std::vector<double> weights ((size_t) list.size(), 1.0);
-        if (isSimilar (lane) && list[0] == lanes[(size_t) lane].similarRef)
-        {
-            for (int i = 0; i < list.size(); ++i)
-                weights[(size_t) i] = i >= 1 && i <= similarRandomPool ? 1.0 : 0.0;
-        }
-        else
-        {
-            const auto now = juce::Time::currentTimeMillis();
-            const auto dates = database->getAddedDates (list);
-            for (size_t i = 0; i < dates.size(); ++i)
-                weights[i] = recencyWeight (now, dates[i]);
-        }
+        auto weights = randomWeights (*database, list, queryFor (lane));
 
         for (int attempt = 0; attempt < 8; ++attempt)
         {
@@ -1170,6 +1111,14 @@ namespace dovaky
         out.useSampler = lane.useSampler && mode != modeLoop;
         if (lane.rootOnC && out.sample != nullptr && mode == modeShot)
             out.detectedPitch = out.sample->detectedPitch (isBassTuningCategory (lane.category));
+        out.libraryFile = lane.file;
+        out.style = lane.style;
+        out.filter = lane.filter;
+        out.samePack = lane.samePack;
+        out.favouritesOnly = lane.favouritesOnly;
+        out.similarRef = lane.similarRef;
+        out.recentChoice = juce::roundToInt (recentParam->load());
+        out.favourites = favouriteList.toString();
         out.linkTrack = links[(size_t) l].track;
         out.linkSample = links[(size_t) l].sample;
         return out;

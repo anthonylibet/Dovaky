@@ -38,6 +38,12 @@ namespace dovaky
         bool rootOnC = false;                   // Simpler transpose pour mettre le son sur C, notes a la hauteur reelle
         float detectedPitch = -1.0f;            // hauteur du sample (note MIDI fractionnaire, < 0 : inconnue)
         bool useSampler = false;                // Ableton : un Dovaky Sampler a la place du Simpler (pas en mode loop)
+        // Choix du son de la piste, repris par le Dovaky Sampler pour continuer a chercher comme dans Dovaky Beat
+        juce::File libraryFile;                 // le sample de la bibliotheque (pas la copie du projet)
+        juce::String style, filter, favourites; // favourites : FavouriteList::toString()
+        bool samePack = false, favouritesOnly = false;
+        juce::File similarRef;
+        int recentChoice = 0;
 
         bool hasHits (int bars = numBars) const;
     };

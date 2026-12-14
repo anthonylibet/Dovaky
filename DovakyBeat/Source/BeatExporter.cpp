@@ -238,6 +238,22 @@ namespace dovaky
         patch->setProperty ("sample", sampleFile.getFullPathName());
         patch->setProperty ("colour", juce::Colour (lane.colour).withAlpha (1.0f).toString());
         patch->setProperty ("params", juce::var (params));
+
+        // Recherche du son : le Dovaky Sampler continue comme la piste (type, style, mots, pack, similaires, favoris)
+        auto* browse = new juce::DynamicObject();
+        if (lane.category >= 0 && lane.category < numCategories)
+            browse->setProperty ("category", juce::String (categoryInfo (lane.category).id));
+        browse->setProperty ("style", lane.style);
+        browse->setProperty ("filter", lane.filter);
+        browse->setProperty ("samePack", lane.samePack);
+        browse->setProperty ("favouritesOnly", lane.favouritesOnly);
+        browse->setProperty ("similar", lane.similarRef != juce::File() ? lane.similarRef.getFullPathName() : juce::String());
+        browse->setProperty ("recent", lane.recentChoice);
+        browse->setProperty ("favourites", lane.favourites);
+        browse->setProperty ("rootOnC", lane.midi || rootOnCFor (lane).ok);   // transpose deja calee sur C
+        if (lane.libraryFile != juce::File())
+            browse->setProperty ("libraryFile", lane.libraryFile.getFullPathName());
+        patch->setProperty ("browse", juce::var (browse));
         return juce::var (patch);
     }
 
