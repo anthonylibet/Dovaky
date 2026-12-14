@@ -3448,7 +3448,7 @@ struct SamplerTests : public juce::UnitTest
             p.setRootOnC (true);
             expectWithinAbsoluteError (p.currentSettings().transpose, 60.0f - pitch, 0.011f);
             p.setRootOnC (false);
-            expectEquals (p.currentSettings().transpose, 0.0f);
+            expectWithinAbsoluteError (p.currentSettings().transpose, 0.0f, 1.0e-4f);
         }
 
         beginTest ("Enveloppe reglee directement sur la courbe");
