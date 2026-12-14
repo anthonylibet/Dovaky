@@ -89,14 +89,57 @@ target_link_libraries(DovakyBeat
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+# Dovaky Sampler : une piste de Dovaky Beat sous forme d'instrument (son integre, enveloppe complete).
+juce_add_plugin(DovakySampler
+    COMPANY_NAME "Dovaky"
+    BUNDLE_ID "com.dovaky.sampler"
+    PLUGIN_MANUFACTURER_CODE Dvky
+    PLUGIN_CODE DvSm
+    FORMATS VST3 AU
+    PRODUCT_NAME "Dovaky Sampler"
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    VST3_CATEGORIES Instrument Sampler
+    AU_MAIN_TYPE kAudioUnitType_MusicDevice
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+
+set(SAMPLER_SOURCES
+    Source/Sampler/SamplerEngine.cpp
+    Source/Sampler/SamplerProcessor.cpp
+    Source/Sampler/SamplerEditor.cpp)
+
+target_sources(DovakySampler PRIVATE
+    ${SAMPLER_SOURCES}
+    Source/SampleData.cpp
+    Source/Tuning.cpp
+    Source/Look.cpp)
+target_compile_options(DovakySampler PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+target_compile_definitions(DovakySampler PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+target_link_libraries(DovakySampler
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_audio_formats
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
 if(DOVAKY_BUILD_TESTS)
     # Application console qui compile les memes sources que le plugin, sans hote.
     juce_add_console_app(DovakyBeatTests PRODUCT_NAME "DovakyBeatTests")
-    target_sources(DovakyBeatTests PRIVATE Tests/TestMain.cpp ${DOVAKY_SOURCES})
+    target_sources(DovakyBeatTests PRIVATE Tests/TestMain.cpp ${DOVAKY_SOURCES} ${SAMPLER_SOURCES})
     target_include_directories(DovakyBeatTests PRIVATE Source)
     target_compile_options(DovakyBeatTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     target_compile_definitions(DovakyBeatTests PRIVATE
-        JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_STANDALONE_APPLICATION=1)
+        JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_STANDALONE_APPLICATION=1
+        DOVAKY_SAMPLER_NO_ENTRY=1)
     target_link_libraries(DovakyBeatTests PRIVATE
         ${DOVAKY_SQLITE}
         juce::juce_audio_utils

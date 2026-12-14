@@ -11,6 +11,8 @@
 #include "BeatExporter.h"
 #include "Patterns.h"
 #include "SoundFeatures.h"
+#include "Sampler/SamplerProcessor.h"
+#include "Sampler/SamplerEditor.h"
 
 using namespace dovaky;
 
@@ -2775,6 +2777,317 @@ public:
 
 static MidiLaneTests midiLaneTests;
 
+//==============================================================================
+/** Dovaky Sampler : moteur (enveloppe, courbes, Gate, mono / poly), reglage envoye par Dovaky Beat, etat avec le son integre. */
+struct SamplerTests : public juce::UnitTest
+{
+    SamplerTests() : juce::UnitTest ("Dovaky Sampler") {}
+
+    static SampleData::Ptr constant (float value, int length, double rate = 48000.0)
+    {
+        SampleData::Ptr s = new SampleData();
+        s->sampleRate = rate;
+        s->buffer.setSize (1, length);
+        for (int i = 0; i < length; ++i)
+            s->buffer.setSample (0, i, value);
+        return s;
+    }
+
+    /** Joue une note (et la relache a releaseAt si >= 0) ; renvoie le canal gauche. */
+    static juce::AudioBuffer<float> play (const sampler::Settings& s, SampleData::Ptr sample, int length, int releaseAt = -1,
+                                          float velocity = 1.0f, int note = 60)
+    {
+        sampler::Engine engine;
+        engine.setSampleRate (48000.0);
+        juce::AudioBuffer<float> out (2, length);
+        out.clear();
+        engine.noteOn (note, velocity, sample, s, 120.0);
+        if (releaseAt >= 0)
+        {
+            engine.render (out, 0, releaseAt);
+            engine.noteOff (note, s);
+            engine.render (out, releaseAt, length - releaseAt);
+        }
+        else
+        {
+            engine.render (out, 0, length);
+        }
+        return out;
+    }
+
+    static void setParam (sampler::SamplerProcessor& p, const char* id, float value)
+    {
+        auto* param = p.apvts.getParameter (id);
+        param->setValueNotifyingHost (param->convertTo0to1 (value));
+    }
+
+    void runTest() override
+    {
+        using namespace sampler;
+        const auto sample = constant (0.5f, 48000);
+
+        beginTest ("Reglages par defaut : le son tel quel, comme une piste de Dovaky Beat");
+        {
+            Settings s;
+            auto out = play (s, sample, 50000);
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.5f, 1.0e-6f);
+            expectWithinAbsoluteError (out.getSample (1, 30000), 0.5f, 1.0e-6f);
+            expectEquals (out.getSample (0, 48500), 0.0f, "fini a la fin du sample");
+            auto soft = play (s, sample, 100, -1, 0.5f);
+            expectWithinAbsoluteError (soft.getSample (0, 50), 0.25f, 1.0e-6f, "velocite lineaire");
+            s.velocity = 0.0f;
+            auto flat = play (s, sample, 100, -1, 0.5f);
+            expectWithinAbsoluteError (flat.getSample (0, 50), 0.5f, 1.0e-6f, "Velocity 0 % : volume fixe");
+            s.velocity = 1.0f;
+            s.volumeDb = -6.0f;
+            auto quiet = play (s, sample, 100);
+            expectWithinAbsoluteError (quiet.getSample (0, 50), 0.5f * juce::Decibels::decibelsToGain (-6.0f), 1.0e-5f);
+        }
+
+        beginTest ("Hauteur : racine, Transpose, frequences d'echantillonnage");
+        {
+            Settings s;
+            expectWithinAbsoluteError (Engine::incrementFor (72, s, 48000.0, 48000.0), 2.0, 1.0e-9);
+            expectWithinAbsoluteError (Engine::incrementFor (60, s, 44100.0, 88200.0), 0.5, 1.0e-9);
+            s.rootNote = 48;
+            s.transpose = -12.0f;
+            expectWithinAbsoluteError (Engine::incrementFor (60, s, 48000.0, 48000.0), 1.0, 1.0e-9);
+            s.transpose = -11.5f;
+            expectWithinAbsoluteError (Engine::incrementFor (60, s, 48000.0, 48000.0), std::pow (2.0, 0.5 / 12.0), 1.0e-9);
+        }
+
+        beginTest ("Attaque : duree et courbe");
+        {
+            Settings s;
+            s.shape.attackMs = 10.0;   // 480 echantillons
+            const float linear = play (s, sample, 600).getSample (0, 239);
+            expectWithinAbsoluteError (linear, 0.25f, 0.01f, "mi-attaque lineaire : moitie du niveau");
+            expectWithinAbsoluteError (play (s, sample, 600).getSample (0, 500), 0.5f, 1.0e-6f, "apres l'attaque : plein niveau");
+            s.attackCurve = 1.0f;
+            const float fast = play (s, sample, 600).getSample (0, 239);
+            s.attackCurve = -1.0f;
+            const float slow = play (s, sample, 600).getSample (0, 239);
+            expectGreaterThan (fast, linear + 0.05f, "courbe + : monte tout de suite");
+            expectLessThan (slow, linear - 0.05f, "courbe - : demarre doucement");
+        }
+
+        beginTest ("Decay et sustain");
+        {
+            Settings s;
+            s.decayMs = 10.0;
+            s.sustain = 0.5f;
+            auto out = play (s, sample, 2000);
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.5f, 0.01f, "le decay part du plein niveau");
+            expectWithinAbsoluteError (out.getSample (0, 240), 0.375f, 0.01f, "mi-decay");
+            expectWithinAbsoluteError (out.getSample (0, 1500), 0.25f, 1.0e-5f, "puis le sustain");
+            s.decayCurve = -1.0f;
+            expectLessThan (play (s, sample, 2000).getSample (0, 240), 0.36f, "courbe du decay");
+            s.sustain = 0.0f;
+            s.decayCurve = 0.0f;
+            sampler::Engine engine;
+            engine.setSampleRate (48000.0);
+            juce::AudioBuffer<float> b (2, 2000);
+            b.clear();
+            engine.noteOn (60, 1.0f, sample, s, 120.0);
+            engine.render (b, 0, 2000);
+            expectEquals (engine.activeVoices(), 0, "sustain 0 : la voix s'arrete apres le decay");
+        }
+
+        beginTest ("Gate : la fin de la note coupe le son avec le release ; One-shot l'ignore");
+        {
+            Settings s;
+            auto oneShot = play (s, sample, 3000, 100);
+            expectWithinAbsoluteError (oneShot.getSample (0, 2000), 0.5f, 1.0e-6f, "One-shot : continue apres la fin de la note");
+            s.gate = true;
+            s.releaseMs = 10.0;   // 480 echantillons
+            auto gated = play (s, sample, 3000, 100);
+            expectWithinAbsoluteError (gated.getSample (0, 99), 0.5f, 1.0e-6f);
+            expectWithinAbsoluteError (gated.getSample (0, 340), 0.25f, 0.01f, "mi-release");
+            expectEquals (gated.getSample (0, 700), 0.0f, "apres le release : silence");
+            s.releaseCurve = -1.0f;
+            expectLessThan (play (s, sample, 3000, 100).getSample (0, 340), 0.24f, "courbe du release");
+        }
+
+        beginTest ("Forme de Dovaky Beat : debut, duree, fondu");
+        {
+            juce::AudioBuffer<float> ramp (1, 48000);
+            for (int i = 0; i < 48000; ++i)
+                ramp.setSample (0, i, (float) i / 48000.0f);
+            SampleData::Ptr r = new SampleData();
+            r->sampleRate = 48000.0;
+            r->buffer = ramp;
+            Settings s;
+            s.shape.startMs = 100.0;
+            s.shape.lengthMs = 200.0;   // 9600 echantillons
+            auto out = play (s, r, 20000);
+            expectWithinAbsoluteError (out.getSample (0, 0), 0.1f, 1.0e-5f, "commence au Start");
+            expectGreaterThan (out.getSample (0, 9000), 0.2f);
+            expectEquals (out.getSample (0, 9700), 0.0f, "s'arrete a la duree");
+            s.shape.lengthMs = 0.0;
+            s.shape.lengthBeats = 1.0;   // un temps a 120 BPM = 24000
+            auto beat = play (s, r, 30000);
+            expectGreaterThan (beat.getSample (0, 23000), 0.0f);
+            expectEquals (beat.getSample (0, 24100), 0.0f, "duree en temps : suit le tempo");
+        }
+
+        beginTest ("Mono : chaque note coupe la precedente ; Poly : accords ; meme note rejouee coupee");
+        {
+            Settings s;
+            Engine engine;
+            engine.setSampleRate (48000.0);
+            juce::AudioBuffer<float> b (2, 1000);
+            engine.noteOn (60, 1.0f, sample, s, 120.0);
+            engine.noteOn (64, 1.0f, sample, s, 120.0);
+            b.clear();
+            engine.render (b, 0, 1000);
+            expectEquals (engine.activeVoices(), 1, "mono");
+            expectWithinAbsoluteError (b.getSample (0, 500), 0.5f, 1.0e-6f, "pas d'addition apres le choke");
+
+            s.poly = true;
+            Engine poly;
+            poly.setSampleRate (48000.0);
+            poly.noteOn (60, 1.0f, sample, s, 120.0);
+            poly.noteOn (64, 1.0f, sample, s, 120.0);
+            poly.noteOn (67, 1.0f, sample, s, 120.0);
+            b.clear();
+            poly.render (b, 0, 1000);
+            expectEquals (poly.activeVoices(), 3, "poly");
+            expectWithinAbsoluteError (b.getSample (0, 500), 1.5f, 1.0e-5f);
+            poly.noteOn (64, 1.0f, sample, s, 120.0);
+            poly.render (b, 0, 1000);
+            expectEquals (poly.activeVoices(), 3, "la meme note rejouee coupe l'ancienne");
+            poly.allNotesOff();
+            poly.render (b, 0, 1000);
+            expectEquals (poly.activeVoices(), 0, "All notes off");
+        }
+
+        const auto dir = juce::File::createTempFile ("dovaky-sampler");
+        dir.createDirectory();
+        juce::AudioBuffer<float> tone (2, 24000);
+        for (int i = 0; i < tone.getNumSamples(); ++i)
+        {
+            tone.setSample (0, i, 0.6f * (float) std::sin (i * 0.05));
+            tone.setSample (1, i, 0.3f * (float) std::sin (i * 0.07));
+        }
+        const auto wav = dir.getChildFile ("Reese_Bass_F.wav");
+        writeWav (wav, tone, 48000.0);
+
+        beginTest ("Reglage envoye par Dovaky Beat");
+        {
+            SamplerProcessor p;
+            juce::DynamicObject::Ptr params = new juce::DynamicObject();
+            params->setProperty (ids::attack, 5.0);
+            params->setProperty (ids::length, freeLengthChoice);
+            params->setProperty (ids::lengthMs, 120.0);
+            params->setProperty (ids::fadeCurve, -40);
+            params->setProperty (ids::mode, 1);
+            params->setProperty (ids::voices, 1);
+            params->setProperty (ids::transpose, -5);
+            params->setProperty (ids::fine, 30.0);
+            params->setProperty (ids::volume, -3.5);
+            params->setProperty ("unknown", 1.0);
+            juce::DynamicObject::Ptr patch = new juce::DynamicObject();
+            patch->setProperty ("name", "Bass");
+            patch->setProperty ("sample", wav.getFullPathName());
+            patch->setProperty ("colour", "ff33cc99");
+            patch->setProperty ("params", juce::var (params.get()));
+            expect (p.applyPatch (juce::var (patch.get())));
+            const auto s = p.currentSettings();
+            expectWithinAbsoluteError ((float) s.shape.attackMs, 5.0f, 0.05f);
+            expectEquals (s.shape.lengthBeats, 0.0);
+            expectWithinAbsoluteError ((float) s.shape.lengthMs, 120.0f, 0.5f);
+            expectWithinAbsoluteError (s.shape.curve, -0.4f, 1.0e-4f);
+            expect (s.gate && s.poly);
+            expectWithinAbsoluteError (s.transpose, -4.7f, 1.0e-4f);
+            expectWithinAbsoluteError (s.volumeDb, -3.5f, 0.05f);
+            expect (p.getColour() == juce::Colour (0xff33cc99));
+            expectEquals (p.getSoundName(), juce::String ("Bass - Reese_Bass_F"));
+            expect (p.getSample() != nullptr && p.getSample()->buffer.getNumSamples() == 24000);
+
+            juce::DynamicObject::Ptr missing = new juce::DynamicObject();
+            missing->setProperty ("sample", dir.getChildFile ("nope.wav").getFullPathName());
+            SamplerProcessor q;
+            expect (! q.applyPatch (juce::var (missing.get())));
+            expect (q.getStatus().contains ("nope.wav"));
+        }
+
+        beginTest ("Etat du projet : le son est dans le plugin (le set reste complet sans le fichier)");
+        {
+            juce::MemoryBlock state;
+            {
+                SamplerProcessor p;
+                expect (p.loadSampleFile (wav));
+                setParam (p, ids::decay, 250.0f);
+                setParam (p, ids::sustain, 40.0f);
+                setParam (p, ids::root, 48.0f);
+                p.getStateInformation (state);
+            }
+            const auto moved = dir.getChildFile ("gone.wav");
+            expect (wav.moveFileTo (moved));
+            SamplerProcessor r;
+            r.setStateInformation (state.getData(), (int) state.getSize());
+            auto s = r.getSample();
+            expect (s != nullptr, "son relu depuis l'etat");
+            if (s != nullptr)
+            {
+                expectEquals (s->buffer.getNumChannels(), 2);
+                expectEquals (s->buffer.getNumSamples(), 24000);
+                expectWithinAbsoluteError (s->buffer.getSample (0, 1234), tone.getSample (0, 1234), 1.0e-4f);
+                expectWithinAbsoluteError (s->buffer.getSample (1, 777), tone.getSample (1, 777), 1.0e-4f);
+            }
+            const auto settings = r.currentSettings();
+            expectWithinAbsoluteError ((float) settings.decayMs, 250.0f, 0.1f);
+            expectWithinAbsoluteError (settings.sustain, 0.4f, 1.0e-3f);
+            expectEquals (settings.rootNote, 48);
+            expectEquals (r.getSoundName(), juce::String ("Reese_Bass_F"));
+            expect (! r.tryClaimPatch (dir.getChildFile ("sampler.claim")), "un plugin restaure ne prend pas de reglage");
+            expect (moved.moveFileTo (wav));
+        }
+
+        beginTest ("Reglage depose par le script : pris une seule fois, reponse ecrite");
+        {
+            const auto claim = dir.getChildFile ("sampler.claim");
+            juce::DynamicObject::Ptr patch = new juce::DynamicObject();
+            patch->setProperty ("name", "Kick");
+            patch->setProperty ("sample", wav.getFullPathName());
+            claim.replaceWithText (juce::JSON::toString (juce::var (patch.get())));
+            SamplerProcessor first, second;
+            expect (first.tryClaimPatch (claim));
+            expect (! claim.existsAsFile(), "fichier pris");
+            expect (! second.tryClaimPatch (claim), "un seul plugin prend le reglage");
+            expect (first.getSample() != nullptr);
+            const auto answer = juce::JSON::parse (dir.getChildFile ("sampler.answer").loadFileAsString());
+            expect ((bool) answer.getProperty ("ok", false));
+            expect (! first.tryClaimPatch (claim), "une seule fois");
+
+            claim.replaceWithText (juce::JSON::toString (juce::var (patch.get())));
+            claim.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::minutes (5));
+            SamplerProcessor late;
+            expect (! late.tryClaimPatch (claim), "reglage trop ancien : ignore");
+            claim.deleteFile();
+        }
+
+        beginTest ("Plugin : notes MIDI a l'echantillon pres");
+        {
+            SamplerProcessor p;
+            expect (p.loadSampleFile (wav));
+            p.setPlayConfigDetails (0, 2, 48000.0, 512);
+            p.prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), 100);
+            p.processBlock (out, midi);
+            expectEquals (out.getMagnitude (0, 100), 0.0f, "rien avant la note");
+            expectGreaterThan (out.getMagnitude (100, 412), 0.1f);
+            expectEquals ((int) p.playPositions().size(), 1);
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static SamplerTests samplerTests;
+
 enum class SnapshotView { main, library, shape, styles, fx, colours, settings, midi };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
@@ -2969,12 +3282,62 @@ static int snapshot (const juce::File& png, SnapshotView view)
     return ok ? 0 : 1;
 }
 
+/** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee. */
+static int snapshotSampler (const juce::File& png)
+{
+    const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
+    dir.createDirectory();
+    const double rate = 44100.0;
+    const int length = (int) (rate * 1.6);
+    juce::AudioBuffer<float> b (1, length);
+    for (int i = 0; i < length; ++i)
+    {
+        const double t = i / rate, f = 43.65;   // F1
+        const double saw = 2.0 * std::fmod (t * f, 1.0) - 1.0, sub = std::sin (juce::MathConstants<double>::twoPi * f * t);
+        b.setSample (0, i, (float) ((0.35 * saw + 0.55 * sub) * std::exp (-t * 1.2) * juce::jmin (1.0, t * 300.0)));
+    }
+    const auto file = dir.getChildFile ("Reese_Bass_F.wav");
+    writeWav (file, b, rate);
+
+    sampler::SamplerProcessor proc;
+    juce::DynamicObject::Ptr params = new juce::DynamicObject();
+    for (auto [id, value] : { std::pair<const char*, double> { sampler::ids::start, 12.0 }, { sampler::ids::attack, 60.0 },
+                              { sampler::ids::attackCurve, 60.0 }, { sampler::ids::decay, 320.0 }, { sampler::ids::decayCurve, -50.0 },
+                              { sampler::ids::sustain, 55.0 }, { sampler::ids::length, 3.0 }, { sampler::ids::fade, 25.0 },
+                              { sampler::ids::fadeCurve, -60.0 }, { sampler::ids::release, 120.0 }, { sampler::ids::releaseCurve, -30.0 },
+                              { sampler::ids::mode, 1.0 }, { sampler::ids::transpose, -5.0 }, { sampler::ids::volume, -2.5 } })
+        params->setProperty (id, value);
+    juce::DynamicObject::Ptr patch = new juce::DynamicObject();
+    patch->setProperty ("name", "Bass");
+    patch->setProperty ("sample", file.getFullPathName());
+    patch->setProperty ("colour", categoryColour (catBass).toString());
+    patch->setProperty ("params", juce::var (params.get()));
+    proc.applyPatch (juce::var (patch.get()));
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
+    {
+        juce::Graphics g (image);
+        g.addTransform (juce::AffineTransform::scale (2.0f));
+        editor->paintEntireComponent (g, true);
+    }
+    juce::PNGImageFormat format;
+    png.deleteFile();
+    juce::FileOutputStream out (png);
+    const bool ok = format.writeImageToStream (image, out);
+    editor.reset();
+    dir.deleteRecursively();
+    return ok ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
     {
         const juce::String mode (argv[1]);
+        if (mode == "--snapshot-sampler")
+            return snapshotSampler (juce::File (juce::String (argv[2])));
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape
