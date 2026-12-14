@@ -26,7 +26,7 @@ jobs:
         run: cmake -S DovakyBeat -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
       - name: Compiler
-        run: cmake --build build --config Release --target DovakyBeat_VST3 DovakyBeat_AU DovakyBeatTests -j 4
+        run: cmake --build build --config Release --target DovakyBeat_VST3 DovakyBeat_AU DovakySampler_VST3 DovakySampler_AU DovakyBeatTests -j 4
 
       - name: Tests
         run: |
@@ -39,8 +39,9 @@ jobs:
           mkdir -p "$P/Script Ableton"
           cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "$P/"
           cp -R "build/DovakyBeat_artefacts/Release/AU/Dovaky Beat.component" "$P/"
-          codesign --force --deep -s - "$P/Dovaky Beat.vst3"
-          codesign --force --deep -s - "$P/Dovaky Beat.component"
+          cp -R "build/DovakySampler_artefacts/Release/VST3/Dovaky Sampler.vst3" "$P/"
+          cp -R "build/DovakySampler_artefacts/Release/AU/Dovaky Sampler.component" "$P/"
+          for b in "$P"/*.vst3 "$P"/*.component; do codesign --force --deep -s - "$b"; done
           cp -R DovakyBeat/Ableton/DovakyBeat "$P/Script Ableton/"
           find "$P" -name "__pycache__" -type d -prune -exec rm -rf {} +
           cp "DovakyBeat/Installer/Installer Dovaky Beat.command" "$P/"
@@ -56,6 +57,9 @@ jobs:
           echo | HOME="$T/home" bash "$T/zip/Dovaky Beat (macOS)/Installer Dovaky Beat.command"
           test -x "$T/home/Library/Audio/Plug-Ins/VST3/Dovaky Beat.vst3/Contents/MacOS/Dovaky Beat"
           test -d "$T/home/Library/Audio/Plug-Ins/Components/Dovaky Beat.component"
+          test -x "$T/home/Library/Audio/Plug-Ins/VST3/Dovaky Sampler.vst3/Contents/MacOS/Dovaky Sampler"
+          test -d "$T/home/Library/Audio/Plug-Ins/Components/Dovaky Sampler.component"
+          codesign --verify --deep "$T/home/Library/Audio/Plug-Ins/VST3/Dovaky Sampler.vst3"
           test -f "$T/home/Music/Ableton/User Library/Remote Scripts/DovakyBeat/__init__.py"
           codesign --verify --deep "$T/home/Library/Audio/Plug-Ins/VST3/Dovaky Beat.vst3"
 
@@ -74,7 +78,7 @@ jobs:
         run: cmake -S DovakyBeat -B build -A x64
 
       - name: Compiler
-        run: cmake --build build --config Release --target DovakyBeat_VST3 DovakyBeatTests -j 4
+        run: cmake --build build --config Release --target DovakyBeat_VST3 DovakySampler_VST3 DovakyBeatTests -j 4
 
       - name: Tests
         shell: bash
@@ -88,6 +92,7 @@ jobs:
           P="dist/Dovaky Beat (Windows)"
           mkdir -p "$P/Script Ableton"
           cp -R "build/DovakyBeat_artefacts/Release/VST3/Dovaky Beat.vst3" "$P/"
+          cp -R "build/DovakySampler_artefacts/Release/VST3/Dovaky Sampler.vst3" "$P/"
           cp -R DovakyBeat/Ableton/DovakyBeat "$P/Script Ableton/"
           find "$P" -name "__pycache__" -type d -prune -exec rm -rf {} +
           cp "DovakyBeat/Installer/Installer Dovaky Beat.bat" DovakyBeat/Installer/install.ps1 "$P/"
@@ -103,6 +108,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "installeur en erreur" }
           $vst3 = Join-Path $env:CommonProgramFiles "VST3\Dovaky Beat.vst3\Contents\x86_64-win\Dovaky Beat.vst3"
           if (-not (Test-Path -LiteralPath $vst3)) { throw "plugin absent : $vst3" }
+          $sampler = Join-Path $env:CommonProgramFiles "VST3\Dovaky Sampler.vst3\Contents\x86_64-win\Dovaky Sampler.vst3"
+          if (-not (Test-Path -LiteralPath $sampler)) { throw "plugin absent : $sampler" }
           $script = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Ableton\User Library\Remote Scripts\DovakyBeat\__init__.py"
           if (-not (Test-Path -LiteralPath $script)) { throw "script absent : $script" }
 

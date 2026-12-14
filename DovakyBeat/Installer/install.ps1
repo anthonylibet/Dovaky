@@ -1,4 +1,4 @@
-﻿# Installe Dovaky Beat sur Windows : plugin VST3 et script Ableton (création des pistes).
+﻿# Installe Dovaky Beat sur Windows : plugins VST3 (Dovaky Beat et Dovaky Sampler) et script Ableton (création des pistes).
 # Lancer « Installer Dovaky Beat.bat » (double-clic).
 # Option : install.ps1 -UserLibrary "D:\Ableton\User Library"
 param([string]$UserLibrary = "")
@@ -53,33 +53,48 @@ function Find-UserLibrary {
     return Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Ableton\User Library"
 }
 
-# --- Plugin (dossier système : droits administrateur demandés si besoin) ------------------
+# --- Plugins (dossier système : droits administrateur demandés si besoin) -----------------
 $vst3Dir = Join-Path ${env:CommonProgramFiles} "VST3"
-$vst3Dest = Join-Path $vst3Dir "Dovaky Beat.vst3"
-Write-Host "Plugin :"
+$bundles = @($vst3Src)
+$samplerSrc = Join-Path $here "Dovaky Sampler.vst3"
+if (Test-Path -LiteralPath $samplerSrc) { $bundles += $samplerSrc }
+Write-Host "Plugins :"
+
+function Installed-All {
+    foreach ($b in $bundles) {
+        if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $vst3Dir (Split-Path $b -Leaf)) "Contents"))) { return $false }
+    }
+    return $true
+}
 
 $copied = $false
 try {
     New-Item -ItemType Directory -Force -Path $vst3Dir | Out-Null
-    if (Test-Path -LiteralPath $vst3Dest) { Remove-Item -LiteralPath $vst3Dest -Recurse -Force }
-    Copy-Item -LiteralPath $vst3Src -Destination $vst3Dir -Recurse -Force
+    foreach ($b in $bundles) {
+        $dest = Join-Path $vst3Dir (Split-Path $b -Leaf)
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        Copy-Item -LiteralPath $b -Destination $vst3Dir -Recurse -Force
+    }
     $copied = $true
 } catch {
     Write-Host "  Windows demande l'autorisation d'écrire dans $vst3Dir…"
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $command = "New-Item -ItemType Directory -Force -Path $(& $q $vst3Dir) | Out-Null; " +
-               "if (Test-Path -LiteralPath $(& $q $vst3Dest)) { Remove-Item -LiteralPath $(& $q $vst3Dest) -Recurse -Force }; " +
-               "Copy-Item -LiteralPath $(& $q $vst3Src) -Destination $(& $q $vst3Dir) -Recurse -Force"
+    $command = "New-Item -ItemType Directory -Force -Path $(& $q $vst3Dir) | Out-Null; "
+    foreach ($b in $bundles) {
+        $dest = Join-Path $vst3Dir (Split-Path $b -Leaf)
+        $command += "if (Test-Path -LiteralPath $(& $q $dest)) { Remove-Item -LiteralPath $(& $q $dest) -Recurse -Force }; " +
+                    "Copy-Item -LiteralPath $(& $q $b) -Destination $(& $q $vst3Dir) -Recurse -Force; "
+    }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     try {
         Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
     } catch {
-        Fail "Autorisation refusée. Relance l'installation et accepte la demande de Windows, ou copie « Dovaky Beat.vst3 » à la main dans $vst3Dir."
+        Fail "Autorisation refusée. Relance l'installation et accepte la demande de Windows, ou copie les dossiers .vst3 à la main dans $vst3Dir."
     }
-    $copied = Test-Path -LiteralPath (Join-Path $vst3Dest "Contents")
+    $copied = Installed-All
 }
-if (-not $copied) { Fail "Impossible de copier le plugin dans $vst3Dir." }
-Write-Host "  OK  Dovaky Beat.vst3  ->  $vst3Dir" -ForegroundColor Green
+if (-not $copied) { Fail "Impossible de copier les plugins dans $vst3Dir." }
+foreach ($b in $bundles) { Write-Host "  OK  $(Split-Path $b -Leaf)  ->  $vst3Dir" -ForegroundColor Green }
 
 # --- Script Ableton ------------------------------------------------------------------------
 Write-Host ""
@@ -105,7 +120,7 @@ if (Get-Process | Where-Object { $_.ProcessName -like "Ableton Live*" }) {
 }
 Write-Host "Installation terminée. Dans Ableton Live :" -ForegroundColor Cyan
 Write-Host "  1. Options → Préférences → Plug-ins : active « Utiliser les dossiers système VST3 »,"
-Write-Host "     puis clique « Rescanner ». Dovaky Beat apparaît dans Plug-ins → Dovaky."
+Write-Host "     puis clique « Rescanner ». Dovaky Beat et Dovaky Sampler apparaissent dans Plug-ins → Dovaky."
 Write-Host "  2. Préférences → Link, Tempo & MIDI : dans une case « Control Surface » libre, choisis"
 Write-Host "     « DovakyBeat » (Entrée et Sortie : Aucun)."
 Write-Host "  3. Mets Dovaky Beat sur une piste MIDI, ouvre « Bibliothèque » pour vérifier que ton"

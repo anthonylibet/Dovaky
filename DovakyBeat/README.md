@@ -3,7 +3,8 @@
 Plugin VST3 / AU pour poser un beat vite : **7 pistes** (kick, clap, hat par défaut, plus 3 pistes
 libres), des sons de ta bibliothèque Splice triés et tagués automatiquement, un séquenceur qui boucle
 sur 1, 2 ou 4 mesures calé sur le tempo du projet, puis **un bouton qui crée les pistes dans Ableton** (un Simpler avec le
-sample + un clip MIDI de la longueur de la boucle sur chaque piste).
+sample + un clip MIDI de la longueur de la boucle sur chaque piste). Avec lui, **Dovaky Sampler** : une piste
+de Dovaky Beat sous forme d'instrument, qui peut remplacer le Simpler à l'export.
 
 ![Interface](docs/interface.png)
 
@@ -22,6 +23,7 @@ sample + un clip MIDI de la longueur de la boucle sur chaque piste).
 | **Rythme électro par défaut** | Kick sur chaque temps, clap sur 2 et 4, hat à contretemps. Les pistes libres (dont Bass) démarrent vides. |
 | **Forme du son** | À droite de chaque piste, la vignette **SHAPE** montre la forme d'onde du son tel qu'il sera joué. Clique dessus pour ouvrir l'**éditeur de forme** (Sound shape). En haut, **LENGTH** règle la durée **en un clic** : **1/32, 1/16, 1/8T, 1/8, 1/8., 1/4, 1/2, 1 bar** (la durée suit le tempo du projet), **Full** (sample entier) ou **Free** (libre, en ms). Une règle au-dessus de la forme d'onde affiche les valeurs de note depuis le début du son (1/32, 1/16, 3/32, 1/8…). À la souris : le trait **Start** (sauter un silence ou l'attaque), le trait **End** (couper le son), le rond **Attack** (le son monte progressivement), le rond **Fade** (le son s'éteint) et le **rond sur le fondu**, qu'on monte ou descend pour **courber le fondu librement** (vers le bas : chute rapide puis longue queue ; vers le haut : le son tient puis tombe). Par défaut la fin est **libre** (à la milliseconde) ; **maintiens Maj (Shift) en tirant End** pour l'aimanter sur la valeur de note la plus proche. Par défaut, pas d'attaque (0 ms) et un fondu linéaire ; double-clic sur le rond de la courbe = linéaire. Double-clic sur la forme d'onde ou **Reset** = tout remettre à zéro. À l'export, le sample reste **d'origine** : la forme est reportée dans le **Simpler** (mode One-Shot) — marqueurs de début et de fin, **Fade In** = attaque, **Fade Out** = fondu, et le **PITCH** de la piste **+** l'accordage dans **Transpose / Detune** (les notes restent sur C3). Le Fade Out du Simpler est linéaire : un fondu courbé est reporté avec une durée ajustée pour garder la même énergie (courbe rapide → fondu plus court, courbe lente → plus long). |
 | **Réglages Ableton par piste** | En bas de l'éditeur de forme, la ligne **ABLETON** a deux boutons, valables pour toute piste one-shot. **MIDI notes = shape length** (allumé par défaut sur **Kick**, **Bass** et **808**) : dans Ableton chaque note MIDI dure **la longueur du shape** (LENGTH à 1/8 → des notes d'1/8, Free → la durée en ms au tempo du projet, Full → le reste du sample), coupée si la note suivante arrive avant ; le **Simpler passe en mode Classic** (et non One-Shot) : le son s'arrête au relâchement de la note, l'attaque va dans **Attack** et le fondu dans **Release**, Sustain au maximum, sans boucle, et le Trigger Mode sur **Gate**. Tu peux alors raccourcir ou allonger le kick ou la basse en éditant les notes. Éteint : notes courtes et Simpler en One-Shot, qui joue tout le sample quelle que soit la note. **Root on C, real notes** (allumé par défaut sur **Bass**) : la note de la basse est détectée, le **Transpose** du Simpler ramène le sample sur **C** (le sample joue sa vraie hauteur sur C3) et le clip MIDI contient la **vraie note** entendue (exemple : une basse en F avec PITCH à 0 joue F dans le MIDI, PITCH à +2 → G) ; les centièmes restants vont dans **Detune**. Le texte à droite des boutons résume le résultat (« plays F1 in the MIDI »). Si la note du sample est inconnue, la piste est exportée comme avant (notes sur C3, hauteur dans Transpose). Changer le type d'une piste remet les deux boutons aux réglages par défaut de ce type. |
+| **Dovaky Sampler** | Troisième bouton de la ligne **ABLETON** : **Dovaky Sampler**. La piste arrive dans Ableton avec le plugin **Dovaky Sampler** (installé avec Dovaky Beat) à la place du Simpler : le son exact de la piste (début, attaque, durée, fondu et **sa vraie courbe**), plus ce qu'un Simpler ne fait pas. Pour toutes les pistes d'un coup : **Settings → Ableton → All tracks: Dovaky Sampler** (ou **All tracks: Simpler**). L'export en Simpler reste le réglage par défaut. Voir [Dovaky Sampler](#dovaky-sampler). |
 | **Changer de son** | ◀ ▶ pour le précédent / suivant (toujours **du plus récent au plus ancien**, d'après la date de téléchargement), 🎲 pour un son au hasard (un son récent sort plus souvent qu'un vieux : poids 1 aujourd'hui, ~0,6 à un mois, ~0,3 à six mois), ▶ pour écouter. **Glisse le nom du sample** (sous le type de la piste) dans la session Ableton, l'Arrangement ou un Drum Rack pour y déposer le sample d'origine. **Random kit** (en haut, bouton au dé) change tous les sons d'un coup, sauf les pistes verrouillées (cadenas). Le bouton **retour** (flèche courbe, juste à gauche) remet le **kit d'avant** ; plusieurs clics remontent les derniers kits (jusqu'à 30). Bouton **pack** (la petite caisse, juste avant ▶) : ◀ ▶ et 🎲 ne choisissent plus que dans **le pack du son en cours** (le compteur indique alors le nombre de sons du pack). Si le pack n'a aucun son de la catégorie choisie, toute la bibliothèque est utilisée. |
 | **Sons récents** | Le menu en haut, à gauche de **Random kit** : **All sounds**, **Last 7 days**, **Last 30 days**, **Last 6 months**. ◀ ▶ et 🎲 ne proposent alors que les sons **téléchargés** pendant cette période (s'il n'y en a aucun pour une piste, tous ses sons). La date vient de la base de l'app Splice (`sounds.db`) ; pour un son hors Splice, c'est la date de création du fichier. |
 | **Sons similaires** | Le bouton **≈** (après le dé) : le son en cours devient la **référence**, et ◀ ▶ parcourent les **40 sons qui lui ressemblent le plus**, du plus proche au plus éloigné (le compteur affiche « 1 / 41 » sur la référence) ; 🎲 tire parmi les 12 plus proches. La ressemblance est calculée à l'analyse de la bibliothèque, à partir du début de chaque son (1 s, 2 s pour une boucle) : **timbre** (énergie de 9 bandes d'une octave, de 60 Hz à 16 kHz), part de **bruit**, **attaque**, longueur de la **queue** et durée. Le style, le filtre, le pack et la période s'appliquent toujours. Un nouveau clic sur ≈ coupe le mode ; il se coupe aussi quand tu changes le type de la piste ou passes de SHOT à LOOP. |
@@ -87,7 +89,7 @@ Pour chaque son, dans cet ordre :
      protégé votre ordinateur », clique *Informations complémentaires* → *Exécuter quand même*.
      Windows demande ensuite l'autorisation d'écrire dans `C:\Program Files\Common Files\VST3`.
 
-L'installeur copie le plugin (VST3, et AU sur Mac) au bon endroit, retire la quarantaine macOS, et
+L'installeur copie les plugins **Dovaky Beat** et **Dovaky Sampler** (VST3, et AU sur Mac) au bon endroit, retire la quarantaine macOS, et
 installe le script Ableton dans `Remote Scripts` de ta User Library (il retrouve son emplacement dans
 les réglages de Live). Il suffit ensuite de faire les réglages dans Live décrits à l'étape 2 ci-dessous
 (*Rescanner* les plug-ins, choisir la Control Surface **DovakyBeat**). Pour mettre à jour : relancer
@@ -105,6 +107,7 @@ l'installeur d'une nouvelle version.
   Le plugin n'est pas notarisé par Apple : si macOS le bloque, lancer une fois dans le Terminal :
   `xattr -cr ~/Library/Audio/Plug-Ins/VST3/"Dovaky Beat.vst3" ~/Library/Audio/Plug-Ins/Components/"Dovaky Beat.component"`
 - **Windows** : copier `Dovaky Beat.vst3` dans `C:\Program Files\Common Files\VST3\`.
+- Même chose pour **Dovaky Sampler** (`Dovaky Sampler.vst3`, et `Dovaky Sampler.component` sur Mac).
 
 Dans Ableton : *Préférences → Plug-ins* → activer les VST3 (et AU sur Mac) → *Rescanner*.
 Le plugin apparaît dans *Plug-ins → Dovaky*.
@@ -177,6 +180,38 @@ les effets ajoutés restent neutres (filtre tout en bas, reverb à 0 %) ; un nou
 les mêmes effets (« Dovaky Filtre », « Dovaky Reverb »). Les effets s'ajoutent tout seuls à partir
 de Live 12.1, et par le navigateur sur les versions plus anciennes.
 
+## Dovaky Sampler
+
+![Dovaky Sampler](docs/sampler.png)
+
+Un **instrument** (VST3 / AU) qui est une piste de Dovaky Beat sous forme de sampler. Dovaky Beat le
+crée à la demande à l'export : avec le bouton **Dovaky Sampler** de la ligne ABLETON (éditeur de forme)
+ou **Settings → Ableton → All tracks: Dovaky Sampler**, chaque piste one-shot ou MIDI arrive dans
+Ableton avec un Dovaky Sampler réglé comme la piste, au lieu d'un Simpler. Les pistes loop restent des
+clips audio. Sans le plugin installé (ou s'il ne répond pas), le script met un Simpler, comme avant,
+et le signale.
+
+| | |
+|---|---|
+| **SAMPLE** | **Start** (début dans le sample), **Root** (note qui joue le sample à sa hauteur, C3 par défaut), **Transpose** (±48 demi-tons) et **Fine** (centièmes). |
+| **ATTACK / DECAY** | **Attack** et sa **Curve** (à gauche : démarre doucement ; à droite : monte tout de suite), **Decay** vers le **Sustain** et sa **Curve**. Par défaut : pas de decay, sustain 100 % (le son de la piste tel quel). |
+| **LENGTH** | Durée en temps (1/32 … 1 bar, suit le tempo du projet), **Full** (tout le sample) ou **Free** (en ms), **Fade** (part de la durée) et sa **Curve** : la même forme que dans Dovaky Beat. |
+| **RELEASE (GATE)** | En mode **Gate**, fondu après le relâchement de la note, et sa **Curve**. |
+| **PLAY** | **One-shot** : le son joue sa forme en entier, quelle que soit la note. **Gate** : la fin de la note coupe le son (avec le release). **Mono** : chaque note coupe la précédente (comme une piste de Dovaky Beat). **Poly** : accords. |
+| **OUTPUT** | **Volume** et **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky Beat). |
+
+La forme d'onde montre ce qu'on entend (zoomée sur la partie jouée) avec l'enveloppe par-dessus ;
+un clic dessus, ▶ ou le clavier font écouter. Glisse un fichier audio sur la fenêtre (ou **Load sample…**)
+pour changer de son. **Le son est enregistré dans le projet** (en FLAC) : le set Live reste complet
+même si le fichier d'origine disparaît.
+
+À l'export, Dovaky Beat règle le sampler ainsi : piste one-shot → **One-shot**, **Mono**, la forme
+exacte (durée en temps, Free, fondu et courbe) ; **MIDI notes = shape length** → **Gate**, durée Full
+et le fondu devient le **Release avec la même courbe** (tu peux rallonger les notes dans Ableton) ;
+piste MIDI → **Gate**, **Poly** ; hauteur (PITCH, accordage, racine sur C) dans Transpose / Fine ;
+volume de la piste + normalisation dans **Volume**, fader à 0 dB. Les notes du clip sont les mêmes
+qu'avec un Simpler.
+
 ## Bon à savoir
 
 - **Splice n'a pas d'API publique** : le plugin ne parcourt pas le catalogue en ligne. Il travaille avec
@@ -189,6 +224,10 @@ de Live 12.1, et par le navigateur sur les versions plus anciennes.
   et le plugin indique quels samples glisser à la main.
 - Le mode *Arrangement* demande Live 12. Sur Live 11, les clips sont placés en Session.
 - Les boucles en clip audio demandent Live 12 ; avant, elles vont dans un Simpler en mode Slicing.
+- Pour mettre un Dovaky Sampler sur une piste, le script dépose son réglage dans le dossier des
+  demandes (`sampler.claim`), charge le plugin depuis *Plug-ins* du navigateur de Live et attend
+  qu'il le prenne. Il faut donc que Live voie le plugin (dossiers système VST3 / Audio Units activés,
+  *Rescanner*).
 - En cas de souci, le script écrit dans le `Log.txt` de Live (lignes « Dovaky Beat: … »).
 
 ## Compiler soi-même
@@ -200,6 +239,7 @@ JUCE 8 est téléchargé automatiquement. SQLite est celui du système (fourni p
 ```bash
 cmake -S DovakyBeat -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target DovakyBeat_VST3      # + DovakyBeat_AU sur Mac
+cmake --build build --config Release --target DovakySampler_VST3   # + DovakySampler_AU sur Mac
 ```
 
 Tests :
@@ -230,7 +270,8 @@ Source/
   PluginEditor, LaneComponent, LibraryPanel, Look   interface
   FxPanel             panneau FX : six emplacements (2 risers, 2 downlifters, 2 impacts), style, frise calée sur la grille
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
-Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler et clips)
+  Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix), plugin (paramètres, état avec le son), interface
+Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python
 ```
