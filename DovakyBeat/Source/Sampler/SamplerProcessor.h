@@ -27,6 +27,10 @@ namespace dovaky::sampler
         inline constexpr const char* lengthMs = "lenms";
         inline constexpr const char* release = "release";
         inline constexpr const char* releaseCurve = "rcurve";
+        inline constexpr const char* glide = "glide";
+        inline constexpr const char* pitchEnv = "penv";
+        inline constexpr const char* pitchTime = "ptime";
+        inline constexpr const char* pitchCurve = "pcurve";
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
         inline constexpr const char* voices = "voices";    // 0 Mono, 1 Poly
         inline constexpr const char* root = "root";

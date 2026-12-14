@@ -2950,6 +2950,110 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (nearestZeroCrossing (*constant (0.5f, 1000), 300.0, 100.0), 300.0, "pas de passage : la position");
         }
 
+        beginTest ("Enveloppe de hauteur et glide");
+        {
+            // Une rampe : la valeur lue donne la position dans le sample, donc la vitesse de lecture
+            SampleData::Ptr r = new SampleData();
+            r->sampleRate = 48000.0;
+            r->buffer.setSize (1, 96000);
+            for (int i = 0; i < 96000; ++i)
+                r->buffer.setSample (0, i, (float) i / 96000.0f);
+            auto speedAt = [] (const juce::AudioBuffer<float>& out, int i) { return (out.getSample (0, i + 1) - out.getSample (0, i)) * 96000.0f; };
+
+            Settings s;
+            s.pitchEnvSemitones = 12.0f;
+            s.pitchEnvMs = 10.0;   // 480 echantillons
+            auto out = play (s, r, 2000);
+            expectWithinAbsoluteError (speedAt (out, 0), 2.0f, 0.02f, "une octave au-dessus au debut");
+            expectWithinAbsoluteError (speedAt (out, 240), std::exp2 (0.5f), 0.02f, "a mi-chemin (lineaire en demi-tons)");
+            expectWithinAbsoluteError (speedAt (out, 1000), 1.0f, 0.001f, "puis la note");
+            s.pitchEnvCurve = 1.0f;
+            expectGreaterThan (speedAt (play (s, r, 2000), 240), 1.6f, "courbe : reste haut plus longtemps");
+            s.pitchEnvSemitones = 0.0f;
+            expectWithinAbsoluteError (speedAt (play (s, r, 2000), 0), 1.0f, 0.001f, "0 : rien ne change");
+
+            // Glide : Mono, la deuxieme note jouee pendant que la premiere est tenue glisse sans relancer le son
+            Settings g;
+            g.glideMs = 20.0;   // 960 echantillons
+            Engine engine;
+            engine.setSampleRate (48000.0);
+            juce::AudioBuffer<float> o (2, 6000);
+            o.clear();
+            engine.noteOn (60, 1.0f, r, g, 120.0);
+            engine.render (o, 0, 1000);
+            engine.noteOn (72, 1.0f, r, g, 120.0);
+            engine.render (o, 1000, 5000);
+            expectEquals (engine.activeVoices(), 1, "legato : une seule voix");
+            expectGreaterThan (o.getSample (0, 1001), o.getSample (0, 999), "le son continue (pas de nouveau depart)");
+            expectWithinAbsoluteError (speedAt (o, 1480), std::exp2 (0.5f), 0.03f, "a mi-glide");
+            expectWithinAbsoluteError (speedAt (o, 3000), 2.0f, 0.01f, "puis la nouvelle note");
+            engine.noteOff (60, g);
+            engine.noteOff (72, g);
+
+            // Note precedente relachee : pas de glide, le son repart
+            Engine fresh;
+            fresh.setSampleRate (48000.0);
+            juce::AudioBuffer<float> f (2, 4000);
+            f.clear();
+            fresh.noteOn (60, 1.0f, r, g, 120.0);
+            fresh.render (f, 0, 1000);
+            fresh.noteOff (60, g);
+            fresh.noteOn (72, 1.0f, r, g, 120.0);
+            fresh.render (f, 1000, 3000);
+            expectGreaterThan (fresh.activeVoices(), 0);
+            expectWithinAbsoluteError (speedAt (f, 3000), 2.0f, 0.01f, "nouvelle note tout de suite a sa hauteur");
+            g.poly = true;   // Poly : jamais de glide
+            Engine poly;
+            poly.setSampleRate (48000.0);
+            poly.noteOn (60, 1.0f, r, g, 120.0);
+            poly.noteOn (72, 1.0f, r, g, 120.0);
+            expectEquals (poly.activeVoices(), 2);
+        }
+
+        beginTest ("Hauteur du sample au fil du temps");
+        {
+            auto tone = [] (std::function<double (double)> hz, int length, double rate)
+            {
+                SampleData::Ptr t = new SampleData();
+                t->sampleRate = rate;
+                t->buffer.setSize (1, length);
+                double phase = 0.0;
+                for (int i = 0; i < length; ++i)
+                {
+                    phase += hz (i / rate) / rate;
+                    t->buffer.setSample (0, i, 0.6f * (float) std::sin (juce::MathConstants<double>::twoPi * phase));
+                }
+                return t;
+            };
+            const auto a2 = tone ([] (double) { return 110.0; }, 44100, 44100.0);
+            const auto points = trackPitch (*a2);
+            expectGreaterThan ((int) points.size(), 50);
+            int good = 0;
+            for (auto& pt : points)
+                good += std::abs (pt.note - 45.0f) < 0.1f ? 1 : 0;
+            expectGreaterThan (good, (int) points.size() * 9 / 10, "110 Hz = A2 (45)");
+
+            // Une basse qui tombe d'une octave (80 -> 40 Hz) : la courbe descend
+            const auto drop = tone ([] (double t) { return 40.0 * std::exp2 (std::exp (-t * 8.0)); }, 48000, 48000.0);
+            const auto curve = trackPitch (*drop);
+            float early = -1.0f, late = -1.0f;
+            for (auto& pt : curve)
+            {
+                if (early < 0.0f && pt.note >= 0.0f && pt.position > 0.03 * 48000.0)
+                    early = pt.note;
+                if (pt.note >= 0.0f)
+                    late = pt.note;
+            }
+            expectGreaterThan (early, late + 6.0f, "le debut est plus haut");
+            expectWithinAbsoluteError (late, 27.5f, 0.5f, "40 Hz a la fin");
+
+            SampleData quiet;
+            quiet.sampleRate = 44100.0;
+            quiet.buffer.setSize (1, 44100);
+            quiet.buffer.clear();
+            expect (trackPitch (quiet).empty(), "silence : pas de hauteur");
+        }
+
         beginTest ("Mono : chaque note coupe la precedente ; Poly : accords ; meme note rejouee coupee");
         {
             Settings s;
@@ -3565,6 +3669,31 @@ struct SamplerTests : public juce::UnitTest
             view.zoomToFit();
             expectEquals (view.computeGeometry().viewLength, view.computeGeometry().total);
 
+            // Vue Pitch : l'enveloppe de hauteur se regle sur la courbe
+            view.setPitchView (true);
+            g = view.computeGeometry();
+            expect (view.isAvailable (g, H::pitchAmount) && view.isAvailable (g, H::pitchTime));
+            expect (view.handleAt (view.handlePosition (g, H::pitchAmount)) == H::pitchAmount);
+            view.dragHandleTo (H::pitchAmount, { 200.0f, g.yForNote (g.basePitch + 7.3f) }, true);
+            expectWithinAbsoluteError (value (ids::pitchEnv), 7.0f, 1.0e-4f, "Maj : demi-tons entiers");
+            g = view.computeGeometry();   // (en vrai, l'echelle ne bouge pas pendant le geste)
+            view.dragHandleTo (H::pitchAmount, { 200.0f, g.yForNote (g.basePitch + 7.3f) });
+            expectWithinAbsoluteError (value (ids::pitchEnv), 7.3f, 0.15f);
+            g = view.computeGeometry();
+            view.dragHandleTo (H::pitchTime, { g.xForHeard (0.06 * g.rate), g.yForNote (g.basePitch) });
+            expectWithinAbsoluteError ((double) value (ids::pitchTime), 60.0, 3.0 * msPerPixel());
+            // Le debut est lu plus vite : la position dans le sample suit l'enveloppe, et l'aller-retour tombe juste
+            g = view.computeGeometry();
+            expectGreaterThan (g.sourceForHeard (0.03 * g.rate) - g.start, 0.03 * g.rate * g.increment * 1.1);
+            for (double h : { 0.0, 100.0, 0.02 * g.rate, 0.06 * g.rate, 0.2 * g.rate })
+                expectWithinAbsoluteError (g.heardForSource (g.sourceForHeard (h)), h, 0.5);
+            expect (view.isAvailable (g, H::pitchCurve));
+            const auto diamond = view.handlePosition (g, H::pitchCurve);
+            view.dragHandleTo (H::pitchCurve, diamond.translated (0.0f, -30.0f));
+            expect (value (ids::pitchCurve) > 10.0f);
+            expect (view.handleAt (view.handlePosition (g, H::attack)) != H::attack, "vue Pitch : pas les points du volume");
+            view.setPitchView (false);
+
             // Courbe : vers le haut = plus bombee
             g = view.computeGeometry();
             expect (view.isAvailable (g, H::attackCurve));
@@ -3781,18 +3910,21 @@ static int snapshot (const juce::File& png, SnapshotView view)
     return ok ? 0 : 1;
 }
 
-/** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee. */
-static int snapshotSampler (const juce::File& png)
+/** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee.
+    --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur). */
+static int snapshotSampler (const juce::File& png, bool pitchView = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
     const double rate = 44100.0;
     const int length = (int) (rate * 1.6);
     juce::AudioBuffer<float> b (1, length);
+    double phase = 0.0;
     for (int i = 0; i < length; ++i)
     {
-        const double t = i / rate, f = 43.65;   // F1
-        const double saw = 2.0 * std::fmod (t * f, 1.0) - 1.0, sub = std::sin (juce::MathConstants<double>::twoPi * f * t);
+        const double t = i / rate, f = 43.65 * std::exp2 (7.0 / 12.0 * std::exp (-t * 14.0));   // F1, qui tombe d'une quinte au debut
+        phase = std::fmod (phase + f / rate, 1.0);
+        const double saw = 2.0 * phase - 1.0, sub = std::sin (juce::MathConstants<double>::twoPi * phase);
         b.setSample (0, i, (float) ((0.35 * saw + 0.55 * sub) * std::exp (-t * 1.2) * juce::jmin (1.0, t * 300.0)));
     }
     const auto pack = dir.getChildFile ("Lib/Deep Bass Pack");
@@ -3815,7 +3947,8 @@ static int snapshotSampler (const juce::File& png)
                               { sampler::ids::attackCurve, 60.0 }, { sampler::ids::decay, 320.0 }, { sampler::ids::decayCurve, -50.0 },
                               { sampler::ids::sustain, 55.0 }, { sampler::ids::length, 3.0 },
                               { sampler::ids::release, 140.0 }, { sampler::ids::releaseCurve, -40.0 },
-                              { sampler::ids::mode, 0.0 }, { sampler::ids::transpose, -5.0 }, { sampler::ids::volume, -2.5 } })
+                              { sampler::ids::mode, 0.0 }, { sampler::ids::pitchEnv, pitchView ? 12.0 : 0.0 },
+                              { sampler::ids::pitchTime, 70.0 }, { sampler::ids::pitchCurve, pitchView ? 45.0 : 0.0 }, { sampler::ids::transpose, -5.0 }, { sampler::ids::volume, -2.5 } })
         params->setProperty (id, value);
     juce::DynamicObject::Ptr patch = new juce::DynamicObject();
     patch->setProperty ("name", "Bass");
@@ -3829,6 +3962,8 @@ static int snapshotSampler (const juce::File& png)
     proc.applyPatch (juce::var (patch.get()));
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
+        ed->getEnvelope().setPitchView (true);
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
@@ -3850,8 +3985,8 @@ int main (int argc, char** argv)
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
     {
         const juce::String mode (argv[1]);
-        if (mode == "--snapshot-sampler")
-            return snapshotSampler (juce::File (juce::String (argv[2])));
+        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch")
+            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch");
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

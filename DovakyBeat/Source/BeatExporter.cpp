@@ -181,6 +181,8 @@ namespace dovaky
         params->setProperty ("attack", lane.shape.attackMs);
         params->setProperty ("volume", lane.volumeDb + lane.gainDb);
         params->setProperty ("velocity", 100);
+        params->setProperty ("penv", 0);    // pas d'enveloppe de hauteur ni de glide : le son de la piste
+        params->setProperty ("glide", 0);
 
         params->setProperty ("rcurve", 0);
         auto setShape = [&]

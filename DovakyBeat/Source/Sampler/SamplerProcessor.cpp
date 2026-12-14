@@ -51,6 +51,12 @@ namespace dovaky::sampler
                                                            NormalisableRange<float> (5.0f, 10000.0f, 0.01f, 0.3f), 250.0f, ms()));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::release, 1 }, "Release", msRange (5000.0f, 1.0f), 8.0f, ms()));
         curve (ids::releaseCurve, "Release curve");
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::glide, 1 }, "Glide", msRange (2000.0f), 0.0f, ms()));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::pitchEnv, 1 }, "Pitch envelope",
+                                                           NormalisableRange<float> (-48.0f, 48.0f, 0.01f), 0.0f,
+                                                           AudioParameterFloatAttributes().withLabel ("st")));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::pitchTime, 1 }, "Pitch time", msRange (2000.0f, 1.0f), 40.0f, ms()));
+        curve (ids::pitchCurve, "Pitch curve");
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::mode, 1 }, "Mode", StringArray { "One-shot", "Gate" }, 0));
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::voices, 1 }, "Voices", StringArray { "Mono", "Poly" }, 0));
         layout.add (std::make_unique<AudioParameterInt> (ParameterID { ids::root, 1 }, "Root note", 0, 127, 60,
@@ -321,6 +327,10 @@ namespace dovaky::sampler
         s.sustain = value (ids::sustain) / 100.0f;
         s.releaseMs = value (ids::release);
         s.releaseCurve = value (ids::releaseCurve) / 100.0f;
+        s.glideMs = value (ids::glide);
+        s.pitchEnvSemitones = value (ids::pitchEnv);
+        s.pitchEnvMs = value (ids::pitchTime);
+        s.pitchEnvCurve = value (ids::pitchCurve) / 100.0f;
         s.gate = value (ids::mode) > 0.5f;
         s.poly = value (ids::voices) > 0.5f;
         s.rootNote = juce::roundToInt (value (ids::root));

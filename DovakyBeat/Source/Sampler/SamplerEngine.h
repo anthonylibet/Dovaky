@@ -16,6 +16,10 @@ namespace dovaky::sampler
         float sustain = 1.0f;             // 0..1
         double releaseMs = 8.0;           // apres la fin de la duree, ou le relachement de la note en Gate
         float releaseCurve = curveLinear;
+        double glideMs = 0.0;             // Mono : une note jouee avant la fin de la precedente glisse vers sa hauteur (0 : non)
+        float pitchEnvSemitones = 0.0f;   // enveloppe de hauteur : ecart au debut de la note (demi-tons), revient a 0
+        double pitchEnvMs = 40.0;         // ... en tant de ms
+        float pitchEnvCurve = curveLinear;
         bool gate = false;                // la fin de la note coupe le son (sinon One-shot : le son joue sa forme)
         bool poly = false;                // plusieurs notes a la fois (sinon chaque note coupe la precedente)
         int rootNote = 60;                // note qui joue le sample a sa hauteur d'origine (avant Transpose)
@@ -42,6 +46,11 @@ namespace dovaky::sampler
         int releaseLength = 0, releaseLeft = -1;
         float releaseCurve = 0.0f;
         int chokeLength = 0, chokeLeft = -1;   // coupure rapide (note suivante en mono, meme note rejouee)
+        bool held = false;                     // la touche est encore enfoncee
+        float pitchAmount = 0.0f, pitchCurve = 0.0f;   // enveloppe de hauteur (demi-tons au debut, courbe)
+        int pitchLength = 0;
+        double glideTarget = 1.0, glideFactor = 1.0;   // glide : increment vise, multiplie a chaque echantillon
+        int glideLeft = 0;
 
         bool isActive() const { return sample != nullptr; }
         bool isReleasing() const { return releaseLeft >= 0 || chokeLeft >= 0; }
@@ -52,6 +61,10 @@ namespace dovaky::sampler
         float nextEnvelope();
         /** Enveloppe sans relachement : attaque, decay / sustain. < 0 : le son est fini. */
         float shapeGain (int at) const;
+        /** Ecart de hauteur de l'enveloppe (demi-tons) a ce point de la voix (echantillons de sortie). */
+        float pitchSemitones (double at) const;
+        /** Glisser de la hauteur actuelle vers newIncrement en numSamples (legato : la voix continue). */
+        void glideTo (double newIncrement, int numSamples);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
     };
 
@@ -85,6 +98,16 @@ namespace dovaky::sampler
 
     /** Passage a zero le plus proche de position (echantillons du sample), a moins de maxDistance ; sinon position. */
     double nearestZeroCrossing (const SampleData& sample, double position, double maxDistance);
+
+    /** Hauteur du sample au fil du temps : position (echantillons du sample), note MIDI fractionnaire
+        (< 0 : pas de hauteur nette, silence ou bruit). */
+    struct PitchPoint
+    {
+        double position = 0.0;
+        float note = -1.0f;
+    };
+    /** Suivi de hauteur (YIN sur le son reduit a ~8 kHz, de 25 Hz a 1,6 kHz), au plus maxPoints points. */
+    std::vector<PitchPoint> trackPitch (const SampleData& sample, int maxPoints = 800);
 
     /** Choke d'une voix coupee par une autre : 3 ms, sans clic. */
     inline int chokeSamples (double sampleRate) { return juce::jmax (1, (int) (sampleRate * 0.003)); }

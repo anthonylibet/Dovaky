@@ -40,6 +40,27 @@ namespace dovaky::sampler
         return g;
     }
 
+    float Voice::pitchSemitones (double at) const
+    {
+        if (pitchLength <= 0 || at >= pitchLength || std::abs (pitchAmount) < 1.0e-6f)
+            return 0.0f;
+        return pitchAmount * fadeCurveGain (pitchCurve, 1.0f - (float) (juce::jmax (0.0, at) / pitchLength));
+    }
+
+    void Voice::glideTo (double newIncrement, int numSamples)
+    {
+        newIncrement = juce::jmax (0.01, newIncrement);
+        if (numSamples <= 1)
+        {
+            increment = newIncrement;
+            glideLeft = 0;
+            return;
+        }
+        glideTarget = newIncrement;
+        glideFactor = std::pow (newIncrement / increment, 1.0 / numSamples);   // glisse en demi-tons (lineaire en hauteur)
+        glideLeft = numSamples;
+    }
+
     float Voice::nextEnvelope()
     {
         float g = shapeGain (elapsed);
@@ -85,6 +106,8 @@ namespace dovaky::sampler
                 stop();
                 return;
             }
+            const float semis = pitchSemitones (elapsed);
+            const double speed = std::abs (semis) > 0.0f ? increment * std::exp2 ((double) semis / 12.0) : increment;
             const float env = nextEnvelope();
             if (env < 0.0f)
             {
@@ -105,7 +128,11 @@ namespace dovaky::sampler
             {
                 outL[i] += 0.5f * (l + r) * g;
             }
-            position += increment;
+            position += speed;
+            if (glideLeft > 0 && --glideLeft == 0)
+                increment = glideTarget;
+            else if (glideLeft > 0)
+                increment *= glideFactor;
         }
     }
 
@@ -125,6 +152,20 @@ namespace dovaky::sampler
     {
         if (sample == nullptr || sample->buffer.getNumSamples() == 0)
             return;
+        if (! s.poly && s.glideMs > 0.0)
+        {
+            // Glide (Mono) : une note jouee pendant que la precedente est tenue ne relance pas le son,
+            // sa hauteur glisse vers la nouvelle note (legato).
+            for (auto& v : voices)
+                if (v.isActive() && v.held && ! v.isReleasing() && v.sample == sample)
+                {
+                    v.glideTo (incrementFor (note, s, sample->sampleRate, sampleRate),
+                               juce::jmax (1, (int) std::round (s.glideMs * 0.001 * sampleRate)));
+                    v.note = note;
+                    return;
+                }
+        }
+
         const int choke = chokeSamples (sampleRate);
         for (auto& v : voices)
             if (v.isActive() && (! s.poly || v.note == note))
@@ -163,15 +204,24 @@ namespace dovaky::sampler
         v.releaseLength = juce::jmax (1, (int) std::round (s.releaseMs * 0.001 * outputRate));
         v.releaseCurve = s.releaseCurve;
         v.releaseLeft = v.chokeLeft = -1;
+        v.held = true;
+        v.pitchAmount = s.pitchEnvSemitones;
+        v.pitchCurve = s.pitchEnvCurve;
+        v.pitchLength = juce::jmax (0, (int) std::round (s.pitchEnvMs * 0.001 * outputRate));
+        v.glideLeft = 0;
+        v.glideTarget = v.increment;
+        v.glideFactor = 1.0;
     }
 
     void Engine::noteOff (int note, const Settings& s)
     {
-        if (! s.gate)
-            return;   // One-shot : le son joue sa forme jusqu'au bout
         for (auto& v : voices)
-            if (v.isActive() && v.note == note && ! v.isReleasing())
-                v.release();
+            if (v.isActive() && v.note == note && v.held)
+            {
+                v.held = false;
+                if (s.gate && ! v.isReleasing())
+                    v.release();   // One-shot : le son joue sa forme jusqu'au bout
+            }
     }
 
     void Engine::allNotesOff()
@@ -234,5 +284,104 @@ namespace dovaky::sampler
                     return (double) (std::abs (a) < std::abs (c) ? i - 1 : i);
             }
         return position;
+    }
+
+    std::vector<PitchPoint> trackPitch (const SampleData& sample, int maxPoints)
+    {
+        std::vector<PitchPoint> points;
+        const auto& b = sample.buffer;
+        const int frames = b.getNumSamples(), channels = b.getNumChannels();
+        if (frames < 64 || channels == 0 || sample.sampleRate <= 0.0)
+            return points;
+
+        // Son mono reduit a ~8 kHz (moyenne de chaque groupe : un filtre passe-bas simple)
+        const int factor = juce::jmax (1, (int) (sample.sampleRate / 8000.0));
+        const double rate = sample.sampleRate / factor;
+        const int n = frames / factor;
+        std::vector<float> x ((size_t) n, 0.0f);
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            float sum = 0.0f;
+            for (int k = 0; k < factor; ++k)
+                for (int ch = 0; ch < channels; ++ch)
+                    sum += b.getSample (ch, i * factor + k);
+            x[(size_t) i] = sum / (float) (factor * channels);
+            peak = juce::jmax (peak, std::abs (x[(size_t) i]));
+        }
+        if (peak < 1.0e-5f)
+            return points;
+
+        const int tauMin = juce::jmax (2, (int) (rate / 1600.0)), tauMax = (int) (rate / 25.0);
+        const int window = tauMax;   // une periode de la note la plus grave : suit les chutes rapides (808)
+        const int hop = juce::jmax (juce::jmax (1, (int) (rate * 0.004)), (n + maxPoints - 1) / juce::jmax (1, maxPoints));
+        std::vector<float> d ((size_t) tauMax + 2, 0.0f);
+        const float silence = peak * 0.01f;   // -40 dB sous le maximum : rien a entendre
+
+        if (n < window + tauMax + 2)
+            return points;   // trop court pour la note la plus grave
+
+        int lastFrom = -1;
+        for (int at = 0; at + window / 2 < n; at += hop)
+        {
+            PitchPoint p;
+            const int from = juce::jmin (juce::jmax (0, at - window / 2), n - window - tauMax - 1);
+            if (from == lastFrom)
+                continue;   // aux bords, la fenetre ne bouge plus
+            lastFrom = from;
+            p.position = (from + window * 0.5) * factor;   // le centre de la fenetre
+            double energy = 0.0;
+            for (int j = 0; j < window; ++j)
+                energy += (double) x[(size_t) (from + j)] * x[(size_t) (from + j)];
+            if (std::sqrt (energy / window) < silence)
+            {
+                points.push_back (p);
+                continue;
+            }
+            // YIN : difference, puis moyenne cumulee normalisee ; le premier creux sous le seuil
+            double running = 0.0;
+            int best = -1;
+            for (int tau = 1; tau <= tauMax; ++tau)
+            {
+                double sum = 0.0;
+                const float* a = x.data() + from;
+                const float* c = a + tau;
+                for (int j = 0; j < window; ++j)
+                {
+                    const double diff = (double) a[j] - c[j];
+                    sum += diff * diff;
+                }
+                running += sum;
+                d[(size_t) tau] = running > 0.0 ? (float) (sum * tau / running) : 1.0f;
+            }
+            for (int tau = tauMin; tau < tauMax; ++tau)
+                if (d[(size_t) tau] < 0.2f)
+                {
+                    while (tau + 1 < tauMax && d[(size_t) tau + 1] < d[(size_t) tau])
+                        ++tau;
+                    best = tau;
+                    break;
+                }
+            if (best > 0)
+            {
+                // Interpolation parabolique autour du creux
+                const double y0 = d[(size_t) best - 1], y1 = d[(size_t) best], y2 = d[(size_t) best + 1];
+                const double den = y0 - 2.0 * y1 + y2;
+                const double t = best + (std::abs (den) > 1.0e-12 ? 0.5 * (y0 - y2) / den : 0.0);
+                const double hz = rate / t;
+                p.note = (float) (69.0 + 12.0 * std::log2 (hz / 440.0));
+            }
+            points.push_back (p);
+        }
+
+        // Median sur 3 points : retire les sauts isoles (erreurs d'octave)
+        auto smoothed = points;
+        for (size_t i = 1; i + 1 < points.size(); ++i)
+        {
+            const float a = points[i - 1].note, c = points[i].note, e = points[i + 1].note;
+            if (a >= 0.0f && c >= 0.0f && e >= 0.0f)
+                smoothed[i].note = juce::jmax (juce::jmin (a, c), juce::jmin (juce::jmax (a, c), e));
+        }
+        return smoothed;
     }
 }

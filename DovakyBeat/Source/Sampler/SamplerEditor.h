@@ -15,7 +15,8 @@ namespace dovaky::sampler
     public:
         explicit EnvelopeView (SamplerProcessor& p);
 
-        enum class Handle { none, start, attack, attackCurve, decay, decayCurve, end, noteOff, release, releaseCurve };
+        enum class Handle { none, start, attack, attackCurve, decay, decayCurve, end, noteOff, release, releaseCurve,
+                            pitchAmount, pitchTime, pitchCurve };
 
         /** Ce qui est dessine : la note racine jouee depuis le debut du son. Temps "entendu" = echantillons
             apres le debut, a la vitesse de la note ; positions "source" = echantillons du sample. */
@@ -33,13 +34,25 @@ namespace dovaky::sampler
             double noteOff = -1.0;       // mode Gate : relachement de la note d'exemple (entendu)
             double releaseStart = -1.0, releaseEnd = -1.0;   // le release (entendu) : fin de la duree ou de la note
             float sustain = 1.0f;
+            // Enveloppe de hauteur : le debut du son est lu plus vite / plus lentement. warp[k] = temps "a vitesse
+            // normale" ecoule apres k pas de warpLength / (taille - 1) echantillons entendus.
+            std::vector<double> warp;
+            double warpLength = 0.0;
+            // Vue Pitch : notes MIDI affichees, hauteur de base entendue (sans l'enveloppe) et note racine
+            float pitchLow = 36.0f, pitchHigh = 60.0f, basePitch = 48.0f, rootNote = 60.0f;
 
+            double warped (double heard) const;
+            double unwarped (double w) const;
+            double sourceForHeard (double heard) const { return start + warped (heard) * increment; }
+            double heardForSource (double pos) const { return unwarped ((pos - start) / increment); }
             float xForSource (double pos) const { return area.getX() + (float) ((pos - viewStart) / viewLength) * area.getWidth(); }
-            float xForHeard (double heard) const { return xForSource (start + heard * increment); }
+            float xForHeard (double heard) const { return xForSource (sourceForHeard (heard)); }
             double sourceAt (float x) const { return viewStart + (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * viewLength; }
-            double heardAt (float x) const { return (sourceAt (x) - start) / increment; }
+            double heardAt (float x) const { return heardForSource (sourceAt (x)); }
             float yFor (float gain) const { return area.getBottom() - gain * area.getHeight(); }
             float gainAt (float y) const { return juce::jlimit (0.0f, 1.0f, (area.getBottom() - y) / juce::jmax (1.0f, area.getHeight())); }
+            float yForNote (float note) const { return area.getBottom() - (note - pitchLow) / juce::jmax (0.01f, pitchHigh - pitchLow) * area.getHeight(); }
+            float noteAt (float y) const { return pitchLow + (area.getBottom() - y) / juce::jmax (1.0f, area.getHeight()) * (pitchHigh - pitchLow); }
         };
         Geometry computeGeometry() const;
         /** Gain de l'enveloppe "entendu" echantillons apres le debut (release compris). */
@@ -69,6 +82,11 @@ namespace dovaky::sampler
         void snapStartToZero();
         /** Apres un changement du processeur : aimant, couleur ; un autre son revient a la vue d'ensemble. */
         void refreshButtons();
+        /** Vue Pitch : la hauteur du sample au fil du temps et l'enveloppe de hauteur (sinon : volume). */
+        void setPitchView (bool on);
+        bool isPitchView() const { return pitchView; }
+        /** Hauteur du sample (calculee une fois par son). */
+        const std::vector<PitchPoint>& pitchTrack() const;
 
     private:
         struct Peaks
@@ -82,6 +100,8 @@ namespace dovaky::sampler
         void configureVoice() const;
         void updatePeaks (const SampleData&, double from, double length, int columns) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
+        void paintPitch (juce::Graphics&, const Geometry&) const;
+        void paintHandles (juce::Graphics&, const Geometry&, std::initializer_list<Handle> points, std::initializer_list<Handle> curves) const;
         void setParam (const char* id, float value);
         float param (const char* id) const;
         juce::String describe (Handle) const;
@@ -95,10 +115,14 @@ namespace dovaky::sampler
         double frozenTotal = 0.0;            // la vue ne bouge pas pendant un reglage
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
+        bool pitchView = false;
+        float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // l'echelle des notes ne bouge pas pendant un reglage
+        mutable std::vector<PitchPoint> track;
+        mutable const SampleData* trackedSample = nullptr;
         double noteOffMs = -1.0;             // mode Gate : note d'exemple (ms ; < 0 : automatique)
         float curveAtDown = 0.0f;
         juce::String dragText;
-        juce::TextButton zoomOut { "-" }, zoomIn { "+" }, fit { "Fit" }, zeroSnap { "Zero" };
+        juce::TextButton zoomOut { "-" }, zoomIn { "+" }, fit { "Fit" }, zeroSnap { "Zero" }, ampButton { "Amp" }, pitchButton { "Pitch" };
     };
 
     /** Petit potard : nom au-dessus, valeur en dessous, relie a un parametre. */

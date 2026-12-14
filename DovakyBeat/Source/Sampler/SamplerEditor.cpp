@@ -28,7 +28,7 @@ namespace dovaky::sampler
         bool isCurve (EnvelopeView::Handle h)
         {
             using H = EnvelopeView::Handle;
-            return h == H::attackCurve || h == H::decayCurve || h == H::releaseCurve;
+            return h == H::attackCurve || h == H::decayCurve || h == H::releaseCurve || h == H::pitchCurve;
         }
     }
 
@@ -55,7 +55,21 @@ namespace dovaky::sampler
             if (zeroSnap.getToggleState())
                 snapStartToZero();
         };
-        for (auto* b : { &zoomOut, &zoomIn, &fit, &zeroSnap })
+        ampButton.setTooltip ("Volume envelope");
+        pitchButton.setTooltip (fr ("Pitch: the pitch of the sample over time (grey), what the root note plays (colour) "
+                                    "and the pitch envelope (white, drag its points)"));
+        for (auto* b : { &ampButton, &pitchButton })
+        {
+            b->setRadioGroupId (1);
+            b->setClickingTogglesState (true);
+            b->setColour (TextButton::textColourOnId, Colours::black);
+        }
+        ampButton.setToggleState (true, dontSendNotification);
+        ampButton.onClick = [this] { setPitchView (false); };
+        pitchButton.onClick = [this] { setPitchView (true); };
+        ampButton.setConnectedEdges (Button::ConnectedOnRight);
+        pitchButton.setConnectedEdges (Button::ConnectedOnLeft);
+        for (auto* b : { &zoomOut, &zoomIn, &fit, &zeroSnap, &ampButton, &pitchButton })
         {
             b->setWantsKeyboardFocus (false);
             addAndMakeVisible (*b);
@@ -73,6 +87,52 @@ namespace dovaky::sampler
         zoomOut.setBounds (top.removeFromRight (22));
         top.removeFromRight (8);
         zeroSnap.setBounds (top.removeFromRight (44));
+        top.removeFromRight (8);
+        pitchButton.setBounds (top.removeFromRight (44));
+        ampButton.setBounds (top.removeFromRight (40));
+    }
+
+    void EnvelopeView::setPitchView (bool on)
+    {
+        pitchView = on;
+        ampButton.setToggleState (! on, dontSendNotification);
+        pitchButton.setToggleState (on, dontSendNotification);
+        hover = Handle::none;
+        repaint();
+    }
+
+    const std::vector<PitchPoint>& EnvelopeView::pitchTrack() const
+    {
+        const auto sample = processor.getSample();
+        if (sample.get() != trackedSample)
+        {
+            trackedSample = sample.get();
+            track = sample != nullptr ? trackPitch (*sample) : std::vector<PitchPoint>();
+        }
+        return track;
+    }
+
+    double EnvelopeView::Geometry::warped (double heard) const
+    {
+        if (warp.size() < 2 || heard <= 0.0)
+            return heard;
+        if (heard >= warpLength)
+            return warp.back() + (heard - warpLength);
+        const double f = heard / warpLength * (double) (warp.size() - 1);
+        const auto i = juce::jmin (warp.size() - 2, (size_t) f);
+        return warp[i] + (warp[i + 1] - warp[i]) * (f - (double) i);
+    }
+
+    double EnvelopeView::Geometry::unwarped (double w) const
+    {
+        if (warp.size() < 2 || w <= 0.0)
+            return w;
+        if (w >= warp.back())
+            return warpLength + (w - warp.back());
+        const auto it = std::upper_bound (warp.begin(), warp.end(), w);
+        const auto i = (size_t) juce::jmax<std::ptrdiff_t> (0, (it - warp.begin()) - 1);
+        const double span = juce::jmax (1.0e-12, warp[juce::jmin (i + 1, warp.size() - 1)] - warp[i]);
+        return ((double) i + (w - warp[i]) / span) * warpLength / (double) (warp.size() - 1);
     }
 
     void EnvelopeView::refreshButtons()
@@ -85,7 +145,8 @@ namespace dovaky::sampler
         }
         fit.setEnabled (isZoomed());
         zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
-        zeroSnap.setColour (TextButton::buttonOnColourId, processor.getColour());
+        for (auto* b : { &zeroSnap, &ampButton, &pitchButton })
+            b->setColour (TextButton::buttonOnColourId, processor.getColour());
     }
 
     float EnvelopeView::param (const char* id) const { return processor.apvts.getRawParameterValue (id)->load(); }
@@ -126,7 +187,21 @@ namespace dovaky::sampler
         g.attackEnd = voice.shape.fadeIn;
         g.decayEnd = g.attackEnd + voice.decayLength;
         g.sustain = (voice.decayLength > 0 || voice.sustain < 1.0f) ? voice.sustain : 1.0f;
-        const double remaining = juce::jmax (1.0, (frames - g.start) / g.increment);
+        if (voice.pitchLength > 0 && std::abs (voice.pitchAmount) > 1.0e-6f)
+        {
+            // Temps "a vitesse normale" sous l'enveloppe de hauteur (somme des vitesses)
+            constexpr int steps = 256;
+            g.warpLength = voice.pitchLength;
+            g.warp.resize (steps + 1);
+            g.warp[0] = 0.0;
+            const double step = g.warpLength / steps;
+            for (int k = 1; k <= steps; ++k)
+            {
+                const double a = std::exp2 (voice.pitchSemitones ((k - 1) * step) / 12.0), b = std::exp2 (voice.pitchSemitones (k * step - 1.0e-9) / 12.0);
+                g.warp[(size_t) k] = g.warp[(size_t) k - 1] + 0.5 * (a + b) * step;
+            }
+        }
+        const double remaining = juce::jmax (1.0, g.heardForSource (frames));
         g.hasLength = voice.shape.length >= 0;
         g.end = g.hasLength ? (double) voice.shape.length : remaining;
 
@@ -150,18 +225,58 @@ namespace dovaky::sampler
             sounding = juce::jmin (sounding, g.decayEnd);
 
         // Vue d'ensemble : ce qu'on entend, avec de la marge pour tirer la fin plus loin
+        auto extent = [&] (double heard, double margin) { return g.start + (g.sourceForHeard (heard) - g.start) * margin; };
         g.total = frozenTotal > 0.0 ? frozenTotal
-                                    : juce::jmax (g.start + sounding * g.increment * 1.2,
+                                    : juce::jmax (extent (sounding, 1.2),
                                                   g.start + 0.05 * g.rate,
-                                                  g.start + g.end * g.increment * (g.hasLength ? 1.15 : 1.0),
-                                                  g.start + g.decayEnd * g.increment * 1.08);   // le point du decay reste visible
+                                                  extent (g.end, g.hasLength ? 1.15 : 1.0),
+                                                  extent (g.decayEnd, 1.08));   // le point du decay reste visible
         g.viewStart = 0.0;
         g.viewLength = g.total;
         if (zoomLength > 0.0)
         {
-            const double extent = juce::jmax (frames, g.total);
-            g.viewLength = juce::jlimit (16.0, extent, zoomLength);
-            g.viewStart = juce::jlimit (0.0, juce::jmax (0.0, extent - g.viewLength), zoomStart);
+            const double maxView = juce::jmax (frames, g.total);
+            g.viewLength = juce::jlimit (16.0, maxView, zoomLength);
+            g.viewStart = juce::jlimit (0.0, juce::jmax (0.0, maxView - g.viewLength), zoomStart);
+        }
+
+        // Vue Pitch : l'echelle des notes couvre la hauteur du sample, celle qu'on entend, et l'enveloppe
+        g.rootNote = (float) s.rootNote;
+        if (pitchView)
+        {
+            const auto& points = pitchTrack();
+            float lo = 1000.0f, hi = -1000.0f;
+            std::vector<float> notes;
+            for (auto& p : points)
+                if (p.note >= 0.0f)
+                {
+                    notes.push_back (p.note);
+                    const float heard = p.note + s.transpose + (p.position >= g.start ? voice.pitchSemitones (g.heardForSource (p.position)) : 0.0f);
+                    lo = juce::jmin (lo, p.note, heard);
+                    hi = juce::jmax (hi, p.note, heard);
+                }
+            float base = processor.getDetectedPitch();
+            if (base < 0.0f && ! notes.empty())
+            {
+                std::nth_element (notes.begin(), notes.begin() + (std::ptrdiff_t) (notes.size() / 2), notes.end());
+                base = notes[notes.size() / 2];
+            }
+            g.basePitch = base >= 0.0f ? base + s.transpose : g.rootNote;
+            for (float n : { g.basePitch, g.basePitch + s.pitchEnvSemitones })
+            {
+                lo = juce::jmin (lo, n);
+                hi = juce::jmax (hi, n);
+            }
+            lo -= 2.0f;
+            hi += 2.0f;
+            if (hi - lo < 12.0f)
+            {
+                const float centre = (lo + hi) * 0.5f;
+                lo = centre - 6.0f;
+                hi = centre + 6.0f;
+            }
+            g.pitchLow = frozenPitchHigh > frozenPitchLow ? frozenPitchLow : lo;
+            g.pitchHigh = frozenPitchHigh > frozenPitchLow ? frozenPitchHigh : hi;
         }
         return g;
     }
@@ -196,6 +311,9 @@ namespace dovaky::sampler
             case Handle::noteOff:      return g.noteOff >= 0.0;
             case Handle::release:      return g.releaseStart >= 0.0;
             case Handle::releaseCurve: return g.releaseStart >= 0.0 && wide (g.releaseStart, g.releaseEnd);
+            case Handle::pitchAmount:
+            case Handle::pitchTime:    return pitchView;
+            case Handle::pitchCurve:   return pitchView && std::abs (voice.pitchAmount) > 0.05f && wide (0.0, voice.pitchLength);
             case Handle::none:         return false;
             default:                   return true;
         }
@@ -217,6 +335,13 @@ namespace dovaky::sampler
             case Handle::noteOff:      return { g.xForHeard (g.noteOff), g.area.getY() + 9.0f };
             case Handle::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
             case Handle::releaseCurve: return onCurve ((g.releaseStart + g.releaseEnd) * 0.5);
+            case Handle::pitchAmount:  return { g.xForHeard (0.0), g.yForNote (g.basePitch + voice.pitchAmount) };
+            case Handle::pitchTime:    return { g.xForHeard (voice.pitchLength), g.yForNote (g.basePitch) };
+            case Handle::pitchCurve:
+            {
+                const double at = voice.pitchLength * 0.5;
+                return { g.xForHeard (at), g.yForNote (g.basePitch + voice.pitchSemitones (at)) };
+            }
             case Handle::none:
             default:                   return {};
         }
@@ -228,7 +353,10 @@ namespace dovaky::sampler
         if (voice.sample == nullptr || ! g.area.expanded (8.0f).contains (p))
             return Handle::none;
         // Les losanges d'abord (petits), puis les points, puis les lignes (debut, fin, note d'exemple)
-        for (auto h : { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve, Handle::attack, Handle::decay, Handle::release })
+        const auto points = pitchView ? std::initializer_list<Handle> { Handle::pitchCurve, Handle::pitchAmount, Handle::pitchTime }
+                                      : std::initializer_list<Handle> { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve,
+                                                                        Handle::attack, Handle::decay, Handle::release };
+        for (auto h : points)
             if (isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
                 return h;
         for (auto h : { Handle::start, Handle::end, Handle::noteOff })
@@ -244,6 +372,7 @@ namespace dovaky::sampler
             case Handle::attackCurve:  return ids::attackCurve;
             case Handle::decayCurve:   return ids::decayCurve;
             case Handle::releaseCurve: return ids::releaseCurve;
+            case Handle::pitchCurve:   return ids::pitchCurve;
             default:                   return nullptr;
         }
     }
@@ -267,7 +396,13 @@ namespace dovaky::sampler
                 return fr ("Example note held ") + msText (g.noteOff / g.rate * 1000.0) + fr (" (display only)");
             }
             case Handle::release: return "Release " + msText (param (ids::release));
-            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve:
+            case Handle::pitchAmount:
+            {
+                const float v = param (ids::pitchEnv);
+                return fr ("Pitch envelope ") + (v > 0.0f ? "+" : "") + String (v, 1) + fr (" st   (Shift: semitones)");
+            }
+            case Handle::pitchTime: return fr ("Pitch envelope time ") + msText (param (ids::pitchTime));
+            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve: case Handle::pitchCurve:
                 return "Curve " + curveText (param (curveParam (h)));
             case Handle::none:
             default:              return {};
@@ -333,9 +468,9 @@ namespace dovaky::sampler
                 else
                 {
                     // Aimant : la fin sur un passage a zero (compte dans le sample, a la vitesse de la note)
-                    const double source = snapSource (g.start + juce::jmax (0.0, heard) * g.increment);
+                    const double source = snapSource (g.sourceForHeard (juce::jmax (0.0, heard)));
                     setParam (ids::length, (float) freeLengthChoice);
-                    setParam (ids::lengthMs, (float) juce::jmax (5.0, (source - g.start) / g.increment / g.rate * 1000.0));
+                    setParam (ids::lengthMs, (float) juce::jmax (5.0, g.heardForSource (source) / g.rate * 1000.0));
                 }
                 break;
             }
@@ -345,7 +480,18 @@ namespace dovaky::sampler
             case Handle::release:
                 setParam (ids::release, juce::jmax (1.0f, toMs (heard - g.releaseStart)));
                 break;
-            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve:
+            case Handle::pitchAmount:
+            {
+                float amount = g.noteAt (p.y) - g.basePitch;
+                if (snap)
+                    amount = (float) roundToInt (amount);
+                setParam (ids::pitchEnv, juce::jlimit (-48.0f, 48.0f, amount));
+                break;
+            }
+            case Handle::pitchTime:
+                setParam (ids::pitchTime, juce::jmax (1.0f, toMs (heard)));
+                break;
+            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve: case Handle::pitchCurve:
             {
                 // Vers le haut : la courbe se bombe (monte vite / reste haut plus longtemps)
                 const float centre = handlePosition (g, h).y;
@@ -436,11 +582,16 @@ namespace dovaky::sampler
             processor.previewNote (processor.currentSettings().rootNote);
             return;
         }
-        frozenTotal = computeGeometry().total;   // la vue ne bouge pas pendant le reglage
+        {
+            const auto g = computeGeometry();   // la vue ne bouge pas pendant le reglage
+            frozenTotal = g.total;
+            frozenPitchLow = g.pitchLow;
+            frozenPitchHigh = g.pitchHigh;
+        }
         if (auto* id = curveParam (dragging))
             curveAtDown = param (id);
         for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::releaseCurve })
+                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
             if (auto* p = processor.apvts.getParameter (id))
                 p->beginChangeGesture();
         dragText = describe (dragging);
@@ -466,11 +617,12 @@ namespace dovaky::sampler
         if (dragging == Handle::none)
             return;
         for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::releaseCurve })
+                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
             if (auto* p = processor.apvts.getParameter (id))
                 p->endChangeGesture();
         dragging = Handle::none;
         frozenTotal = 0.0;
+        frozenPitchLow = frozenPitchHigh = 0.0f;
         dragText = {};
         repaint();
     }
@@ -547,7 +699,7 @@ namespace dovaky::sampler
         const auto& area = geo.area;
         const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f;
         const int frames = sample.buffer.getNumSamples();
-        auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, (pos - geo.start) / geo.increment); };
+        auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, geo.heardForSource (pos)); };
 
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
         if (geo.viewLength / columns >= 1.5)
@@ -614,6 +766,123 @@ namespace dovaky::sampler
         g.strokePath (heard, PathStrokeType (1.5f));
     }
 
+    void EnvelopeView::paintHandles (Graphics& g, const Geometry& geo, std::initializer_list<Handle> points,
+                                     std::initializer_list<Handle> curves) const
+    {
+        const auto accent = processor.getColour();
+        for (auto h : points)
+            if (isAvailable (geo, h))
+            {
+                const auto p = handlePosition (geo, h);
+                const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
+                g.setColour (colours::background);
+                g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
+                g.setColour (h == Handle::release || h == Handle::pitchTime ? colours::text : accent);
+                g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
+            }
+        for (auto h : curves)
+            if (isAvailable (geo, h))
+            {
+                const auto p = handlePosition (geo, h);
+                const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
+                Path d;
+                d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
+                g.setColour (colours::background);
+                g.fillPath (d);
+                g.setColour (colours::text);
+                g.strokePath (d, PathStrokeType (1.4f));
+            }
+    }
+
+    void EnvelopeView::paintPitch (Graphics& g, const Geometry& geo) const
+    {
+        const auto accent = processor.getColour();
+        const auto& area = geo.area;
+        const auto s = processor.currentSettings();
+
+        // Lignes des notes : chaque demi-ton si la place le permet, les Do plus marques, noms a gauche
+        const float perSemitone = area.getHeight() / jmax (0.01f, geo.pitchHigh - geo.pitchLow);
+        g.setFont (FontOptions (10.5f));
+        for (int n = (int) std::ceil (geo.pitchLow); n <= (int) std::floor (geo.pitchHigh); ++n)
+        {
+            const bool isC = n % 12 == 0;
+            if (! isC && perSemitone < 7.0f)
+                continue;
+            const float y = geo.yForNote ((float) n);
+            g.setColour (Colours::white.withAlpha (isC ? 0.12f : 0.045f));
+            g.fillRect (area.getX(), y, area.getWidth(), 1.0f);
+            if (isC || perSemitone >= 13.0f)
+            {
+                g.setColour (colours::textDim.withAlpha (isC ? 0.9f : 0.55f));
+                g.drawText (MidiMessage::getMidiNoteName (n, true, true, 3), Rectangle<float> (area.getX() + 3.0f, y - 12.0f, 40.0f, 11.0f),
+                            Justification::centredLeft);
+            }
+        }
+
+        // La note racine (ce que le sampler doit jouer quand on joue la racine), si elle est dans la vue
+        if (geo.rootNote > geo.pitchLow && geo.rootNote < geo.pitchHigh)
+        {
+            const float y = geo.yForNote (geo.rootNote);
+            const float dashes[] = { 6.0f, 4.0f };
+            g.setColour (colours::text.withAlpha (0.35f));
+            g.drawDashedLine (Line<float> (area.getX(), y, area.getRight(), y), dashes, 2, 1.0f);
+            g.setColour (colours::textDim);
+            g.drawText ("root " + MidiMessage::getMidiNoteName ((int) geo.rootNote, true, true, 3),
+                        Rectangle<float> (area.getRight() - 64.0f, y - 13.0f, 60.0f, 12.0f), Justification::centredRight);
+        }
+
+        // Hauteur du sample : en gris celle du fichier, en couleur ce que joue la note racine (Transpose + enveloppe)
+        const auto& points = pitchTrack();
+        Path file, heard;
+        bool fileOpen = false, heardOpen = false;
+        double last = -1.0;
+        const double gap = points.size() > 1 ? (points[1].position - points[0].position) * 2.5 : 1.0e9;
+        for (auto& p : points)
+        {
+            const bool jump = last >= 0.0 && p.position - last > gap;
+            last = p.position;
+            if (p.note < 0.0f || jump)
+            {
+                fileOpen = heardOpen = false;
+                if (p.note < 0.0f)
+                    continue;
+            }
+            const float x = geo.xForSource (p.position);
+            const float yFile = geo.yForNote (p.note);
+            if (fileOpen) file.lineTo (x, yFile); else file.startNewSubPath (x, yFile);
+            fileOpen = true;
+
+            const double h = geo.heardForSource (p.position);
+            if (p.position < geo.start || envelopeAt (geo, h) < 0.02f)
+            {
+                heardOpen = false;
+                continue;
+            }
+            const float yHeard = geo.yForNote (p.note + s.transpose + voice.pitchSemitones (h));
+            if (heardOpen) heard.lineTo (x, yHeard); else heard.startNewSubPath (x, yHeard);
+            heardOpen = true;
+        }
+        g.setColour (colours::textDim.withAlpha (0.8f));
+        g.strokePath (file, PathStrokeType (1.3f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (accent);
+        g.strokePath (heard, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+
+        // L'enveloppe de hauteur, autour de la hauteur entendue de base
+        const float startX = jmax (area.getX(), geo.xForHeard (0.0));
+        Path env;
+        env.startNewSubPath (startX, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (startX)))));
+        for (float x = startX + 1.0f; x <= area.getRight(); x += 1.0f)
+            env.lineTo (x, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (x)))));
+        g.setColour (colours::text.withAlpha (0.92f));
+        g.strokePath (env, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+        if (points.empty() || std::none_of (points.begin(), points.end(), [] (const PitchPoint& p) { return p.note >= 0.0f; }))
+        {
+            g.setColour (colours::textDim);
+            g.setFont (FontOptions (13.0f));
+            g.drawText (fr ("No clear pitch in this sound (noise, hit…)"), area.reduced (20.0f).withHeight (24.0f), Justification::centred);
+        }
+    }
+
     void EnvelopeView::paint (Graphics& g)
     {
         auto bounds = getLocalBounds().toFloat();
@@ -665,21 +934,31 @@ namespace dovaky::sampler
                     g.fillRect (area.withRight (startX));
                 }
 
-                // L'enveloppe
-                Path curve;
-                const float from = jmax (startX, area.getX());
-                curve.startNewSubPath (from, startX >= area.getX() ? area.getBottom() : geo.yFor (envelopeAt (geo, geo.heardAt (from))));
-                const float step = 1.0f / scale;
-                for (float x = from; x <= area.getRight(); x += step)
-                    curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x))));
-                Path fill (curve);
-                fill.lineTo (area.getRight(), area.getBottom());
-                fill.lineTo (from, area.getBottom());
-                fill.closeSubPath();
-                g.setColour (accent.withAlpha (0.08f));
-                g.fillPath (fill);
-                g.setColour (colours::text.withAlpha (0.92f));
-                g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+                if (pitchView)
+                {
+                    // La forme d'onde en fond, la hauteur par-dessus
+                    g.setColour (colours::panel.withAlpha (0.72f));
+                    g.fillRect (area);
+                    paintPitch (g, geo);
+                }
+                else
+                {
+                    // L'enveloppe de volume
+                    Path curve;
+                    const float from = jmax (startX, area.getX());
+                    curve.startNewSubPath (from, startX >= area.getX() ? area.getBottom() : geo.yFor (envelopeAt (geo, geo.heardAt (from))));
+                    const float step = 1.0f / scale;
+                    for (float x = from; x <= area.getRight(); x += step)
+                        curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x))));
+                    Path fill (curve);
+                    fill.lineTo (area.getRight(), area.getBottom());
+                    fill.lineTo (from, area.getBottom());
+                    fill.closeSubPath();
+                    g.setColour (accent.withAlpha (0.08f));
+                    g.fillPath (fill);
+                    g.setColour (colours::text.withAlpha (0.92f));
+                    g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+                }
             }
 
             // Lignes : debut, fin, note d'exemple (Gate)
@@ -711,28 +990,11 @@ namespace dovaky::sampler
             }
 
             // Points et losanges
-            for (auto h : { Handle::attack, Handle::decay, Handle::release })
-                if (isAvailable (geo, h))
-                {
-                    const auto p = handlePosition (geo, h);
-                    const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
-                    g.setColour (colours::background);
-                    g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
-                    g.setColour (h == Handle::release ? colours::text : accent);
-                    g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
-                }
-            for (auto h : { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve })
-                if (isAvailable (geo, h))
-                {
-                    const auto p = handlePosition (geo, h);
-                    const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
-                    Path d;
-                    d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
-                    g.setColour (colours::background);
-                    g.fillPath (d);
-                    g.setColour (colours::text);
-                    g.strokePath (d, PathStrokeType (1.4f));
-                }
+            if (pitchView)
+                paintHandles (g, geo, { Handle::pitchAmount, Handle::pitchTime }, { Handle::pitchCurve });
+            else
+                paintHandles (g, geo, { Handle::attack, Handle::decay, Handle::release },
+                              { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve });
 
             // Voix qui jouent
             g.setColour (colours::text);
@@ -741,20 +1003,34 @@ namespace dovaky::sampler
                     g.fillRect (geo.xForSource (pos) - 0.5f, area.getY(), 1.5f, area.getHeight());
         }
 
-        // Infos (a gauche des boutons de zoom)
+        // Infos (a gauche des boutons)
         const auto s = processor.currentSettings();
         auto header = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
-        header.setRight (zeroSnap.getX() - 10);
+        header.setRight (ampButton.getX() - 10);
         g.setFont (FontOptions (12.0f));
         g.setColour (colours::textDim);
-        const double heardMs = (geo.releaseEnd >= 0.0 ? jmin (geo.releaseEnd, (sample->buffer.getNumSamples() - geo.start) / geo.increment)
+        String left;
+        if (pitchView)
+        {
+            const float pitch = processor.getDetectedPitch();
+            left = fr ("Pitch of the sample: ") + (pitch >= 0.0f ? MidiMessage::getMidiNoteName (roundToInt (pitch), true, true, 3)
+                                                                   + " " + (roundToInt ((pitch - (float) roundToInt (pitch)) * 100.0f) >= 0 ? "+" : "")
+                                                                   + String (roundToInt ((pitch - (float) roundToInt (pitch)) * 100.0f)) + " ct"
+                                                                 : String ("unknown"))
+                 + fr ("  ·  grey: the file, colour: what the root note plays");
+        }
+        else
+        {
+            left = s.gate ? fr ("Gate: the end of the note (or of the length) starts the release (") + msText (s.releaseMs) + ")"
+                          : fr ("One-shot: the length plays, then the release (") + msText (s.releaseMs) + ")";
+        }
+        const double heardMs = (geo.releaseEnd >= 0.0 ? jmin (geo.releaseEnd, geo.heardForSource (sample->buffer.getNumSamples()))
                                                       : geo.end) / geo.rate * 1000.0;
-        g.drawText (s.gate ? fr ("Gate: the end of the note (or of the length) starts the release (") + msText (s.releaseMs) + ")"
-                           : fr ("One-shot: the length plays, then the release (") + msText (s.releaseMs) + ")",
-                    header, Justification::centredLeft);
-        String info = fr ("Heard ") + msText (heardMs) + fr ("  ·  sample ") + String (sample->lengthSeconds(), 2) + " s";
+        String info = fr ("Heard ") + msText (heardMs) + fr ("  ·  ") + String (sample->lengthSeconds(), 2) + " s";
         if (isZoomed())
-            info << fr ("  ·  zoom ×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
+            info << fr ("  ·  ×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
+        const int infoWidth = GlyphArrangement::getStringWidthInt (Font (FontOptions (12.0f)), info) + 8;
+        g.drawText (left, header.withTrimmedRight (infoWidth), Justification::centredLeft, true);
         g.drawText (info, header, Justification::centredRight);
 
         if (dragText.isNotEmpty())
@@ -894,6 +1170,10 @@ namespace dovaky::sampler
         addKnob (ids::sustain, "Sustain", "Level held after the decay");
         addKnob (ids::lengthMs, "Free ms", "Length of the sound in milliseconds (switches Length to Free)");
         addKnob (ids::release, "Release", "Fade after the end of the length, or of the note in Gate (ms)");
+        addKnob (ids::pitchEnv, "Pitch env", "Pitch at the start of the note, back to normal over the time (semitones; "
+                                             "e.g. +12 for the drop of an 808, +24 short for the punch of a kick). Edit it in the Pitch view");
+        addKnob (ids::pitchTime, "Pitch time", "Time for the pitch envelope to come back to the note (ms)");
+        addKnob (ids::glide, "Glide", "Mono: a note played while the previous one is held slides to its pitch (ms; 0: off)");
         addKnob (ids::root, "Root", "Note that plays the sample at its own pitch");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
@@ -901,6 +1181,8 @@ namespace dovaky::sampler
         addKnob (ids::velocity, "Velocity", "How much of the volume follows the velocity");
         knob (ids::lengthMs).slider.onDragStart = [this] { setChoice (ids::length, freeLengthChoice); };
         knob (ids::start).slider.onDragEnd = [this] { envelope.snapStartToZero(); };
+        for (auto* id : { ids::pitchEnv, ids::pitchTime })
+            knob (id).slider.onDragStart = [this] { envelope.setPitchView (true); };   // on voit ce qu'on regle
 
         keyboard.setAvailableRange (36, 96);   // C1 a C6, sans defilement
         keyboard.setScrollButtonsVisible (false);
@@ -933,9 +1215,10 @@ namespace dovaky::sampler
         k.slider.setTooltip (String::fromUTF8 (tooltip));
         k.attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, id, k.slider);
         const String key (id);
-        k.slider.setTextValueSuffix (key == ids::start || key == ids::attack || key == ids::decay || key == ids::lengthMs || key == ids::release ? " ms"
+        k.slider.setTextValueSuffix (key == ids::start || key == ids::attack || key == ids::decay || key == ids::lengthMs || key == ids::release
+                                     || key == ids::pitchTime || key == ids::glide ? " ms"
                                      : key == ids::sustain || key == ids::velocity ? " %"
-                                     : key == ids::volume ? " dB" : key == ids::transpose ? " st" : key == ids::fine ? " ct" : "");
+                                     : key == ids::volume ? " dB" : key == ids::transpose || key == ids::pitchEnv ? " st" : key == ids::fine ? " ct" : "");
         k.label.setText (name, dontSendNotification);
         k.label.setJustificationType (Justification::centred);
         k.label.setFont (FontOptions (11.0f));
@@ -1091,6 +1374,7 @@ namespace dovaky::sampler
         for (int c = 0; c < numLengthChoices; ++c)
             lengthButtons[(size_t) c].setToggleState (c == choice, dontSendNotification);
         knob (ids::lengthMs).slider.setAlpha (choice == freeLengthChoice ? 1.0f : 0.5f);
+        knob (ids::glide).slider.setEnabled (! s.poly);   // le glide est pour le Mono
         if (status.getText() != processor.getStatus())
             status.setText (processor.getStatus(), dontSendNotification);
     }
@@ -1179,6 +1463,7 @@ namespace dovaky::sampler
 
         auto knobsRow = r.removeFromBottom (76);
         layoutKnobs (knobsRow, { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release });
+        layoutKnobs (knobsRow, { ids::pitchEnv, ids::pitchTime, ids::glide });
         layoutKnobs (knobsRow, { ids::root, ids::transpose, ids::fine });
         layoutKnobs (knobsRow, { ids::volume, ids::velocity });
         r.removeFromBottom (8);

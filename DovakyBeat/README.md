@@ -184,6 +184,8 @@ de Live 12.1, et par le navigateur sur les versions plus anciennes.
 
 ![Dovaky Sampler](docs/sampler.png)
 
+![Dovaky Sampler : vue Pitch](docs/sampler-pitch.png)
+
 Un **instrument** (VST3 / AU) qui est une piste de Dovaky Beat sous forme de sampler. Dovaky Beat le
 crée à la demande à l'export : avec le bouton **Dovaky Sampler** de la ligne ABLETON (éditeur de forme)
 ou **Settings → Ableton → All tracks: Dovaky Sampler**, chaque piste one-shot ou MIDI arrive dans
@@ -220,12 +222,22 @@ la note en Gate) lance le **release**.
 - en **Gate**, une note d'exemple (ligne « note off », déplaçable) montre où son relâchement lance le release ;
 - **zoom** : molette (autour de la souris), boutons **− + Fit** ; **Maj + molette** fait défiler ;
   double-clic sur le fond : tout le son. Au plus près, on voit chaque échantillon ;
+- **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
+  (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
+  hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est
+  bien sur C. On y règle l'**enveloppe de hauteur** (ligne blanche) : son point de départ (en hauteur :
+  l'écart en demi-tons, **Maj** : demi-tons entiers), son point d'arrivée (en largeur : la durée) et
+  son losange (la courbe) ;
 - **Zero** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
 - la grille des doubles croches suit le tempo ; un clic ailleurs fait écouter la note racine.
 
 Sous la courbe : les durées en un clic (**1/32 … 1 bar, Full, Free**), **One-shot / Gate**, **Mono / Poly**,
 et de petits potards pour les valeurs exactes : **Start, Attack, Decay, Sustain, Free ms, Release**,
+**Pitch env** (la note commence plus haut ou plus bas et revient à sa hauteur : +12 pour la chute d'une
+808, +24 très court pour le claquant d'un kick), **Pitch time** (sa durée), **Glide** (en Mono : une
+note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans relancer le son, comme
+les « slides » de 808 ; 0 : coupé),
 **Root** (note qui joue le sample à sa hauteur, C3), **Transpose, Fine**, **Volume, Velocity** (part du volume
 qui suit la vélocité ; 100 % = comme Dovaky Beat). Par défaut : pas de decay, sustain 100 % (le son de la
 piste tel quel).
