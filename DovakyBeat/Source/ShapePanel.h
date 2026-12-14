@@ -123,7 +123,7 @@ namespace dovaky
         std::array<int, numLengthChoices> lengthChoiceOf {};
         juce::TextButton resetButton;
         juce::Label exportLabel, exportInfo;
-        juce::TextButton gateButton, rootButton;   // reglages de l'export Ableton
+        juce::TextButton gateButton, rootButton, samplerButton;   // reglages de l'export Ableton
         IconButton play { IconButton::Icon::play, "Listen" },
                    close { IconButton::Icon::close, "Close" };
 

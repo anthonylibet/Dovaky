@@ -351,6 +351,48 @@ class FakeBrowser(object):
             track.devices.append(FakeDevice(item.path))
 
 
+class FakePluginDevice(object):
+    """Un plug-in charge dans Live (VST3 / AU)."""
+
+    def __init__(self, name):
+        self.class_name = "PluginDevice"
+        self.name = name
+        self.parameters = [FakeLiveParam("Device On", 0, 1, 1)]
+
+
+class FakeSamplerBrowser(FakeBrowser):
+    """Navigateur avec le Dovaky Sampler dans les plug-ins. Le plugin charge prend le reglage depose
+    ("sampler.claim") apres "claim_delay" ticks, sauf s'il est d'une version qui ne le fait pas."""
+
+    installed = True
+    claims = True
+
+    def __init__(self, library_dir, delay_calls, song, jobs_dir):
+        FakeBrowser.__init__(self, library_dir, delay_calls, song)
+        self.jobs_dir = jobs_dir
+        self.patches = []
+
+    @property
+    def plugins(self):
+        if not self.installed:
+            return FakeItem("Plug-ins", None, [FakeItem("VST3", None, [])])
+        sampler = FakeItem("Dovaky Sampler", "plugin:Dovaky Sampler")
+        return FakeItem("Plug-ins", None, [FakeItem("Audio Units", None, [FakeItem("Dovaky", None, [sampler])]),
+                                           FakeItem("VST3", None, [FakeItem("Dovaky", None, [sampler])])])
+
+    def load_item(self, item):
+        if not item.path.startswith("plugin:"):
+            return FakeBrowser.load_item(self, item)
+        self.song.view.selected_track.devices.append(FakePluginDevice(item.path[len("plugin:"):]))
+        claim = os.path.join(self.jobs_dir, "sampler.claim")
+        if self.claims and os.path.exists(claim):
+            with open(claim) as handle:
+                self.patches.append(json.load(handle))
+            os.remove(claim)
+            with open(os.path.join(self.jobs_dir, "sampler.answer"), "w") as handle:
+                json.dump({"ok": True, "message": ""}, handle)
+
+
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -364,7 +406,7 @@ class BridgeTests(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def _write_job(self, target="session", buildup=None, job_id="123-abc", folder="Beat 1", names=("Kick", "Clap", "Hat"),
-                   mode=None, links=None, samples=None, notes=None, simpler=None):
+                   mode=None, links=None, samples=None, notes=None, simpler=None, sampler=None):
         tracks = []
         export = os.path.join(self.tmp, "Exports", folder)
         if not os.path.isdir(export):
@@ -385,6 +427,9 @@ class BridgeTests(unittest.TestCase):
             else:
                 spec["simpler"] = (simpler or {}).get(name, {"mode": "one-shot", "transpose": 0, "start": 0, "end": -1,
                                                               "attackMs": 0, "fadeOutMs": 0})
+            if sampler and name in sampler:
+                spec["instrument"] = "sampler"
+                spec["sampler"] = dict(sampler[name], sample=sample)
             if buildup:
                 spec["buildupRole"] = {"Kick": "cut", "Snare": "roll"}.get(name, "keep")
             tracks.append(spec)
@@ -397,7 +442,7 @@ class BridgeTests(unittest.TestCase):
         with open(os.path.join(self.jobs_dir, "%s.json" % job_id), "w") as handle:
             json.dump(job, handle)
 
-    def _run(self, delay_calls=5, target="session", song=None, **job):
+    def _run(self, delay_calls=5, target="session", song=None, browser=FakeBrowser, **job):
         self._write_job(target, **job)
         job_id = job.get("job_id", "123-abc")
         data, working = jobs.pick_next_job(self.jobs_dir)
@@ -405,7 +450,9 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "%s.json" % job_id)))
 
         song = song or FakeSong()
-        app = types.SimpleNamespace(browser=FakeBrowser(self.library, delay_calls, song))
+        app = types.SimpleNamespace(browser=browser(self.library, delay_calls, song, self.jobs_dir) if browser is not FakeBrowser
+                                    else FakeBrowser(self.library, delay_calls, song))
+        self.browser = app.browser
         live = types.SimpleNamespace(Clip=types.SimpleNamespace())  # pas de MidiNoteSpecification -> set_notes
         runner = jobs.JobRunner(song, app, live, data, working, self.library, log=lambda m: None)
         ticks = 0
@@ -1004,6 +1051,66 @@ class BridgeTests(unittest.TestCase):
         song, runner = self._run(song=FakeSong(OldSimplerTrack), simpler={"Kick": shaped})
         self.assertEqual(len(runner.warnings), 1)
         self.assertIn("Kick: set by hand in Simpler: Fade Out 80 ms", runner.warnings[0])
+
+    # ---- Dovaky Sampler
+
+    SAMPLER_PATCH = {"name": "Bass", "colour": "ff3366ff",
+                     "params": {"start": 12.0, "attack": 3.0, "len": 9, "lenms": 180.0, "mode": 1, "volume": -4.5}}
+
+    def _sampler_tracks(self, song):
+        return [t for t in song.tracks if t.name == "Bass" and t.devices]
+
+    def test_track_gets_a_dovaky_sampler_with_its_patch(self):
+        song, runner = self._run(song=FakeSong(FakeTrack12), browser=FakeSamplerBrowser,
+                                 names=("Kick", "Bass"), sampler={"Bass": self.SAMPLER_PATCH})
+        bass = self._sampler_tracks(song)[0]
+        self.assertEqual([d.class_name for d in bass.devices], ["PluginDevice"])
+        self.assertEqual(bass.devices[0].name, "Dovaky Sampler")
+        patch = self.browser.patches[0]
+        self.assertEqual(patch["params"], self.SAMPLER_PATCH["params"])
+        self.assertTrue(patch["sample"].endswith("Bass - test.wav"))
+        # Volume dans le plugin : fader a 0 dB ; le Kick garde son Simpler
+        self.assertAlmostEqual(jobs._parse_db(bass.mixer_device.volume.str_for_value(bass.mixer_device.volume.value)), 0.0, places=1)
+        kick = [t for t in song.tracks if t.name == "Kick"][0]
+        self.assertEqual(kick.devices[0].class_name, "OriginalSimpler")
+        self.assertEqual(runner.instruments_loaded, 2)
+        self.assertEqual(runner.warnings, [])
+        for leftover in ("sampler.claim", "sampler.answer"):
+            self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, leftover)))
+
+    def test_missing_dovaky_sampler_falls_back_to_simpler(self):
+        class NotInstalled(FakeSamplerBrowser):
+            installed = False
+        song, runner = self._run(song=FakeSong(FakeTrack12), browser=NotInstalled, names=("Bass",),
+                                 sampler={"Bass": self.SAMPLER_PATCH})
+        bass = self._sampler_tracks(song)[0]
+        self.assertEqual([d.class_name for d in bass.devices], ["OriginalSimpler"])
+        self.assertTrue(any("not found in Live's plug-ins" in w for w in runner.warnings))
+        self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "sampler.claim")))
+
+    def test_sampler_that_does_not_take_its_patch_is_replaced_by_a_simpler(self):
+        class Silent(FakeSamplerBrowser):
+            claims = False
+        song, runner = self._run(song=FakeSong(FakeTrack12), browser=Silent, names=("Bass",),
+                                 sampler={"Bass": self.SAMPLER_PATCH})
+        bass = self._sampler_tracks(song)[0]
+        self.assertEqual([d.class_name for d in bass.devices], ["OriginalSimpler"])
+        self.assertTrue(any("did not load its sound" in w for w in runner.warnings))
+        self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, "sampler.claim")))
+
+    def test_linked_track_switches_between_simpler_and_sampler(self):
+        song = FakeSong(FakeTrack12)
+        self._run(song=song, browser=FakeSamplerBrowser, names=("Bass",))
+        self.assertEqual([d.class_name for d in self._sampler_tracks(song)[0].devices], ["OriginalSimpler"])
+        links = {"Bass": {"track": "Bass", "sample": "Bass - test.wav"}}
+        song, runner = self._run(song=song, browser=FakeSamplerBrowser, job_id="456-def", folder="Beat 2", names=("Bass",),
+                                 mode="update", links=links, sampler={"Bass": self.SAMPLER_PATCH})
+        bass = self._sampler_tracks(song)
+        self.assertEqual(len(bass), 1, "meme piste, pas de nouvelle")
+        self.assertEqual([d.class_name for d in bass[0].devices], ["PluginDevice"])
+        song, runner = self._run(song=song, browser=FakeSamplerBrowser, job_id="789-ghi", folder="Beat 3", names=("Bass",),
+                                 mode="update", links=links)
+        self.assertEqual([d.class_name for d in self._sampler_tracks(song)[0].devices], ["OriginalSimpler"])
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))

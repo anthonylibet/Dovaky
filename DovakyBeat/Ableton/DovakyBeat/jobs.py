@@ -15,6 +15,10 @@ import traceback
 BROWSER_WAIT_TICKS = 150   # ~15 s pour que Live indexe les samples copies
 DEVICE_WAIT_TICKS = 30     # ~3 s pour que le Simpler apparaisse
 SAMPLE_ATTEMPTS = 3        # replace_sample reessaye si le Simpler reste vide
+SAMPLER_NAME = "Dovaky Sampler"   # plugin instrument : une piste de Dovaky Beat en sampler (a la place du Simpler)
+SAMPLER_CLAIM = "sampler.claim"   # reglage depose pour le Dovaky Sampler qui va etre charge (il le prend et l'efface)
+SAMPLER_ANSWER = "sampler.answer"
+SAMPLER_WAIT_TICKS = 100   # ~10 s pour que le plugin apparaisse et prenne son reglage
 SIMPLER_CLASSIC = 0        # SimplerDevice.playback_mode : 0 classic, 1 one-shot, 2 slicing
 SIMPLER_ONE_SHOT = 1
 SIMPLER_SLICING = 2
@@ -440,11 +444,24 @@ class JobRunner(object):
     # ---- details
 
     def _setup_instrument(self, track, spec, library_folder):
-        """Simpler avec le sample d'origine, reglages du plugin, puis niveaux (meme son, meme volume)."""
+        """Simpler avec le sample d'origine, reglages du plugin, puis niveaux (meme son, meme volume).
+        Piste demandee en Dovaky Sampler : le plugin, avec son reglage ; le Simpler reste le repli."""
         sample = spec.get("sample") or ""
         if not sample:
             return
         is_new = track in self.created
+        if spec.get("instrument") == "sampler" and spec.get("sampler"):
+            loaded = []
+            for _ in self._load_dovaky_sampler(track, spec, loaded):
+                yield
+            if loaded:
+                self.instruments_loaded += 1
+                return
+            if not is_new:
+                self._remove_instruments(track)
+            is_new = True   # repli : un Simpler neuf a la place de l'ancien instrument
+        elif not is_new:
+            self._remove_dovaky_samplers(track)   # piste liee repassee en Simpler
         outcome = []
         loader = self._load_sample(track, spec, library_folder, outcome) if is_new \
             else self._update_sample(track, spec, library_folder, outcome)
@@ -464,6 +481,126 @@ class JobRunner(object):
             self.instruments_loaded += 1
         else:
             self.warnings.append("%s: instrument not found" % spec.get("name"))
+
+    # ---- Dovaky Sampler
+
+    def _find_sampler_item(self):
+        """Le Dovaky Sampler dans les plug-ins du navigateur (VST3 de preference), ou None s'il n'est pas installe."""
+        cached = getattr(self, "_sampler_item", None)
+        if cached is not None:
+            return cached or None
+        found = []
+
+        def walk(item, depth):
+            if depth > 5 or len(found) > 4:
+                return
+            try:
+                children = list(item.children)
+            except Exception:
+                return
+            for child in children:
+                name = str(getattr(child, "name", ""))
+                if _normalise(name) == _normalise(SAMPLER_NAME) and getattr(child, "is_loadable", True):
+                    found.append((depth, child))
+                else:
+                    walk(child, depth + 1)
+
+        try:
+            root = self.app.browser.plugins
+        except Exception:
+            root = None
+        if root is not None:
+            for child in list(getattr(root, "children", []) or []):
+                if "vst3" in str(getattr(child, "name", "")).lower():
+                    walk(child, 1)
+            if not found:
+                walk(root, 0)
+        item = found[0][1] if found else None
+        self._sampler_item = item if item is not None else False
+        return item
+
+    def _remove_dovaky_samplers(self, track):
+        for index in reversed(range(len(list(track.devices)))):
+            if _is_dovaky_sampler(list(track.devices)[index]):
+                try:
+                    track.delete_device(index)
+                except Exception as error:
+                    self.log("Dovaky Beat: Dovaky Sampler non supprime (%s)" % error)
+
+    def _remove_instruments(self, track):
+        """Piste liee : retire le Simpler ou le Dovaky Sampler qu'elle avait (un seul instrument par piste)."""
+        for index in reversed(range(len(list(track.devices)))):
+            device = list(track.devices)[index]
+            if _is_dovaky_sampler(device) or getattr(device, "class_name", "") in ("OriginalSimpler", "Simpler"):
+                try:
+                    track.delete_device(index)
+                except Exception as error:
+                    self.log("Dovaky Beat: instrument non supprime (%s)" % error)
+                    return False
+        return True
+
+    def _load_dovaky_sampler(self, track, spec, loaded):
+        """Depose le reglage (fichier "sampler.claim"), charge le plugin sur la piste : le nouveau plugin prend
+        le reglage (son, forme, enveloppe) et efface le fichier. Sinon : retire le plugin, repli sur le Simpler."""
+        name = spec.get("name")
+        item = self._find_sampler_item()
+        if item is None:
+            self.warnings.append("%s: %s not found in Live's plug-ins (install it, turn on VST3 / Audio Units "
+                                 "in Live's settings): Simpler used" % (name, SAMPLER_NAME))
+            return
+        if track not in self.created and not self._remove_instruments(track):
+            self.warnings.append("%s: replace the old instrument by hand" % name)
+            return
+
+        jobs_dir = self.job["_jobs_dir"]
+        claim = os.path.join(jobs_dir, SAMPLER_CLAIM)
+        answer = os.path.join(jobs_dir, SAMPLER_ANSWER)
+        _remove(answer)
+        tmp = claim + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump(spec["sampler"], handle)
+        _replace_file(tmp, claim)
+
+        before = [d for d in track.devices]
+        try:
+            self.song.view.selected_track = track
+            self.app.browser.load_item(item)
+        except Exception as error:
+            self.log("Dovaky Beat: chargement du Dovaky Sampler impossible (%s)" % error)
+        device = None
+        for _ in range(SAMPLER_WAIT_TICKS):
+            new = [d for d in track.devices if d not in before and _is_dovaky_sampler(d)]
+            device = new[0] if new else None
+            if device is not None and not os.path.exists(claim):
+                break
+            yield
+
+        taken = device is not None and not os.path.exists(claim)
+        _remove(claim)
+        reply = {}
+        if taken:
+            for _ in range(10):   # la reponse suit de pres la prise du reglage
+                if os.path.exists(answer):
+                    break
+                yield
+            try:
+                with open(answer) as handle:
+                    reply = json.load(handle)
+            except Exception:
+                reply = {}
+            _remove(answer)
+        if not taken:
+            if device is not None:
+                self._remove_dovaky_samplers(track)
+            self.warnings.append("%s: %s did not load its sound: Simpler used" % (name, SAMPLER_NAME))
+            return
+        if reply.get("ok") is False:
+            self.warnings.append("%s: %s" % (name, reply.get("message") or "sound not loaded in the Dovaky Sampler"))
+        loaded.append(device)
+        try:   # le volume (et la normalisation) sont dans le plugin : fader a 0 dB
+            _set_param_db(track.mixer_device.volume, 0.0)
+        except Exception as error:
+            self.log("Dovaky Beat: volume non regle (%s)" % error)
 
     def _rename_track(self, track, spec):
         track.name = spec.get("name", "Drum")
@@ -1341,6 +1478,21 @@ def _set_clip_gain_db(clip, db):
         else:
             high = mid
     return shown(high)
+
+
+def _is_dovaky_sampler(device):
+    return _normalise(getattr(device, "name", "")) == _normalise(SAMPLER_NAME) \
+        and getattr(device, "class_name", "") not in ("OriginalSimpler", "Simpler")
+
+
+def _replace_file(source, target):
+    """Remplacement atomique (le plugin ne lit jamais un fichier a moitie ecrit)."""
+    try:
+        os.replace(source, target)
+    except AttributeError:   # Python 2
+        if os.path.exists(target):
+            os.remove(target)
+        os.rename(source, target)
 
 
 def _find_simpler(track):

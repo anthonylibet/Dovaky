@@ -636,7 +636,11 @@ namespace dovaky
         rootButton.setTooltip ("Send to Ableton: the Simpler is transposed so that the sample sounds on C, "
                                "and the MIDI notes carry the real pitch played (e.g. F1 for a bass in F). "
                                "Uses the pitch detected in the sample.");
-        for (auto* b : { &gateButton, &rootButton })
+        samplerButton.setButtonText ("Dovaky Sampler");
+        samplerButton.setTooltip ("Send to Ableton: the track gets a Dovaky Sampler instead of a Simpler "
+                                  "(the exact shape of this track, plus attack / decay curves, sustain and release to tweak). "
+                                  "The Simpler is used if the plugin is not installed.");
+        for (auto* b : { &gateButton, &rootButton, &samplerButton })
         {
             b->setClickingTogglesState (true);
             b->setColour (juce::TextButton::buttonOnColourId, colour.darker (0.2f));
@@ -645,6 +649,7 @@ namespace dovaky
         }
         gateButton.onClick = [this] { processor.setGateNotes (lane, gateButton.getToggleState()); updateTexts(); };
         rootButton.onClick = [this] { processor.setRootOnC (lane, rootButton.getToggleState()); updateTexts(); };
+        samplerButton.onClick = [this] { processor.setUseSampler (lane, samplerButton.getToggleState()); updateTexts(); };
 
         resetButton.setButtonText ("Reset");
         resetButton.onClick = [this] { resetShape (processor, lane); wave.repaint(); };
@@ -705,9 +710,12 @@ namespace dovaky
 
         gateButton.setToggleState (processor.isGateNotes (lane), juce::dontSendNotification);
         rootButton.setToggleState (processor.isRootOnC (lane), juce::dontSendNotification);
+        samplerButton.setToggleState (processor.isUseSampler (lane), juce::dontSendNotification);
+        const bool sampler = processor.isUseSampler (lane) && processor.getLaneMode (lane) != modeLoop;
+        const juce::String instrument = sampler ? "Dovaky Sampler" : "Simpler";
         juce::StringArray parts;
-        parts.add (processor.isGateNotes (lane) ? juce::String ("notes as long as the shape, Simpler in Classic")
-                                                : juce::String ("short notes, Simpler in One-Shot"));
+        parts.add (processor.isGateNotes (lane) ? "notes as long as the shape, " + instrument + " in " + (sampler ? "Gate" : "Classic")
+                                                : "short notes, " + instrument + " in One-Shot");
         if (processor.isRootOnC (lane))
         {
             const auto sample = processor.getSample (lane);
@@ -780,6 +788,8 @@ namespace dovaky
         gateButton.setBounds (exportRow.removeFromLeft (200).reduced (0, 2));
         exportRow.removeFromLeft (6);
         rootButton.setBounds (exportRow.removeFromLeft (170).reduced (0, 2));
+        exportRow.removeFromLeft (6);
+        samplerButton.setBounds (exportRow.removeFromLeft (130).reduced (0, 2));
         exportRow.removeFromLeft (14);
         exportInfo.setBounds (exportRow);
         r.removeFromBottom (10);

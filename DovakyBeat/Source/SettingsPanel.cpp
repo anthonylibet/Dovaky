@@ -29,6 +29,7 @@ namespace dovaky
         makeText (favouritesInfo, 13.0f, colours::text);
         makeText (bridgeInfo, 13.0f, colours::text);
         makeText (exportInfo, 12.0f, colours::textDim);
+        makeText (instrumentInfo, 12.0f, colours::textDim);
 
         libraryButton.setButtonText (fr ("Manage the library…"));
         libraryButton.setTooltip (fr ("Watched folders, Splice, rescan, styles guessed by Claude"));
@@ -71,7 +72,21 @@ namespace dovaky
             (folder.isDirectory() ? folder : defaultExportRoot()).revealToUser();
         };
 
-        for (auto* b : { &libraryButton, &normalizeButton, &coloursButton, &clearFavourites, &exportButton })
+        auto setAll = [this] (bool sampler)
+        {
+            for (int l = 0; l < numLanes; ++l)
+                processor.setUseSampler (l, sampler);
+            refresh();
+            if (onChanged) onChanged();
+        };
+        allSimpler.setTooltip (fr ("Every track goes to Ableton with a Simpler (the original sample, set like the track)."));
+        allSampler.setTooltip (fr ("Every one-shot / MIDI track goes to Ableton with a Dovaky Sampler: the exact shape of the track, "
+                                   "plus attack / decay curves, sustain and release. Loops stay audio clips. "
+                                   "Each track can also be set in its shape editor."));
+        allSimpler.onClick = [setAll] { setAll (false); };
+        allSampler.onClick = [setAll] { setAll (true); };
+
+        for (auto* b : { &libraryButton, &normalizeButton, &coloursButton, &clearFavourites, &exportButton, &allSimpler, &allSampler })
             addAndMakeVisible (*b);
 
         refresh();
@@ -131,6 +146,13 @@ namespace dovaky
                                         "Link, Tempo & MIDI > Control Surface: DovakyBeat."),
                             juce::dontSendNotification);
         bridgeInfo.setColour (juce::Label::textColourId, alive ? juce::Colour (0xff7be38a) : colours::textDim);
+        int samplers = 0;
+        for (int l = 0; l < numLanes; ++l)
+            samplers += processor.isUseSampler (l) ? 1 : 0;
+        instrumentInfo.setText (samplers == 0 ? fr ("Instrument in Ableton: Simpler on every track.")
+                                : samplers == numLanes ? fr ("Instrument in Ableton: Dovaky Sampler on every track (loops: audio clips).")
+                                : fr ("Instrument in Ableton: Dovaky Sampler on ") + juce::String (samplers) + fr (" track(s), Simpler on the others."),
+                                juce::dontSendNotification);
         const auto last = processor.getLastExport().folder;
         exportInfo.setText (fr ("Exports (MIDI, samples, audio): ") + (last.isDirectory() ? last : defaultExportRoot()).getFullPathName(),
                             juce::dontSendNotification);
@@ -182,9 +204,14 @@ namespace dovaky
             favouritesInfo.setBounds (rowOf (s, 34));
             clearFavourites.setBounds (rowOf (s, 30).withWidth (180));
         });
-        section (fr ("ABLETON"), 112, [&] (juce::Rectangle<int> s)
+        section (fr ("ABLETON"), 184, [&] (juce::Rectangle<int> s)
         {
             bridgeInfo.setBounds (rowOf (s, 34));
+            instrumentInfo.setBounds (rowOf (s, 18));
+            auto buttons = rowOf (s, 30);
+            allSimpler.setBounds (buttons.removeFromLeft (170));
+            buttons.removeFromLeft (8);
+            allSampler.setBounds (buttons.removeFromLeft (220));
             exportInfo.setBounds (rowOf (s, 32));
             exportButton.setBounds (rowOf (s, 30).withWidth (200));
         });

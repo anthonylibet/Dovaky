@@ -168,6 +168,79 @@ namespace dovaky
         return st;
     }
 
+    juce::var samplerPatch (const LaneExport& lane, double bpm, const juce::File& sampleFile)
+    {
+        // Memes ids que le Dovaky Sampler (Sampler/SamplerProcessor.h, namespace ids)
+        auto* params = new juce::DynamicObject();
+        const auto st = simplerSettings (lane, bpm);
+        const int semitones = (int) std::round (st.transpose);
+        params->setProperty ("transpose", semitones);
+        params->setProperty ("fine", std::round ((st.transpose - (float) semitones) * 1000.0f) / 10.0f);
+        params->setProperty ("root", simplerRootNote);
+        params->setProperty ("start", lane.shape.startMs);
+        params->setProperty ("attack", lane.shape.attackMs);
+        params->setProperty ("volume", lane.volumeDb + lane.gainDb);
+        params->setProperty ("velocity", 100);
+
+        auto setLength = [&] (const ShapeSettings& shape)
+        {
+            int choice = fullLengthChoice;
+            if (shape.lengthBeats > 0.0)
+            {
+                for (int c = 0; c < numLengthChoices; ++c)
+                    if (std::abs (lengthChoiceBeats (c) - shape.lengthBeats) < 1.0e-6)
+                        choice = c;
+                if (choice == fullLengthChoice)   // duree en temps hors des choix : en ms au tempo de l'export
+                {
+                    choice = freeLengthChoice;
+                    params->setProperty ("lenms", shape.lengthBeats * 60000.0 / juce::jmax (1.0, bpm));
+                }
+            }
+            else if (shape.lengthMs > 0.0)
+            {
+                choice = freeLengthChoice;
+                params->setProperty ("lenms", shape.lengthMs);
+            }
+            params->setProperty ("len", choice);
+            params->setProperty ("fade", shape.fadePercent);
+            params->setProperty ("fcurve", std::round (shape.curve * 100.0f));
+        };
+
+        if (lane.midi)
+        {
+            // Mode MIDI : les notes du clip donnent hauteur et duree (comme dans le plugin), plusieurs a la fois.
+            params->setProperty ("mode", 1);
+            params->setProperty ("voices", 1);
+            params->setProperty ("len", fullLengthChoice);
+            params->setProperty ("release", midiReleaseMs);
+        }
+        else if (lane.gateNotes)
+        {
+            // Notes de la duree du son : la fin de la note coupe le son, le fondu (et sa courbe exacte) devient le Release ;
+            // les notes se rallongent dans Ableton.
+            params->setProperty ("mode", 1);
+            params->setProperty ("voices", 0);
+            params->setProperty ("len", fullLengthChoice);
+            params->setProperty ("release", juce::jmax (1.0, st.releaseMs > 0.0 ? st.releaseMs / linearFadeEquivalent (lane.shape.curve)
+                                                                                : midiReleaseMs));
+            params->setProperty ("rcurve", std::round (lane.shape.curve * 100.0f));
+        }
+        else
+        {
+            // One-shot : la forme complete, exactement comme la piste.
+            params->setProperty ("mode", 0);
+            params->setProperty ("voices", 0);
+            setLength (lane.shape);
+        }
+
+        auto* patch = new juce::DynamicObject();
+        patch->setProperty ("name", lane.name);
+        patch->setProperty ("sample", sampleFile.getFullPathName());
+        patch->setProperty ("colour", juce::Colour (lane.colour).withAlpha (1.0f).toString());
+        patch->setProperty ("params", juce::var (params));
+        return juce::var (patch);
+    }
+
     double gateLengthBeats (const LaneExport& lane, double bpm)
     {
         if (lane.shape.lengthBeats > 0.0)
@@ -622,6 +695,12 @@ namespace dovaky
                         simpler->setProperty ("releaseMs", st.releaseMs);
                 }
                 t->setProperty ("simpler", juce::var (simpler));
+                // Dovaky Sampler a la place du Simpler (le Simpler reste le repli si le plugin manque)
+                if (lane.useSampler && ! lane.loop && sampleCopy.existsAsFile())
+                {
+                    t->setProperty ("instrument", "sampler");
+                    t->setProperty ("sampler", samplerPatch (lane, request.bpm, sampleCopy));
+                }
             }
             if (lane.loop && ! buildup)
             {

@@ -1167,6 +1167,7 @@ namespace dovaky
         out.category = lane.category;
         out.gateNotes = lane.gateNotes;
         out.rootOnC = lane.rootOnC;
+        out.useSampler = lane.useSampler && mode != modeLoop;
         if (lane.rootOnC && out.sample != nullptr && mode == modeShot)
             out.detectedPitch = out.sample->detectedPitch (isBassTuningCategory (lane.category));
         out.linkTrack = links[(size_t) l].track;
@@ -1570,6 +1571,7 @@ namespace dovaky
             e->setAttribute ("favOnly", lanes[(size_t) l].favouritesOnly);
             e->setAttribute ("gate", lanes[(size_t) l].gateNotes);
             e->setAttribute ("rootC", lanes[(size_t) l].rootOnC);
+            e->setAttribute ("sampler", lanes[(size_t) l].useSampler);
             e->setAttribute ("similarRef", lanes[(size_t) l].similarRef.getFullPathName());
             e->setAttribute ("linkTrack", links[(size_t) l].track);
             e->setAttribute ("linkSample", links[(size_t) l].sample);
@@ -1651,6 +1653,7 @@ namespace dovaky
             lanes[(size_t) l].favouritesOnly = e->getBoolAttribute ("favOnly");
             lanes[(size_t) l].gateNotes = e->getBoolAttribute ("gate", defaultGateNotes (lanes[(size_t) l].category));
             lanes[(size_t) l].rootOnC = e->getBoolAttribute ("rootC", defaultRootOnC (lanes[(size_t) l].category));
+            lanes[(size_t) l].useSampler = e->getBoolAttribute ("sampler", false);
             const auto similarRef = e->getStringAttribute ("similarRef");
             lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
             links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };

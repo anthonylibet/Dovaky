@@ -37,6 +37,7 @@ namespace dovaky
         bool gateNotes = false;                 // notes MIDI de la duree du son, Simpler en Classic
         bool rootOnC = false;                   // Simpler transpose pour mettre le son sur C, notes a la hauteur reelle
         float detectedPitch = -1.0f;            // hauteur du sample (note MIDI fractionnaire, < 0 : inconnue)
+        bool useSampler = false;                // Ableton : un Dovaky Sampler a la place du Simpler (pas en mode loop)
 
         bool hasHits (int bars = numBars) const;
     };
@@ -73,6 +74,10 @@ namespace dovaky
         std::vector<int> slices;                // mode loop : debut de chaque tranche
     };
     SimplerSettings simplerSettings (const LaneExport& lane, double bpm);
+
+    /** Reglage d'un Dovaky Sampler qui rejoue le son de la piste (notes de l'export : celles du Simpler, racine C3) :
+        {"name", "sample", "colour", "params": {id: valeur}} (ids du plugin, voir Sampler/SamplerProcessor.h). */
+    juce::var samplerPatch (const LaneExport& lane, double bpm, const juce::File& sampleFile);
 
     /** Duree entendue d'une piste one-shot, en temps : la longueur du shape, sinon le sample depuis son debut. */
     double gateLengthBeats (const LaneExport& lane, double bpm);

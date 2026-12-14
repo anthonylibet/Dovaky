@@ -3082,6 +3082,84 @@ struct SamplerTests : public juce::UnitTest
             expectEquals ((int) p.playPositions().size(), 1);
         }
 
+        beginTest ("Export Dovaky Beat -> reglage du Dovaky Sampler (meme forme que la piste)");
+        {
+            LaneExport lane;
+            lane.name = "Bass";
+            lane.colour = 0xff3366ff;
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            lane.sample = SampleData::load (wav, formats);
+            lane.pitchSemitones = 2;
+            lane.tuneSemitones = 0.3f;
+            lane.volumeDb = -6.0f;
+            lane.gainDb = 2.5f;
+            lane.shape.startMs = 15.0;
+            lane.shape.attackMs = 4.0;
+            lane.shape.lengthBeats = 0.5;   // 1/8
+            lane.shape.fadePercent = 30.0f;
+            lane.shape.curve = -0.6f;
+            auto patch = samplerPatch (lane, 128.0, wav);
+            auto params = patch["params"];
+            expectEquals (patch["sample"].toString(), wav.getFullPathName());
+            expectEquals ((int) params["transpose"], 2);
+            expectWithinAbsoluteError ((double) params["fine"], 30.0, 0.05);
+            expectEquals ((int) params["len"], 3, "1/8");
+            expectEquals ((int) params["mode"], 0, "One-shot");
+            expectEquals ((int) params["voices"], 0, "Mono");
+            expectWithinAbsoluteError ((double) params["volume"], -3.5, 1.0e-6);
+            expectWithinAbsoluteError ((double) params["fcurve"], -60.0, 1.0e-6);
+
+            SamplerProcessor p;
+            expect (p.applyPatch (patch));
+            const auto s = p.currentSettings();
+            expectWithinAbsoluteError (s.shape.startMs, lane.shape.startMs, 0.05);
+            expectWithinAbsoluteError (s.shape.attackMs, lane.shape.attackMs, 0.05);
+            expectEquals (s.shape.lengthBeats, 0.5);
+            expectWithinAbsoluteError (s.shape.fadePercent, 30.0f, 1.0e-4f);
+            expectWithinAbsoluteError (s.shape.curve, -0.6f, 1.0e-4f);
+            expectWithinAbsoluteError (s.transpose, 2.3f, 1.0e-4f);
+            expect (p.getColour() == juce::Colour (0xff3366ff));
+
+            lane.shape.lengthBeats = 0.0;
+            lane.shape.lengthMs = 140.0;
+            params = samplerPatch (lane, 128.0, wav)["params"];
+            expectEquals ((int) params["len"], freeLengthChoice);
+            expectWithinAbsoluteError ((double) params["lenms"], 140.0, 1.0e-6);
+
+            lane.gateNotes = true;   // notes de la duree du son : Gate, le fondu devient le release, meme courbe
+            params = samplerPatch (lane, 128.0, wav)["params"];
+            expectEquals ((int) params["mode"], 1);
+            expectEquals ((int) params["len"], fullLengthChoice);
+            expectWithinAbsoluteError ((double) params["release"], 140.0 * 0.3, 0.5);
+            expectWithinAbsoluteError ((double) params["rcurve"], -60.0, 1.0e-6);
+
+            lane.gateNotes = false;
+            lane.midi = true;        // mode MIDI : Gate, poly
+            params = samplerPatch (lane, 128.0, wav)["params"];
+            expectEquals ((int) params["mode"], 1);
+            expectEquals ((int) params["voices"], 1);
+
+            // Dans la demande pour Ableton
+            ExportRequest req;
+            req.exportRoot = dir.getChildFile ("Exports");
+            req.jobsDir = dir.getChildFile ("Jobs");
+            lane.midi = false;
+            lane.steps[0] = stepOn;
+            lane.useSampler = true;
+            req.lanes[0] = lane;
+            req.lanes[1] = lane;
+            req.lanes[1].name = "Kick";
+            req.lanes[1].useSampler = false;
+            const auto res = exportBeat (req);
+            expect (res.ok, res.error);
+            const auto job = juce::JSON::parse (res.jobFile.loadFileAsString());
+            expectEquals (job["tracks"][0]["instrument"].toString(), juce::String ("sampler"));
+            expect (juce::File (job["tracks"][0]["sampler"]["sample"].toString()).existsAsFile(), "le sample copie dans l'export");
+            expect (job["tracks"][0]["simpler"].isObject(), "le Simpler reste le repli");
+            expect (! job["tracks"][1].hasProperty ("instrument"));
+        }
+
         dir.deleteRecursively();
     }
 };

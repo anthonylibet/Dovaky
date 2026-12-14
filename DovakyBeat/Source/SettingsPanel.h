@@ -35,12 +35,14 @@ namespace dovaky
         juce::Rectangle<int> swatchArea;
 
         IconButton closeButton { IconButton::Icon::close, "Close" };
-        juce::Label libraryInfo, spliceInfo, normalizeInfo, coloursInfo, favouritesInfo, bridgeInfo, exportInfo;
+        juce::Label libraryInfo, spliceInfo, normalizeInfo, coloursInfo, favouritesInfo, bridgeInfo, exportInfo, instrumentInfo;
         juce::TextButton libraryButton,
                          normalizeButton { "Normalize loudness" },
                          coloursButton,
                          clearFavourites { "Clear the favourites" },
-                         exportButton { "Open the export folder" };
+                         exportButton { "Open the export folder" },
+                         allSimpler { "All tracks: Simpler" },
+                         allSampler { "All tracks: Dovaky Sampler" };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SettingsPanel)
     };

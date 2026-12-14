@@ -144,6 +144,9 @@ namespace dovaky
         /** Export Ableton : Simpler transpose pour mettre le son sur C, notes MIDI a la hauteur reelle. */
         bool isRootOnC (int lane) const { return lanes[(size_t) lane].rootOnC; }
         void setRootOnC (int lane, bool on) { lanes[(size_t) lane].rootOnC = on; sendChangeMessage(); }
+        /** Export Ableton : un Dovaky Sampler a la place du Simpler (pistes one-shot et MIDI). */
+        bool isUseSampler (int lane) const { return lanes[(size_t) lane].useSampler; }
+        void setUseSampler (int lane, bool on) { lanes[(size_t) lane].useSampler = on; sendChangeMessage(); }
         void setLocked (int lane, bool l) { lanes[(size_t) lane].locked = l; }
         int getLibraryPosition (int lane, int& total) const;
 
@@ -298,6 +301,7 @@ namespace dovaky
             bool samePack = false;
             bool favouritesOnly = false;
             bool gateNotes = false, rootOnC = false;   // reglages d'export (par defaut selon le type)
+            bool useSampler = false;                   // export : Dovaky Sampler au lieu du Simpler
             juce::File similarRef;                 // mode similaire : son de reference (vide = coupe)
             std::array<juce::File, 2> modeFiles;   // dernier son one-shot / boucle (retrouve en changeant de mode)
         };
