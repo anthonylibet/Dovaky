@@ -203,7 +203,7 @@ namespace dovaky
             }
             params->setProperty ("len", choice);
             params->setProperty ("fade", shape.fadePercent);
-            params->setProperty ("fcurve", std::round (shape.curve * 100.0f));
+            params->setProperty ("fcurve", shape.curve * 100.0f);
         };
 
         if (lane.midi)
@@ -216,14 +216,12 @@ namespace dovaky
         }
         else if (lane.gateNotes)
         {
-            // Notes de la duree du son : la fin de la note coupe le son, le fondu (et sa courbe exacte) devient le Release ;
-            // les notes se rallongent dans Ableton.
+            // Notes de la duree du son, en Gate : la forme exacte de la piste (duree, fondu et sa courbe, comme le
+            // plugin) ; la fin de la note MIDI coupe le son (relache courte). Le son ne deborde pas de la note.
             params->setProperty ("mode", 1);
             params->setProperty ("voices", 0);
-            params->setProperty ("len", fullLengthChoice);
-            params->setProperty ("release", juce::jmax (1.0, st.releaseMs > 0.0 ? st.releaseMs / linearFadeEquivalent (lane.shape.curve)
-                                                                                : midiReleaseMs));
-            params->setProperty ("rcurve", std::round (lane.shape.curve * 100.0f));
+            setLength (lane.shape);
+            params->setProperty ("release", midiReleaseMs);
         }
         else
         {

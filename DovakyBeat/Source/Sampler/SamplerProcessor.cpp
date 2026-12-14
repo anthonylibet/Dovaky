@@ -20,7 +20,7 @@ namespace dovaky::sampler
     {
         juce::NormalisableRange<float> msRange (float max, float start = 0.0f)
         {
-            return juce::NormalisableRange<float> (start, max, 0.1f, 0.3f);
+            return juce::NormalisableRange<float> (start, max, 0.01f, 0.3f);
         }
 
         juce::AudioParameterFloatAttributes ms() { return juce::AudioParameterFloatAttributes().withLabel ("ms"); }
@@ -34,7 +34,7 @@ namespace dovaky::sampler
         auto curve = [&] (const char* id, const char* name)
         {
             layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name,
-                                                               NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f));
+                                                               NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f));
         };
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::start, 1 }, "Start", msRange (2000.0f), 0.0f, ms()));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::attack, 1 }, "Attack", msRange (2000.0f), 0.0f, ms()));
@@ -48,9 +48,9 @@ namespace dovaky::sampler
             lengths.add (String::fromUTF8 (lengthChoiceName (c)));
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::length, 1 }, "Length", lengths, fullLengthChoice));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::lengthMs, 1 }, "Free length",
-                                                           NormalisableRange<float> (5.0f, 10000.0f, 1.0f, 0.3f), 250.0f, ms()));
+                                                           NormalisableRange<float> (5.0f, 10000.0f, 0.01f, 0.3f), 250.0f, ms()));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::fade, 1 }, "Fade",
-                                                           NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent()));
+                                                           NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, percent()));
         curve (ids::fadeCurve, "Fade curve");
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::release, 1 }, "Release", msRange (5000.0f, 1.0f), 8.0f, ms()));
         curve (ids::releaseCurve, "Release curve");
@@ -62,10 +62,10 @@ namespace dovaky::sampler
         layout.add (std::make_unique<AudioParameterInt> (ParameterID { ids::transpose, 1 }, "Transpose", -48, 48, 0,
                                                          AudioParameterIntAttributes().withLabel ("st")));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::fine, 1 }, "Fine",
-                                                           NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
+                                                           NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
                                                            AudioParameterFloatAttributes().withLabel ("ct")));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::volume, 1 }, "Volume",
-                                                           NormalisableRange<float> (-60.0f, 24.0f, 0.1f, 2.0f), 0.0f,
+                                                           NormalisableRange<float> (-60.0f, 24.0f, 0.01f, 2.0f), 0.0f,
                                                            AudioParameterFloatAttributes().withLabel ("dB")));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::velocity, 1 }, "Velocity",
                                                            NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, percent()));

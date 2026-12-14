@@ -3108,7 +3108,7 @@ struct SamplerTests : public juce::UnitTest
             expectEquals ((int) params["mode"], 0, "One-shot");
             expectEquals ((int) params["voices"], 0, "Mono");
             expectWithinAbsoluteError ((double) params["volume"], -3.5, 1.0e-6);
-            expectWithinAbsoluteError ((double) params["fcurve"], -60.0, 1.0e-6);
+            expectWithinAbsoluteError ((double) params["fcurve"], -60.0, 1.0e-4);
 
             SamplerProcessor p;
             expect (p.applyPatch (patch));
@@ -3127,12 +3127,13 @@ struct SamplerTests : public juce::UnitTest
             expectEquals ((int) params["len"], freeLengthChoice);
             expectWithinAbsoluteError ((double) params["lenms"], 140.0, 1.0e-6);
 
-            lane.gateNotes = true;   // notes de la duree du son : Gate, le fondu devient le release, meme courbe
+            lane.gateNotes = true;   // notes de la duree du son : Gate, avec la forme exacte de la piste
             params = samplerPatch (lane, 128.0, wav)["params"];
             expectEquals ((int) params["mode"], 1);
-            expectEquals ((int) params["len"], fullLengthChoice);
-            expectWithinAbsoluteError ((double) params["release"], 140.0 * 0.3, 0.5);
-            expectWithinAbsoluteError ((double) params["rcurve"], -60.0, 1.0e-6);
+            expectEquals ((int) params["len"], freeLengthChoice);
+            expectWithinAbsoluteError ((double) params["lenms"], 140.0, 1.0e-6);
+            expectWithinAbsoluteError ((double) params["fcurve"], -60.0, 1.0e-4);
+            expectWithinAbsoluteError ((double) params["release"], midiReleaseMs, 1.0e-6);
 
             lane.gateNotes = false;
             lane.midi = true;        // mode MIDI : Gate, poly
@@ -3158,6 +3159,157 @@ struct SamplerTests : public juce::UnitTest
             expect (juce::File (job["tracks"][0]["sampler"]["sample"].toString()).existsAsFile(), "le sample copie dans l'export");
             expect (job["tracks"][0]["simpler"].isObject(), "le Simpler reste le repli");
             expect (! job["tracks"][1].hasProperty ("instrument"));
+        }
+
+        beginTest ("Export -> le Dovaky Sampler sonne exactement comme la piste de Dovaky Beat");
+        {
+            // Un son riche (deux sinus + decroissance) pour voir hauteur, debut, enveloppe et volume
+            juce::AudioBuffer<float> src (2, 30000);
+            for (int i = 0; i < src.getNumSamples(); ++i)
+            {
+                const float env = std::exp (-(float) i / 12000.0f);
+                src.setSample (0, i, env * (0.5f * (float) std::sin (i * 0.031) + 0.3f * (float) std::sin (i * 0.173)));
+                src.setSample (1, i, env * (0.4f * (float) std::sin (i * 0.029) + 0.2f * (float) std::sin (i * 0.11)));
+            }
+            const auto file = dir.getChildFile ("Compare.wav");
+            writeWav (file, src, 48000.0);
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+
+            const double bpm = 124.0, rate = 48000.0;
+            const float swing = 0.15f;
+            auto compare = [&] (LaneExport lane, const juce::String& what)
+            {
+                lane.sample = SampleData::load (file, formats);
+                lane.useSampler = true;
+                lane.name = "Lane";
+                lane.colour = 0xff3366ff;
+
+                ExportRequest req;
+                req.exportRoot = dir.getChildFile ("CompareExports");
+                req.jobsDir = dir.getChildFile ("CompareJobs");
+                req.bpm = bpm;
+                req.swing = swing;
+                req.sampleRate = rate;
+                req.lanes[0] = lane;
+                const auto res = exportBeat (req);
+                expect (res.ok, res.error);
+                const auto track = juce::JSON::parse (res.jobFile.loadFileAsString())["tracks"][0];
+                expectEquals (track["instrument"].toString(), juce::String ("sampler"), what);
+
+                // Le sampler tel que le script le charge : son reglage, les notes du clip, fader a 0 dB
+                SamplerProcessor p;
+                expect (p.applyPatch (track["sampler"]), what);
+                const auto s = p.currentSettings();
+                const auto sample = p.getSample();
+                struct Ev { int at; bool on; int note; float velocity; };
+                std::vector<Ev> evs;
+                const double perBeat = rate * 60.0 / bpm;
+                for (const auto& n : *track["notes"].getArray())
+                {
+                    const int start = (int) std::round ((double) n[1] * perBeat);
+                    evs.push_back ({ start, true, (int) n[0], (float) (int) n[3] / 127.0f });
+                    evs.push_back ({ (int) std::round (((double) n[1] + (double) n[2]) * perBeat), false, (int) n[0], 0.0f });
+                }
+                std::stable_sort (evs.begin(), evs.end(), [] (const Ev& a, const Ev& b) { return a.at != b.at ? a.at < b.at : (! a.on && b.on); });
+
+                const auto expected = renderLoop (lane, swing, bpm, rate, numBars, true);
+                const int loopLength = expected.getNumSamples();
+                juce::AudioBuffer<float> work (2, loopLength + 200000);
+                work.clear();
+                Engine engine;
+                engine.setSampleRate (rate);
+                int cursor = 0;
+                for (const auto& ev : evs)
+                {
+                    const int at = juce::jlimit (0, loopLength, ev.at);
+                    engine.render (work, cursor, at - cursor);
+                    cursor = at;
+                    if (ev.on)
+                        engine.noteOn (ev.note, ev.velocity, sample, s, bpm);
+                    else
+                        engine.noteOff (ev.note, s);
+                }
+                engine.render (work, cursor, work.getNumSamples() - cursor);
+                juce::AudioBuffer<float> got (2, loopLength);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    got.copyFrom (ch, 0, work, ch, 0, loopLength);
+                    for (int offset = loopLength; offset < work.getNumSamples(); offset += loopLength)
+                        got.addFrom (ch, 0, work, ch, offset, juce::jmin (loopLength, work.getNumSamples() - offset));
+                }
+
+                double diff = 0.0, energy = 0.0;
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < loopLength; ++i)
+                    {
+                        const double d = got.getSample (ch, i) - expected.getSample (ch, i);
+                        diff += d * d;
+                        energy += (double) expected.getSample (ch, i) * expected.getSample (ch, i);
+                    }
+                expect (energy > 1.0, what + ": la piste joue");
+                const double errorDb = 10.0 * std::log10 (juce::jmax (1.0e-20, diff / energy));
+                logMessage ("  " + what + " : ecart " + juce::String (errorDb, 1) + " dB");
+                expect (errorDb < -50.0, what + ": ecart " + juce::String (errorDb, 1) + " dB");
+            };
+
+            LaneExport oneShot;
+            oneShot.category = catPerc;
+            for (int st : { 0, 3, 6, 8, 11, 14, 16, 22, 27, 30 })
+                oneShot.steps[(size_t) st] = st % 3 == 0 ? stepOn : (uint8_t) 70;   // velocites differentes
+            oneShot.pitchSemitones = 2;
+            oneShot.tuneSemitones = 0.37f;
+            oneShot.volumeDb = -6.0f;
+            oneShot.gainDb = 2.37f;
+            oneShot.shape.startMs = 15.3;
+            oneShot.shape.attackMs = 4.2;
+            oneShot.shape.lengthBeats = 0.5;
+            oneShot.shape.fadePercent = 30.0f;
+            oneShot.shape.curve = -0.63f;
+            compare (oneShot, "one-shot, duree en temps, fondu courbe, PITCH + accordage");
+
+            auto freeLength = oneShot;
+            freeLength.shape.lengthBeats = 0.0;
+            freeLength.shape.lengthMs = 143.7;
+            freeLength.shape.curve = 0.45f;
+            compare (freeLength, "one-shot, duree libre");
+
+            auto full = oneShot;
+            full.shape = {};
+            full.pitchSemitones = -5;
+            full.tuneSemitones = 0.0f;
+            compare (full, "one-shot, son entier");
+
+            auto gateNotes = oneShot;
+            gateNotes.gateNotes = true;
+            gateNotes.shape.lengthBeats = 0.25;
+            compare (gateNotes, "notes de la duree du son (Gate)");
+
+            auto onC = oneShot;
+            onC.category = catBass;
+            onC.rootOnC = true;
+            onC.detectedPitch = 43.3f;
+            compare (onC, "basse sur C");
+
+            LaneExport midi;
+            midi.category = catBass;
+            midi.midi = true;
+            midi.midiRoot = 45.2f;
+            midi.midiBeats = 4.0;
+            midi.volumeDb = -3.0f;
+            midi.shape.startMs = 8.0;
+            midi.shape.attackMs = 2.0;
+            for (auto [pitch, start, length] : { std::tuple<int, double, double> { 36, 0.0, 0.5 }, { 43, 0.5, 1.0 }, { 48, 1.0, 0.75 },
+                                                 { 41, 2.0, 1.5 }, { 36, 3.5, 0.25 } })
+            {
+                NoteEvent n;
+                n.pitch = pitch;
+                n.startBeats = start;
+                n.durationBeats = length;
+                n.velocity = 100;
+                midi.midiNotes.push_back (n);
+            }
+            compare (midi, "piste MIDI");
         }
 
         beginTest ("Export -> le sampler reprend la recherche de la piste (type, style, sample de la bibliotheque)");

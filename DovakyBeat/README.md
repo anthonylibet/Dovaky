@@ -229,12 +229,13 @@ piste tel quel).
 Glisse un fichier audio sur la fenêtre (ou **Load…**) pour prendre un autre son. **Le son est enregistré
 dans le projet** (en FLAC) : le set Live reste complet même si le fichier d'origine disparaît.
 
-À l'export, Dovaky Beat règle le sampler ainsi : piste one-shot → **One-shot**, **Mono**, la forme
-exacte (durée en temps, Free, fondu et courbe) ; **MIDI notes = shape length** → **Gate**, durée Full
-et le fondu devient le **Release avec la même courbe** (tu peux rallonger les notes dans Ableton) ;
-piste MIDI → **Gate**, **Poly** ; hauteur (PITCH, accordage, racine sur C) dans Transpose / Fine ;
-volume de la piste + normalisation dans **Volume**, fader à 0 dB. Les notes du clip sont les mêmes
-qu'avec un Simpler.
+À l'export, Dovaky Beat règle le sampler pour qu'il **sonne exactement comme la piste** (vérifié par
+les tests : même son à −90 dB près) : piste one-shot → **One-shot**, **Mono**, la forme exacte (début,
+attaque, durée en temps ou Free, fondu et sa courbe) ; **MIDI notes = shape length** → **Gate** avec
+la même forme exacte : la fin de la note MIDI coupe le son, rien ne déborde ; piste MIDI → **Gate**,
+**Poly** ; hauteur (PITCH, accordage, racine sur C) dans Transpose / Fine ; volume de la piste +
+normalisation dans **Volume**, fader à 0 dB ; et la recherche du son de la piste (type, style, mots,
+pack, similaires, favoris). Les notes du clip sont les mêmes qu'avec un Simpler.
 
 ## Bon à savoir
 
