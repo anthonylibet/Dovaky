@@ -4,16 +4,17 @@
 
 namespace dovaky::sampler
 {
-    /** Reglages d'un son du Dovaky Sampler : la forme d'une piste de Dovaky Beat (debut, attaque, duree, fondu),
-        plus ce qu'un vrai instrument ajoute (courbe d'attaque, decay / sustain, release, notes tenues). */
+    /** Reglages d'un son du Dovaky Sampler : debut, attaque, duree (comme une piste de Dovaky Beat), plus ce qu'un
+        vrai instrument ajoute (courbe d'attaque, decay / sustain, release, notes tenues). Pas de fondu : la fin de
+        la duree (ou de la note en Gate) lance le release. */
     struct Settings
     {
-        ShapeSettings shape;              // debut, attaque, duree (tempo ou ms), fondu de fin et sa courbe
+        ShapeSettings shape;              // debut, attaque, duree (tempo ou ms) ; son fondu n'est pas utilise
         float attackCurve = curveLinear;  // -1 (demarre doucement) .. +1 (monte tout de suite)
         double decayMs = 0.0;             // apres l'attaque : descente vers le sustain
         float decayCurve = curveLinear;
         float sustain = 1.0f;             // 0..1
-        double releaseMs = 8.0;           // mode Gate : apres le relachement de la note
+        double releaseMs = 8.0;           // apres la fin de la duree, ou le relachement de la note en Gate
         float releaseCurve = curveLinear;
         bool gate = false;                // la fin de la note coupe le son (sinon One-shot : le son joue sa forme)
         bool poly = false;                // plusieurs notes a la fois (sinon chaque note coupe la precedente)
@@ -34,7 +35,7 @@ namespace dovaky::sampler
         float gain = 1.0f;
         int note = -1;
         int elapsed = 0;
-        VoiceShape shape;                 // debut, duree + fondu de fin, attaque (fadeIn)
+        VoiceShape shape;                 // debut, duree (sa fin lance le release), attaque (fadeIn)
         float attackCurve = 0.0f;
         int decayLength = 0;
         float decayCurve = 0.0f, sustain = 1.0f;
@@ -49,7 +50,7 @@ namespace dovaky::sampler
         void choke (int numSamples);
         /** Gain de l'enveloppe a ce point de la voix (sans le gain de la note) ; avance d'un echantillon. */
         float nextEnvelope();
-        /** Enveloppe sans relachement : attaque, decay / sustain, fin de la forme. < 0 : le son est fini. */
+        /** Enveloppe sans relachement : attaque, decay / sustain. < 0 : le son est fini. */
         float shapeGain (int at) const;
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
     };
@@ -81,6 +82,9 @@ namespace dovaky::sampler
         int current = 0;
         double sampleRate = 44100.0;
     };
+
+    /** Passage a zero le plus proche de position (echantillons du sample), a moins de maxDistance ; sinon position. */
+    double nearestZeroCrossing (const SampleData& sample, double position, double maxDistance);
 
     /** Choke d'une voix coupee par une autre : 3 ms, sans clic. */
     inline int chokeSamples (double sampleRate) { return juce::jmax (1, (int) (sampleRate * 0.003)); }

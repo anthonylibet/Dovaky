@@ -25,8 +25,6 @@ namespace dovaky::sampler
         inline constexpr const char* sustain = "sustain";
         inline constexpr const char* length = "len";
         inline constexpr const char* lengthMs = "lenms";
-        inline constexpr const char* fade = "fade";
-        inline constexpr const char* fadeCurve = "fcurve";
         inline constexpr const char* release = "release";
         inline constexpr const char* releaseCurve = "rcurve";
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
@@ -127,6 +125,9 @@ namespace dovaky::sampler
         bool isRootOnC() const { return rootOnC; }
         void setRootOnC (bool on);
         float getDetectedPitch() const { return detectedPitch; }
+        /** Aimant : le debut et la fin se posent sur le passage a zero le plus proche (pas de clic). */
+        bool isZeroSnap() const { return zeroSnap; }
+        void setZeroSnap (bool on) { zeroSnap = on; changed(); }
 
         SoundQuery currentQuery() const;
         juce::String getPack();
@@ -176,7 +177,7 @@ namespace dovaky::sampler
         SampleDatabase* database = nullptr;
         int category = catKick;
         juce::String style, filter;
-        bool samePack = false, favouritesOnly = false, rootOnC = false;
+        bool samePack = false, favouritesOnly = false, rootOnC = false, zeroSnap = true;
         juce::File similarRef;
         int recentChoice = 0;
         FavouriteList favourites;

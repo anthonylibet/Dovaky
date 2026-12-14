@@ -49,9 +49,6 @@ namespace dovaky::sampler
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::length, 1 }, "Length", lengths, fullLengthChoice));
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::lengthMs, 1 }, "Free length",
                                                            NormalisableRange<float> (5.0f, 10000.0f, 0.01f, 0.3f), 250.0f, ms()));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::fade, 1 }, "Fade",
-                                                           NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, percent()));
-        curve (ids::fadeCurve, "Fade curve");
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::release, 1 }, "Release", msRange (5000.0f, 1.0f), 8.0f, ms()));
         curve (ids::releaseCurve, "Release curve");
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::mode, 1 }, "Mode", StringArray { "One-shot", "Gate" }, 0));
@@ -317,8 +314,7 @@ namespace dovaky::sampler
         s.shape.attackMs = value (ids::attack);
         s.shape.lengthBeats = lengthChoiceBeats (choice);
         s.shape.lengthMs = choice == freeLengthChoice ? (double) value (ids::lengthMs) : 0.0;
-        s.shape.fadePercent = value (ids::fade);
-        s.shape.curve = value (ids::fadeCurve) / 100.0f;
+        s.shape.fadePercent = 0.0f;   // pas de fondu : la fin de la duree lance le release
         s.attackCurve = value (ids::attackCurve) / 100.0f;
         s.decayMs = value (ids::decay);
         s.decayCurve = value (ids::decayCurve) / 100.0f;
@@ -533,6 +529,7 @@ namespace dovaky::sampler
         state.setProperty ("similar", similarRef != juce::File() ? similarRef.getFullPathName() : juce::String(), nullptr);
         state.setProperty ("recent", recentChoice, nullptr);
         state.setProperty ("rootOnC", rootOnC, nullptr);
+        state.setProperty ("zeroSnap", zeroSnap, nullptr);
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
         if (encodedAudio.getSize() > 0)
@@ -564,6 +561,7 @@ namespace dovaky::sampler
         similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
         recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) state.getProperty ("recent", 0));
         rootOnC = (bool) state.getProperty ("rootOnC", false);
+        zeroSnap = (bool) state.getProperty ("zeroSnap", true);
         favourites.fromString (state.getProperty ("favourites", "").toString());
         const juce::File file (state.getProperty ("file", "").toString());
         SampleData::Ptr s;

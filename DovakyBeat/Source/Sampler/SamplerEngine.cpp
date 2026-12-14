@@ -21,15 +21,8 @@ namespace dovaky::sampler
 
     float Voice::shapeGain (int at) const
     {
+        // La fin de la duree ne coupe pas ici : elle lance le release (nextEnvelope).
         float g = 1.0f;
-        if (shape.length >= 0)
-        {
-            const int left = shape.length - at;
-            if (left <= 0)
-                return -1.0f;
-            if (left < shape.fade)
-                g *= fadeCurveGain (shape.curve, (float) left / (float) shape.fade);
-        }
         if (at < shape.fadeIn)
         {
             g *= riseGain (attackCurve, (float) (at + 1) / (float) (shape.fadeIn + 1));
@@ -52,6 +45,8 @@ namespace dovaky::sampler
         float g = shapeGain (elapsed);
         if (g < 0.0f)
             return -1.0f;
+        if (shape.length >= 0 && elapsed >= shape.length && releaseLeft < 0)
+            releaseLeft = releaseLength;   // fin de la duree : le release commence (One-shot comme Gate)
         if (releaseLeft >= 0)
         {
             if (releaseLeft == 0)
@@ -208,5 +203,36 @@ namespace dovaky::sampler
         for (auto& v : voices)
             if (v.isActive())
                 out.push_back (v.position);
+    }
+
+    double nearestZeroCrossing (const SampleData& sample, double position, double maxDistance)
+    {
+        const auto& b = sample.buffer;
+        const int frames = b.getNumSamples(), channels = b.getNumChannels();
+        if (frames < 2 || channels == 0)
+            return position;
+        auto value = [&] (int i)
+        {
+            float v = 0.0f;
+            for (int ch = 0; ch < channels; ++ch)
+                v += b.getSample (ch, i);
+            return v;
+        };
+        const int centre = juce::jlimit (0, frames - 1, (int) std::round (position));
+        const int reach = juce::jmax (1, (int) maxDistance);
+        // Le passage le plus proche : entre i - 1 et i le signe change (ou la valeur est nulle) ;
+        // on garde celui des deux echantillons le plus pres de zero.
+        for (int d = 0; d <= reach; ++d)
+            for (int i : { centre - d, centre + d })
+            {
+                if (i < 1 || i >= frames)
+                    continue;
+                const float a = value (i - 1), c = value (i);
+                if (std::abs (c) < 1.0e-9f)
+                    return (double) i;
+                if ((a < 0.0f) != (c < 0.0f))
+                    return (double) (std::abs (a) < std::abs (c) ? i - 1 : i);
+            }
+        return position;
     }
 }

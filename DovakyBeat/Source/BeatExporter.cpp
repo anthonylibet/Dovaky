@@ -182,28 +182,24 @@ namespace dovaky
         params->setProperty ("volume", lane.volumeDb + lane.gainDb);
         params->setProperty ("velocity", 100);
 
-        auto setLength = [&] (const ShapeSettings& shape)
+        params->setProperty ("rcurve", 0);
+        auto setShape = [&]
         {
-            int choice = fullLengthChoice;
-            if (shape.lengthBeats > 0.0)
-            {
-                for (int c = 0; c < numLengthChoices; ++c)
-                    if (std::abs (lengthChoiceBeats (c) - shape.lengthBeats) < 1.0e-6)
-                        choice = c;
-                if (choice == fullLengthChoice)   // duree en temps hors des choix : en ms au tempo de l'export
-                {
-                    choice = freeLengthChoice;
-                    params->setProperty ("lenms", shape.lengthBeats * 60000.0 / juce::jmax (1.0, bpm));
-                }
-            }
-            else if (shape.lengthMs > 0.0)
-            {
-                choice = freeLengthChoice;
-                params->setProperty ("lenms", shape.lengthMs);
-            }
-            params->setProperty ("len", choice);
-            params->setProperty ("fade", shape.fadePercent);
-            params->setProperty ("fcurve", shape.curve * 100.0f);
+            // Le sampler n'a pas de fondu : la fin de sa duree lance le release. Le fondu de la piste devient le
+            // release (meme duree, meme courbe) et la duree s'arrete la ou il commence : le son est le meme.
+            // La duree est donc en ms (au tempo de l'export).
+            params->setProperty ("len", fullLengthChoice);
+            params->setProperty ("release", midiReleaseMs);
+            if (lane.sample == nullptr)
+                return;
+            const double sr = lane.sample->sampleRate;
+            const auto shape = makeVoiceShape (lane.shape, bpm, sr, sr, lane.sample->buffer.getNumSamples(), laneRatio (lane));
+            if (! shape.isActive())
+                return;   // tout le son, sans fondu : jusqu'au bout du sample
+            params->setProperty ("len", freeLengthChoice);
+            params->setProperty ("lenms", (shape.length - shape.fade) / sr * 1000.0);
+            params->setProperty ("release", shape.fade / sr * 1000.0);
+            params->setProperty ("rcurve", lane.shape.curve * 100.0f);
         };
 
         if (lane.midi)
@@ -216,19 +212,18 @@ namespace dovaky
         }
         else if (lane.gateNotes)
         {
-            // Notes de la duree du son, en Gate : la forme exacte de la piste (duree, fondu et sa courbe, comme le
-            // plugin) ; la fin de la note MIDI coupe le son (relache courte). Le son ne deborde pas de la note.
+            // Notes de la duree du son, en Gate : la forme exacte de la piste ; la fin de la note MIDI (qui tombe
+            // a la fin du release) coupe le son. Le son ne deborde pas de la note.
             params->setProperty ("mode", 1);
             params->setProperty ("voices", 0);
-            setLength (lane.shape);
-            params->setProperty ("release", midiReleaseMs);
+            setShape();
         }
         else
         {
             // One-shot : la forme complete, exactement comme la piste.
             params->setProperty ("mode", 0);
             params->setProperty ("voices", 0);
-            setLength (lane.shape);
+            setShape();
         }
 
         auto* patch = new juce::DynamicObject();

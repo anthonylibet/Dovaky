@@ -9,6 +9,8 @@ namespace dovaky::sampler
     {
         constexpr int knobWidth = 60;
         constexpr float handleRadius = 5.0f, curveRadius = 4.5f, lineGrab = 5.0f, pointGrab = 10.0f;
+        constexpr float headerHeight = 22.0f;
+        constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
 
         String msText (double ms)
         {
@@ -26,7 +28,7 @@ namespace dovaky::sampler
         bool isCurve (EnvelopeView::Handle h)
         {
             using H = EnvelopeView::Handle;
-            return h == H::attackCurve || h == H::decayCurve || h == H::fadeCurve || h == H::releaseCurve;
+            return h == H::attackCurve || h == H::decayCurve || h == H::releaseCurve;
         }
     }
 
@@ -34,9 +36,56 @@ namespace dovaky::sampler
 
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
-        setTooltip (fr ("Drag the points on the curve: start, attack, decay / sustain, end, fade (and release in Gate).\n"
-                        "Drag a diamond up or down to bend that part; double-click it to make it straight.\n"
-                        "Shift while dragging the end: note values. Click elsewhere to listen."));
+        setTooltip (fr ("Mouse wheel: zoom  ·  Shift + wheel: scroll  ·  double-click the background: whole sound"));
+
+        zoomOut.setButtonText (fr ("−"));
+        zoomOut.setTooltip ("Zoom out");
+        zoomOut.onClick = [this] { zoomBy (1.0 / 1.6, computeGeometry().area.getCentreX()); };
+        zoomIn.setTooltip ("Zoom in");
+        zoomIn.onClick = [this] { zoomBy (1.6, computeGeometry().area.getCentreX()); };
+        fit.setTooltip ("Show the whole sound");
+        fit.onClick = [this] { zoomToFit(); };
+        zeroSnap.setTooltip (fr ("Snap to zero: the start and the end land where the wave crosses zero (no click)"));
+        zeroSnap.setClickingTogglesState (true);
+        zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
+        zeroSnap.setColour (TextButton::textColourOnId, Colours::black);
+        zeroSnap.onClick = [this]
+        {
+            processor.setZeroSnap (zeroSnap.getToggleState());
+            if (zeroSnap.getToggleState())
+                snapStartToZero();
+        };
+        for (auto* b : { &zoomOut, &zoomIn, &fit, &zeroSnap })
+        {
+            b->setWantsKeyboardFocus (false);
+            addAndMakeVisible (*b);
+        }
+        refreshButtons();
+    }
+
+    void EnvelopeView::resized()
+    {
+        auto top = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
+        fit.setBounds (top.removeFromRight (34));
+        top.removeFromRight (3);
+        zoomIn.setBounds (top.removeFromRight (22));
+        top.removeFromRight (3);
+        zoomOut.setBounds (top.removeFromRight (22));
+        top.removeFromRight (8);
+        zeroSnap.setBounds (top.removeFromRight (44));
+    }
+
+    void EnvelopeView::refreshButtons()
+    {
+        const auto sample = processor.getSample();
+        if (sample.get() != shownSample)
+        {
+            shownSample = sample.get();
+            zoomStart = zoomLength = 0.0;
+        }
+        fit.setEnabled (isZoomed());
+        zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
+        zeroSnap.setColour (TextButton::buttonOnColourId, processor.getColour());
     }
 
     float EnvelopeView::param (const char* id) const { return processor.apvts.getRawParameterValue (id)->load(); }
@@ -63,7 +112,7 @@ namespace dovaky::sampler
     EnvelopeView::Geometry EnvelopeView::computeGeometry() const
     {
         Geometry g;
-        g.area = getLocalBounds().toFloat().reduced (10.0f, 6.0f).withTrimmedTop (18.0f);
+        g.area = getLocalBounds().toFloat().reduced (10.0f, 6.0f).withTrimmedTop (headerHeight);
         configureVoice();
         const auto sample = voice.sample;
         if (sample == nullptr)
@@ -78,28 +127,42 @@ namespace dovaky::sampler
         g.decayEnd = g.attackEnd + voice.decayLength;
         g.sustain = (voice.decayLength > 0 || voice.sustain < 1.0f) ? voice.sustain : 1.0f;
         const double remaining = juce::jmax (1.0, (frames - g.start) / g.increment);
-        g.end = voice.shape.length >= 0 ? (double) voice.shape.length : remaining;
-        g.hasLength = (s.shape.lengthBeats > 0.0 || s.shape.lengthMs > 0.0) && g.end < remaining - 1.0;
-        g.fadeStart = voice.shape.length >= 0 ? (double) (voice.shape.length - voice.shape.fade) : g.end;
+        g.hasLength = voice.shape.length >= 0;
+        g.end = g.hasLength ? (double) voice.shape.length : remaining;
 
-        double sounding = g.end;
+        // Le release part de la fin de la duree, ou (Gate) du relachement de la note s'il vient avant
+        if (g.hasLength)
+            g.releaseStart = g.end;
         if (s.gate)
         {
             // Note d'exemple : tenue 300 ms (ou jusqu'aux 2/3 du son s'il est plus court) ; elle se deplace.
             const double held = noteOffMs >= 0.0 ? noteOffMs * 0.001 * g.rate : juce::jmin (0.3 * g.rate, g.end * 0.66);
             g.noteOff = juce::jlimit (0.0, g.end, held);
-            g.releaseEnd = g.noteOff + voice.releaseLength;
-            sounding = juce::jmin (g.end, g.releaseEnd);
+            g.releaseStart = g.releaseStart >= 0.0 ? juce::jmin (g.releaseStart, g.noteOff) : g.noteOff;
+        }
+        double sounding = remaining;
+        if (g.releaseStart >= 0.0)
+        {
+            g.releaseEnd = g.releaseStart + voice.releaseLength;
+            sounding = juce::jmin (remaining, g.releaseEnd);
         }
         if (voice.sustain <= 0.0f && voice.decayLength > 0)
             sounding = juce::jmin (sounding, g.decayEnd);
 
-        // Vue : ce qu'on entend, avec de la marge pour tirer la fin plus loin
+        // Vue d'ensemble : ce qu'on entend, avec de la marge pour tirer la fin plus loin
         g.total = frozenTotal > 0.0 ? frozenTotal
-                                    : juce::jmax (g.start + sounding * g.increment * 1.25,
+                                    : juce::jmax (g.start + sounding * g.increment * 1.2,
                                                   g.start + 0.05 * g.rate,
                                                   g.start + g.end * g.increment * (g.hasLength ? 1.15 : 1.0),
                                                   g.start + g.decayEnd * g.increment * 1.08);   // le point du decay reste visible
+        g.viewStart = 0.0;
+        g.viewLength = g.total;
+        if (zoomLength > 0.0)
+        {
+            const double extent = juce::jmax (frames, g.total);
+            g.viewLength = juce::jlimit (16.0, extent, zoomLength);
+            g.viewStart = juce::jlimit (0.0, juce::jmax (0.0, extent - g.viewLength), zoomStart);
+        }
         return g;
     }
 
@@ -110,10 +173,10 @@ namespace dovaky::sampler
         float v = voice.shapeGain ((int) heard);
         if (v < 0.0f)
             return 0.0f;
-        if (g.noteOff >= 0.0 && heard >= g.noteOff)
+        if (g.releaseStart >= 0.0 && heard >= g.releaseStart)
         {
-            const double length = juce::jmax (1.0, g.releaseEnd - g.noteOff);
-            const double done = heard - g.noteOff;
+            const double length = juce::jmax (1.0, g.releaseEnd - g.releaseStart);
+            const double done = heard - g.releaseStart;
             if (done >= length)
                 return 0.0f;
             v *= fadeCurveGain (voice.releaseCurve, (float) ((length - done) / length));
@@ -130,10 +193,9 @@ namespace dovaky::sampler
         {
             case Handle::attackCurve:  return wide (0.0, g.attackEnd);
             case Handle::decayCurve:   return wide (g.attackEnd, g.decayEnd) && g.sustain < 0.98f;
-            case Handle::fadeCurve:    return wide (g.fadeStart, g.end);
-            case Handle::noteOff:
-            case Handle::release:      return g.noteOff >= 0.0;
-            case Handle::releaseCurve: return g.noteOff >= 0.0 && wide (g.noteOff, g.releaseEnd);
+            case Handle::noteOff:      return g.noteOff >= 0.0;
+            case Handle::release:      return g.releaseStart >= 0.0;
+            case Handle::releaseCurve: return g.releaseStart >= 0.0 && wide (g.releaseStart, g.releaseEnd);
             case Handle::none:         return false;
             default:                   return true;
         }
@@ -149,14 +211,12 @@ namespace dovaky::sampler
             case Handle::attackCurve:  return onCurve (g.attackEnd * 0.5);
             case Handle::decay:        return { g.xForHeard (g.decayEnd), g.yFor (g.sustain) };
             case Handle::decayCurve:
-                // Au milieu de la partie entendue du decay (avant le fondu de fin)
-                return onCurve ((g.attackEnd + juce::jmin (g.decayEnd, g.fadeStart > g.attackEnd ? g.fadeStart : g.decayEnd)) * 0.5);
+                // Au milieu de la partie entendue du decay (avant le release)
+                return onCurve ((g.attackEnd + juce::jmin (g.decayEnd, g.releaseStart > g.attackEnd ? g.releaseStart : g.decayEnd)) * 0.5);
             case Handle::end:          return { g.xForHeard (g.end), g.area.getBottom() - 9.0f };
-            case Handle::fade:         return onCurve (g.fadeStart);
-            case Handle::fadeCurve:    return onCurve ((g.fadeStart + g.end) * 0.5);
             case Handle::noteOff:      return { g.xForHeard (g.noteOff), g.area.getY() + 9.0f };
             case Handle::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
-            case Handle::releaseCurve: return onCurve ((g.noteOff + g.releaseEnd) * 0.5);
+            case Handle::releaseCurve: return onCurve ((g.releaseStart + g.releaseEnd) * 0.5);
             case Handle::none:
             default:                   return {};
         }
@@ -165,11 +225,10 @@ namespace dovaky::sampler
     EnvelopeView::Handle EnvelopeView::handleAt (Point<float> p) const
     {
         const auto g = computeGeometry();
-        if (voice.sample == nullptr)
+        if (voice.sample == nullptr || ! g.area.expanded (8.0f).contains (p))
             return Handle::none;
         // Les losanges d'abord (petits), puis les points, puis les lignes (debut, fin, note d'exemple)
-        for (auto h : { Handle::attackCurve, Handle::decayCurve, Handle::fadeCurve, Handle::releaseCurve,
-                        Handle::attack, Handle::decay, Handle::fade, Handle::release })
+        for (auto h : { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve, Handle::attack, Handle::decay, Handle::release })
             if (isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
                 return h;
         for (auto h : { Handle::start, Handle::end, Handle::noteOff })
@@ -184,7 +243,6 @@ namespace dovaky::sampler
         {
             case Handle::attackCurve:  return ids::attackCurve;
             case Handle::decayCurve:   return ids::decayCurve;
-            case Handle::fadeCurve:    return ids::fadeCurve;
             case Handle::releaseCurve: return ids::releaseCurve;
             default:                   return nullptr;
         }
@@ -194,7 +252,7 @@ namespace dovaky::sampler
     {
         switch (h)
         {
-            case Handle::start:   return "Start " + msText (param (ids::start));
+            case Handle::start:   return "Start " + msText (param (ids::start)) + (processor.isZeroSnap() ? fr ("  (zero)") : String());
             case Handle::attack:  return "Attack " + msText (param (ids::attack));
             case Handle::decay:   return "Decay " + msText (param (ids::decay)) + fr ("  ·  Sustain ") + String (roundToInt (param (ids::sustain))) + " %";
             case Handle::end:
@@ -203,18 +261,42 @@ namespace dovaky::sampler
                 return "Length " + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
                        + fr ("   (Shift: note values)");
             }
-            case Handle::fade:    return "Fade " + String (roundToInt (param (ids::fade))) + fr (" % of the length");
             case Handle::noteOff:
             {
                 const auto g = computeGeometry();
                 return fr ("Example note held ") + msText (g.noteOff / g.rate * 1000.0) + fr (" (display only)");
             }
             case Handle::release: return "Release " + msText (param (ids::release));
-            case Handle::attackCurve: case Handle::decayCurve: case Handle::fadeCurve: case Handle::releaseCurve:
+            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve:
                 return "Curve " + curveText (param (curveParam (h)));
             case Handle::none:
             default:              return {};
         }
+    }
+
+    double EnvelopeView::snapSource (double sourcePos) const
+    {
+        const auto sample = processor.getSample();
+        if (! processor.isZeroSnap() || sample == nullptr)
+            return sourcePos;
+        return nearestZeroCrossing (*sample, sourcePos, zeroSnapReachMs * 0.001 * sample->sampleRate);
+    }
+
+    void EnvelopeView::snapStartToZero()
+    {
+        const auto sample = processor.getSample();
+        if (sample == nullptr || ! processor.isZeroSnap())
+            return;
+        const double pos = param (ids::start) * 0.001 * sample->sampleRate;
+        if (pos <= 0.0)
+            return;
+        if (auto* p = processor.apvts.getParameter (ids::start))
+        {
+            p->beginChangeGesture();
+            setParam (ids::start, (float) (snapSource (pos) / sample->sampleRate * 1000.0));
+            p->endChangeGesture();
+        }
+        repaint();
     }
 
     void EnvelopeView::dragHandleTo (Handle h, Point<float> p, bool snap)
@@ -227,7 +309,7 @@ namespace dovaky::sampler
         switch (h)
         {
             case Handle::start:
-                setParam (ids::start, toMs (juce::jmax (0.0, g.sourceAt (p.x))));
+                setParam (ids::start, toMs (juce::jmax (0.0, snapSource (juce::jmax (0.0, g.sourceAt (p.x))))));
                 break;
             case Handle::attack:
                 setParam (ids::attack, toMs (juce::jmax (0.0, heard)));
@@ -238,11 +320,10 @@ namespace dovaky::sampler
                 break;
             case Handle::end:
             {
-                const double ms = juce::jmax (5.0, heard / g.rate * 1000.0);
                 if (snap)
                 {
                     // La valeur de note la plus proche (au tempo)
-                    const double beats = ms / 60000.0 * juce::jmax (1.0, processor.getBpm());
+                    const double beats = juce::jmax (5.0, heard / g.rate * 1000.0) / 60000.0 * juce::jmax (1.0, processor.getBpm());
                     int best = 0;
                     for (int c = 0; c < fullLengthChoice; ++c)
                         if (std::abs (std::log (lengthChoiceBeats (c) / beats)) < std::abs (std::log (lengthChoiceBeats (best) / beats)))
@@ -251,22 +332,20 @@ namespace dovaky::sampler
                 }
                 else
                 {
+                    // Aimant : la fin sur un passage a zero (compte dans le sample, a la vitesse de la note)
+                    const double source = snapSource (g.start + juce::jmax (0.0, heard) * g.increment);
                     setParam (ids::length, (float) freeLengthChoice);
-                    setParam (ids::lengthMs, (float) ms);
+                    setParam (ids::lengthMs, (float) juce::jmax (5.0, (source - g.start) / g.increment / g.rate * 1000.0));
                 }
                 break;
             }
-            case Handle::fade:
-                if (g.end > 0.0)
-                    setParam (ids::fade, (float) juce::jlimit (0.0, 100.0, (g.end - heard) / g.end * 100.0));
-                break;
             case Handle::noteOff:
                 noteOffMs = juce::jmax (0.0, heard / g.rate * 1000.0);
                 break;
             case Handle::release:
-                setParam (ids::release, juce::jmax (1.0f, toMs (heard - g.noteOff)));
+                setParam (ids::release, juce::jmax (1.0f, toMs (heard - g.releaseStart)));
                 break;
-            case Handle::attackCurve: case Handle::decayCurve: case Handle::fadeCurve: case Handle::releaseCurve:
+            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve:
             {
                 // Vers le haut : la courbe se bombe (monte vite / reste haut plus longtemps)
                 const float centre = handlePosition (g, h).y;
@@ -279,6 +358,51 @@ namespace dovaky::sampler
         }
         dragText = describe (h);
         repaint();
+    }
+
+    void EnvelopeView::zoomBy (double factor, float x)
+    {
+        const auto g = computeGeometry();
+        if (voice.sample == nullptr || factor <= 0.0)
+            return;
+        const double frames = voice.sample->buffer.getNumSamples();
+        const double extent = juce::jmax (frames, g.total);
+        const double anchor = g.sourceAt (x);
+        const double length = juce::jlimit (16.0, extent, g.viewLength / factor);
+        if (length >= g.total && factor < 1.0)
+        {
+            zoomToFit();   // revenu a la vue d'ensemble
+            return;
+        }
+        const double fraction = (anchor - g.viewStart) / g.viewLength;   // le point sous la souris ne bouge pas
+        zoomLength = length;
+        zoomStart = juce::jlimit (0.0, juce::jmax (0.0, extent - length), anchor - fraction * length);
+        fit.setEnabled (true);
+        repaint();
+    }
+
+    void EnvelopeView::scrollBy (double fraction)
+    {
+        if (! isZoomed() || voice.sample == nullptr)
+            return;
+        const auto g = computeGeometry();
+        const double extent = juce::jmax ((double) voice.sample->buffer.getNumSamples(), g.total);
+        zoomStart = juce::jlimit (0.0, juce::jmax (0.0, extent - g.viewLength), g.viewStart + fraction * g.viewLength);
+        repaint();
+    }
+
+    void EnvelopeView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& wheel)
+    {
+        const bool horizontal = std::abs (wheel.deltaX) > std::abs (wheel.deltaY);
+        if (e.mods.isShiftDown() || horizontal)
+        {
+            const float delta = horizontal ? wheel.deltaX : wheel.deltaY;
+            scrollBy (-(double) delta * (wheel.isReversed ? -1.0 : 1.0) * 0.5);
+            return;
+        }
+        const float delta = wheel.deltaY * (wheel.isReversed ? -1.0f : 1.0f);
+        if (std::abs (delta) > 0.0f)
+            zoomBy (std::pow (2.0, (double) delta * 2.0), e.position.x);
     }
 
     void EnvelopeView::mouseMove (const MouseEvent& e)
@@ -315,8 +439,8 @@ namespace dovaky::sampler
         frozenTotal = computeGeometry().total;   // la vue ne bouge pas pendant le reglage
         if (auto* id = curveParam (dragging))
             curveAtDown = param (id);
-        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::fade, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::fadeCurve, ids::releaseCurve })
+        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
+                          ids::attackCurve, ids::decayCurve, ids::releaseCurve })
             if (auto* p = processor.apvts.getParameter (id))
                 p->beginChangeGesture();
         dragText = describe (dragging);
@@ -341,8 +465,8 @@ namespace dovaky::sampler
     {
         if (dragging == Handle::none)
             return;
-        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::fade, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::fadeCurve, ids::releaseCurve })
+        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
+                          ids::attackCurve, ids::decayCurve, ids::releaseCurve })
             if (auto* p = processor.apvts.getParameter (id))
                 p->endChangeGesture();
         dragging = Handle::none;
@@ -353,19 +477,26 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseDoubleClick (const MouseEvent& e)
     {
-        if (auto* id = curveParam (handleAt (e.position)))
+        const auto h = handleAt (e.position);
+        if (auto* id = curveParam (h))
         {
             setParam (id, 0.0f);   // droite
             repaint();
         }
+        else if (h == Handle::none && isZoomed())
+        {
+            zoomToFit();
+        }
     }
 
-    void EnvelopeView::updatePeaks (const SampleData& sample, double total, int columns) const
+    void EnvelopeView::updatePeaks (const SampleData& sample, double from, double length, int columns) const
     {
-        if (peaks.sample == &sample && peaks.total == total && peaks.columns == columns)
+        if (peaks.sample == &sample && peaks.from == from && peaks.length == length && peaks.columns == columns)
             return;
+        const bool sameSample = peaks.sample == &sample;
         peaks.sample = &sample;
-        peaks.total = total;
+        peaks.from = from;
+        peaks.length = length;
         peaks.columns = columns;
         peaks.mins.assign ((size_t) columns, 0.0f);
         peaks.maxs.assign ((size_t) columns, 0.0f);
@@ -373,25 +504,31 @@ namespace dovaky::sampler
 
         const auto& b = sample.buffer;
         const int frames = b.getNumSamples(), channels = b.getNumChannels();
-        float peak = 0.0f;
-        for (int ch = 0; ch < channels; ++ch)
-            peak = jmax (peak, b.getMagnitude (ch, 0, frames));
-        peaks.displayGain = peak > 1.0e-4f ? jlimit (1.0f, 8.0f, 0.95f / peak) : 1.0f;   // un son calme remplit la vue
+        if (! sameSample)
+        {
+            float peak = 0.0f;
+            for (int ch = 0; ch < channels; ++ch)
+                peak = jmax (peak, b.getMagnitude (ch, 0, frames));
+            peaks.displayGain = peak > 1.0e-4f ? jlimit (1.0f, 8.0f, 0.95f / peak) : 1.0f;   // un son calme remplit la vue
+        }
 
         // Vrais minimum / maximum et RMS de chaque colonne de pixels (physiques)
-        const double perColumn = total / columns;
+        const double perColumn = length / columns;
         for (int c = 0; c < columns; ++c)
         {
-            const int from = (int) (c * perColumn);
-            const int to = jmin (frames, jmax (from + 1, (int) ((c + 1) * perColumn)));
-            if (from >= frames)
+            const int a = (int) (from + c * perColumn);
+            const int to = jmin (frames, jmax (a + 1, (int) (from + (c + 1) * perColumn)));
+            if (a >= frames)
                 break;
+            if (to <= 0)
+                continue;
+            const int lo0 = jmax (0, a);
             float lo = 1.0f, hi = -1.0f;
             double squares = 0.0;
             for (int ch = 0; ch < channels; ++ch)
             {
                 const float* d = b.getReadPointer (ch);
-                for (int i = from; i < to; ++i)
+                for (int i = lo0; i < to; ++i)
                 {
                     lo = jmin (lo, d[i]);
                     hi = jmax (hi, d[i]);
@@ -400,7 +537,7 @@ namespace dovaky::sampler
             }
             peaks.mins[(size_t) c] = lo * peaks.displayGain;
             peaks.maxs[(size_t) c] = hi * peaks.displayGain;
-            peaks.rms[(size_t) c] = (float) std::sqrt (squares / jmax (1, (to - from) * channels)) * peaks.displayGain;
+            peaks.rms[(size_t) c] = (float) std::sqrt (squares / jmax (1, (to - lo0) * channels)) * peaks.displayGain;
         }
     }
 
@@ -413,9 +550,9 @@ namespace dovaky::sampler
         auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, (pos - geo.start) / geo.increment); };
 
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
-        if (geo.total / columns >= 1.5)
+        if (geo.viewLength / columns >= 1.5)
         {
-            updatePeaks (sample, geo.total, columns);
+            updatePeaks (sample, geo.viewStart, geo.viewLength, columns);
             const float w = 1.0f / scale;
             RectangleList<float> raw, rawRms, heard, heardRms;
             for (int c = 0; c < columns; ++c)
@@ -427,7 +564,7 @@ namespace dovaky::sampler
                 const float x = area.getX() + c * w;
                 raw.addWithoutMerging ({ x, midY - hi * halfH, w, jmax (w, (hi - lo) * halfH) });
                 rawRms.addWithoutMerging ({ x, midY - rms * halfH, w, jmax (w, 2.0f * rms * halfH) });
-                const float env = heardGain ((c + 0.5) * geo.total / columns);
+                const float env = heardGain (geo.viewStart + (c + 0.5) * geo.viewLength / columns);
                 if (env > 0.001f)
                 {
                     heard.addWithoutMerging ({ x, midY - hi * env * halfH, w, jmax (w, (hi - lo) * env * halfH) });
@@ -445,12 +582,17 @@ namespace dovaky::sampler
             return;
         }
 
-        // Tres zoome : la vraie courbe, echantillon par echantillon
+        // Tres zoome : la vraie courbe, echantillon par echantillon (avec ses points quand on voit chacun)
+        updatePeaks (sample, 0.0, (double) frames, 1);   // gain d'affichage du son
         const auto& b = sample.buffer;
         const float gain = peaks.displayGain;
+        g.setColour (Colours::white.withAlpha (0.12f));
+        g.fillRect (area.getX(), midY, area.getWidth(), 1.0f);   // le zero
         Path raw, heard;
-        const int last = jmin (frames - 1, (int) std::ceil (geo.total));
-        for (int i = 0; i <= last; ++i)
+        const int first = jmax (0, (int) std::floor (geo.viewStart) - 1);
+        const int last = jmin (frames - 1, (int) std::ceil (geo.viewStart + geo.viewLength) + 1);
+        const bool dots = geo.xForSource (1.0) - geo.xForSource (0.0) > 6.0f;
+        for (int i = first; i <= last; ++i)
         {
             float v = 0.0f;
             for (int ch = 0; ch < b.getNumChannels(); ++ch)
@@ -458,8 +600,13 @@ namespace dovaky::sampler
             v = jlimit (-1.0f, 1.0f, v / b.getNumChannels() * gain);
             const float x = geo.xForSource (i);
             const float yRaw = midY - v * halfH, yHeard = midY - v * heardGain (i) * halfH;
-            if (i == 0) { raw.startNewSubPath (x, yRaw); heard.startNewSubPath (x, yHeard); }
-            else        { raw.lineTo (x, yRaw); heard.lineTo (x, yHeard); }
+            if (i == first) { raw.startNewSubPath (x, yRaw); heard.startNewSubPath (x, yHeard); }
+            else            { raw.lineTo (x, yRaw); heard.lineTo (x, yHeard); }
+            if (dots)
+            {
+                g.setColour (accent);
+                g.fillEllipse (x - 2.0f, yHeard - 2.0f, 4.0f, 4.0f);
+            }
         }
         g.setColour (colours::cellOffAlt.brighter (0.3f));
         g.strokePath (raw, PathStrokeType (1.0f));
@@ -488,11 +635,15 @@ namespace dovaky::sampler
         const float scale = jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
         const bool gateMode = geo.noteOff >= 0.0;
 
-        // Grille des doubles croches (au tempo), a partir du debut du son
         {
+            // Tout ce qui suit la forme d'onde reste dans la zone (zoom)
+            Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (area.expanded (8.0f, 6.0f).toNearestInt().getIntersection (getLocalBounds().withTrimmedTop ((int) headerHeight)));
+
+            // Grille des doubles croches (au tempo), a partir du debut du son
             const double sixteenth = 60.0 / jmax (1.0, processor.getBpm()) / 4.0 * geo.rate;
             if (geo.xForHeard (sixteenth) - geo.xForHeard (0.0) > 6.0f)
-                for (int k = 1;; ++k)
+                for (int k = jmax (1, (int) std::floor (geo.heardAt (area.getX()) / sixteenth));; ++k)
                 {
                     const float x = geo.xForHeard (k * sixteenth);
                     if (x > area.getRight())
@@ -500,91 +651,111 @@ namespace dovaky::sampler
                     g.setColour (Colours::white.withAlpha (k % 4 == 0 ? 0.08f : 0.035f));
                     g.fillRect (x, area.getY(), 1.0f, area.getHeight());
                 }
+
+            {
+                Graphics::ScopedSaveState waveClip (g);
+                g.reduceClipRegion (area.toNearestInt());
+                paintWave (g, geo, *sample, scale);
+
+                // Avant le debut : en retrait
+                const float startX = geo.xForSource (geo.start);
+                if (startX > area.getX())
+                {
+                    g.setColour (colours::panel.withAlpha (0.55f));
+                    g.fillRect (area.withRight (startX));
+                }
+
+                // L'enveloppe
+                Path curve;
+                const float from = jmax (startX, area.getX());
+                curve.startNewSubPath (from, startX >= area.getX() ? area.getBottom() : geo.yFor (envelopeAt (geo, geo.heardAt (from))));
+                const float step = 1.0f / scale;
+                for (float x = from; x <= area.getRight(); x += step)
+                    curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x))));
+                Path fill (curve);
+                fill.lineTo (area.getRight(), area.getBottom());
+                fill.lineTo (from, area.getBottom());
+                fill.closeSubPath();
+                g.setColour (accent.withAlpha (0.08f));
+                g.fillPath (fill);
+                g.setColour (colours::text.withAlpha (0.92f));
+                g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+            }
+
+            // Lignes : debut, fin, note d'exemple (Gate)
+            auto vline = [&] (Handle h, Colour c, bool dashed)
+            {
+                const float x = handlePosition (geo, h).x;
+                g.setColour (c.withAlpha (hover == h || dragging == h ? 1.0f : 0.75f));
+                if (dashed)
+                {
+                    const float dashes[] = { 4.0f, 4.0f };
+                    g.drawDashedLine (Line<float> (x, area.getY(), x, area.getBottom()), dashes, 2, 1.2f);
+                }
+                else
+                {
+                    g.fillRect (x - 1.0f, area.getY(), 2.0f, area.getHeight());
+                }
+                auto grip = Rectangle<float> (9.0f, 16.0f).withCentre (handlePosition (geo, h));
+                g.fillRoundedRectangle (grip, 3.0f);
+            };
+            vline (Handle::start, accent, false);
+            vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
+            if (gateMode)
+            {
+                vline (Handle::noteOff, colours::textDim, true);
+                g.setColour (colours::textDim);
+                g.setFont (FontOptions (11.0f));
+                g.drawText ("note off", Rectangle<float> (handlePosition (geo, Handle::noteOff).x + 7.0f, area.getY() + 2.0f, 60.0f, 14.0f),
+                            Justification::centredLeft);
+            }
+
+            // Points et losanges
+            for (auto h : { Handle::attack, Handle::decay, Handle::release })
+                if (isAvailable (geo, h))
+                {
+                    const auto p = handlePosition (geo, h);
+                    const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
+                    g.setColour (colours::background);
+                    g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
+                    g.setColour (h == Handle::release ? colours::text : accent);
+                    g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
+                }
+            for (auto h : { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve })
+                if (isAvailable (geo, h))
+                {
+                    const auto p = handlePosition (geo, h);
+                    const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
+                    Path d;
+                    d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
+                    g.setColour (colours::background);
+                    g.fillPath (d);
+                    g.setColour (colours::text);
+                    g.strokePath (d, PathStrokeType (1.4f));
+                }
+
+            // Voix qui jouent
+            g.setColour (colours::text);
+            for (auto pos : processor.playPositions())
+                if (pos >= geo.viewStart && pos < geo.viewStart + geo.viewLength)
+                    g.fillRect (geo.xForSource (pos) - 0.5f, area.getY(), 1.5f, area.getHeight());
         }
 
-        paintWave (g, geo, *sample, scale);
-
-        // Avant le debut : en retrait
-        const float startX = geo.xForSource (geo.start);
-        g.setColour (colours::panel.withAlpha (0.55f));
-        g.fillRect (area.withRight (startX));
-
-        // L'enveloppe
-        Path curve;
-        curve.startNewSubPath (startX, area.getBottom());
-        const float step = 1.0f / scale;
-        for (float x = startX; x <= area.getRight(); x += step)
-            curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x))));
-        Path fill (curve);
-        fill.lineTo (area.getRight(), area.getBottom());
-        fill.closeSubPath();
-        g.setColour (accent.withAlpha (0.08f));
-        g.fillPath (fill);
-        g.setColour (colours::text.withAlpha (0.92f));
-        g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
-
-        // Lignes : debut, fin, note d'exemple (Gate)
-        auto vline = [&] (Handle h, Colour c, bool dashed)
-        {
-            const float x = handlePosition (geo, h).x;
-            g.setColour (c.withAlpha (hover == h || dragging == h ? 1.0f : 0.75f));
-            if (dashed)
-            {
-                const float dashes[] = { 4.0f, 4.0f };
-                g.drawDashedLine (Line<float> (x, area.getY(), x, area.getBottom()), dashes, 2, 1.2f);
-            }
-            else
-            {
-                g.fillRect (x - 1.0f, area.getY(), 2.0f, area.getHeight());
-            }
-            auto grip = Rectangle<float> (9.0f, 16.0f).withCentre (handlePosition (geo, h));
-            g.fillRoundedRectangle (grip, 3.0f);
-        };
-        vline (Handle::start, accent, false);
-        vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
-        if (gateMode)
-        {
-            vline (Handle::noteOff, colours::textDim, true);
-            g.setColour (colours::textDim);
-            g.setFont (FontOptions (11.0f));
-            g.drawText ("note off", Rectangle<float> (handlePosition (geo, Handle::noteOff).x + 7.0f, area.getY() + 2.0f, 60.0f, 14.0f),
-                        Justification::centredLeft);
-        }
-
-        // Points et losanges
-        for (auto h : { Handle::attack, Handle::decay, Handle::fade, Handle::release })
-            if (isAvailable (geo, h))
-            {
-                const auto p = handlePosition (geo, h);
-                const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
-                g.setColour (colours::background);
-                g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
-                g.setColour (h == Handle::release ? colours::text : accent);
-                g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
-            }
-        for (auto h : { Handle::attackCurve, Handle::decayCurve, Handle::fadeCurve, Handle::releaseCurve })
-            if (isAvailable (geo, h))
-            {
-                const auto p = handlePosition (geo, h);
-                const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
-                Path d;
-                d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
-                g.setColour (colours::background);
-                g.fillPath (d);
-                g.setColour (colours::text);
-                g.strokePath (d, PathStrokeType (1.4f));
-            }
-
-        // Infos
+        // Infos (a gauche des boutons de zoom)
         const auto s = processor.currentSettings();
+        auto header = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
+        header.setRight (zeroSnap.getX() - 10);
         g.setFont (FontOptions (12.0f));
         g.setColour (colours::textDim);
-        const double heardMs = jmin (geo.end, gateMode ? geo.releaseEnd : geo.end) / geo.rate * 1000.0;
-        g.drawText (s.gate ? fr ("Gate: releasing the note cuts the sound (release ") + msText (s.releaseMs) + ")"
-                           : fr ("One-shot: the whole shape plays, whatever the note length"),
-                    getLocalBounds().reduced (10, 3).removeFromTop (16), Justification::centredLeft);
-        g.drawText (fr ("Heard ") + msText (heardMs) + fr ("  ·  sample ") + String (sample->lengthSeconds(), 2) + " s",
-                    getLocalBounds().reduced (10, 3).removeFromTop (16), Justification::centredRight);
+        const double heardMs = (geo.releaseEnd >= 0.0 ? jmin (geo.releaseEnd, (sample->buffer.getNumSamples() - geo.start) / geo.increment)
+                                                      : geo.end) / geo.rate * 1000.0;
+        g.drawText (s.gate ? fr ("Gate: the end of the note (or of the length) starts the release (") + msText (s.releaseMs) + ")"
+                           : fr ("One-shot: the length plays, then the release (") + msText (s.releaseMs) + ")",
+                    header, Justification::centredLeft);
+        String info = fr ("Heard ") + msText (heardMs) + fr ("  ·  sample ") + String (sample->lengthSeconds(), 2) + " s";
+        if (isZoomed())
+            info << fr ("  ·  zoom ×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
+        g.drawText (info, header, Justification::centredRight);
 
         if (dragText.isNotEmpty())
         {
@@ -595,12 +766,6 @@ namespace dovaky::sampler
             g.setColour (colours::text);
             g.drawText (dragText, box, Justification::centred);
         }
-
-        // Voix qui jouent
-        g.setColour (colours::text);
-        for (auto pos : processor.playPositions())
-            if (pos >= 0.0 && pos < geo.total)
-                g.fillRect (geo.xForSource (pos) - 0.5f, area.getY(), 1.5f, area.getHeight());
     }
 
     // ---------------------------------------------------------------- editeur
@@ -718,8 +883,8 @@ namespace dovaky::sampler
             b.onClick = [this, id, index] { setChoice (id, index); };
             addAndMakeVisible (b);
         };
-        setupToggle (oneShot, ids::mode, 0, "The sound plays its whole shape, whatever the MIDI note length");
-        setupToggle (gate, ids::mode, 1, "The end of the MIDI note cuts the sound (with the release)");
+        setupToggle (oneShot, ids::mode, 0, "The sound plays its length then its release, whatever the MIDI note length");
+        setupToggle (gate, ids::mode, 1, "The end of the MIDI note starts the release (or the end of the length, if it comes first)");
         setupToggle (mono, ids::voices, 0, "Each note cuts the previous one (like a Dovaky Beat track)");
         setupToggle (poly, ids::voices, 1, "Several notes at once (chords)");
 
@@ -728,21 +893,14 @@ namespace dovaky::sampler
         addKnob (ids::decay, "Decay", "After the attack: fall to the sustain level (ms)");
         addKnob (ids::sustain, "Sustain", "Level held after the decay");
         addKnob (ids::lengthMs, "Free ms", "Length of the sound in milliseconds (switches Length to Free)");
-        addKnob (ids::fade, "Fade", "Fade out at the end (part of the length)");
-        addKnob (ids::release, "Release", "Gate: fade after the note is released (ms)");
+        addKnob (ids::release, "Release", "Fade after the end of the length, or of the note in Gate (ms)");
         addKnob (ids::root, "Root", "Note that plays the sample at its own pitch");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
         addKnob (ids::volume, "Volume", "Volume (dB)");
         addKnob (ids::velocity, "Velocity", "How much of the volume follows the velocity");
         knob (ids::lengthMs).slider.onDragStart = [this] { setChoice (ids::length, freeLengthChoice); };
-
-        help.setText (fr ("Drag the points on the curve · drag a ◇ up / down to bend it (double-click: straight) · "
-                          "Shift on the end: note values · drag the sound name into Ableton"), dontSendNotification);
-        help.setFont (FontOptions (11.5f));
-        help.setColour (Label::textColourId, colours::textDim);
-        help.setJustificationType (Justification::centred);
-        addAndMakeVisible (help);
+        knob (ids::start).slider.onDragEnd = [this] { envelope.snapStartToZero(); };
 
         keyboard.setAvailableRange (36, 96);   // C1 a C6, sans defilement
         keyboard.setScrollButtonsVisible (false);
@@ -776,7 +934,7 @@ namespace dovaky::sampler
         k.attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, id, k.slider);
         const String key (id);
         k.slider.setTextValueSuffix (key == ids::start || key == ids::attack || key == ids::decay || key == ids::lengthMs || key == ids::release ? " ms"
-                                     : key == ids::sustain || key == ids::fade || key == ids::velocity ? " %"
+                                     : key == ids::sustain || key == ids::velocity ? " %"
                                      : key == ids::volume ? " dB" : key == ids::transpose ? " st" : key == ids::fine ? " ct" : "");
         k.label.setText (name, dontSendNotification);
         k.label.setJustificationType (Justification::centred);
@@ -918,6 +1076,7 @@ namespace dovaky::sampler
                             + (pitch >= 0.0f ? fr ("Pitch of this sound: ") + MidiMessage::getMidiNoteName (roundToInt (pitch), true, true, 3)
                                              : fr ("Pitch of this sound: unknown")));
         status.setText (processor.getStatus(), dontSendNotification);
+        envelope.refreshButtons();
         envelope.repaint();
     }
 
@@ -931,7 +1090,6 @@ namespace dovaky::sampler
         const int choice = roundToInt (processor.apvts.getRawParameterValue (ids::length)->load());
         for (int c = 0; c < numLengthChoices; ++c)
             lengthButtons[(size_t) c].setToggleState (c == choice, dontSendNotification);
-        knob (ids::release).slider.setEnabled (s.gate);
         knob (ids::lengthMs).slider.setAlpha (choice == freeLengthChoice ? 1.0f : 0.5f);
         if (status.getText() != processor.getStatus())
             status.setText (processor.getStatus(), dontSendNotification);
@@ -1020,7 +1178,7 @@ namespace dovaky::sampler
         r.removeFromBottom (8);
 
         auto knobsRow = r.removeFromBottom (76);
-        layoutKnobs (knobsRow, { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::fade, ids::release });
+        layoutKnobs (knobsRow, { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release });
         layoutKnobs (knobsRow, { ids::root, ids::transpose, ids::fine });
         layoutKnobs (knobsRow, { ids::volume, ids::velocity });
         r.removeFromBottom (8);
@@ -1041,8 +1199,6 @@ namespace dovaky::sampler
         oneShot.setBounds (lengths.removeFromRight (78).reduced (0, 1));
         r.removeFromBottom (6);
 
-        help.setBounds (r.removeFromBottom (16));
-        r.removeFromBottom (4);
         envelope.setBounds (r);
     }
 

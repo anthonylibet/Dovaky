@@ -2908,7 +2908,7 @@ struct SamplerTests : public juce::UnitTest
             expectLessThan (play (s, sample, 3000, 100).getSample (0, 340), 0.24f, "courbe du release");
         }
 
-        beginTest ("Forme de Dovaky Beat : debut, duree, fondu");
+        beginTest ("Debut, duree puis release (pas de fondu) ; passage a zero");
         {
             juce::AudioBuffer<float> ramp (1, 48000);
             for (int i = 0; i < 48000; ++i)
@@ -2919,15 +2919,35 @@ struct SamplerTests : public juce::UnitTest
             Settings s;
             s.shape.startMs = 100.0;
             s.shape.lengthMs = 200.0;   // 9600 echantillons
+            s.shape.fadePercent = 0.0f;
+            s.releaseMs = 10.0;         // 480 echantillons apres la fin de la duree
             auto out = play (s, r, 20000);
             expectWithinAbsoluteError (out.getSample (0, 0), 0.1f, 1.0e-5f, "commence au Start");
-            expectGreaterThan (out.getSample (0, 9000), 0.2f);
-            expectEquals (out.getSample (0, 9700), 0.0f, "s'arrete a la duree");
+            expectWithinAbsoluteError (out.getSample (0, 9599), (4800.0f + 9599.0f) / 48000.0f, 1.0e-5f, "plein jusqu'a la fin de la duree");
+            expectWithinAbsoluteError (out.getSample (0, 9840), (4800.0f + 9840.0f) / 48000.0f * 0.5f, 0.01f, "mi-release");
+            expectEquals (out.getSample (0, 10090), 0.0f, "fini apres le release");
+            s.releaseCurve = -1.0f;
+            expectLessThan (play (s, r, 20000).getSample (0, 9840), 0.12f, "courbe du release");
+            s.releaseCurve = 0.0f;
             s.shape.lengthMs = 0.0;
             s.shape.lengthBeats = 1.0;   // un temps a 120 BPM = 24000
             auto beat = play (s, r, 30000);
-            expectGreaterThan (beat.getSample (0, 23000), 0.0f);
-            expectEquals (beat.getSample (0, 24100), 0.0f, "duree en temps : suit le tempo");
+            expectGreaterThan (beat.getSample (0, 23900), 0.5f);
+            expectEquals (beat.getSample (0, 24500), 0.0f, "duree en temps : suit le tempo");
+            s.gate = true;
+            auto early = play (s, r, 30000, 1000);   // Gate : la note relachee avant la fin
+            expectEquals (early.getSample (0, 1500), 0.0f, "Gate : release des la fin de la note");
+
+            // Passage a zero : une sinusoide de 100 Hz a 48 kHz passe par zero tous les 240 echantillons
+            SampleData sine;
+            sine.sampleRate = 48000.0;
+            sine.buffer.setSize (1, 4800);
+            for (int i = 0; i < 4800; ++i)
+                sine.buffer.setSample (0, i, std::sin (juce::MathConstants<float>::twoPi * 100.0f * (float) i / 48000.0f + 0.3f));
+            const double zero = nearestZeroCrossing (sine, 1000.0, 480.0);
+            expect (std::abs (zero - 1000.0) <= 121.0, "le plus proche");
+            expectLessThan (std::abs (sine.buffer.getSample (0, (int) zero)), 0.004f, "sur un passage a zero");
+            expectEquals (nearestZeroCrossing (*constant (0.5f, 1000), 300.0, 100.0), 300.0, "pas de passage : la position");
         }
 
         beginTest ("Mono : chaque note coupe la precedente ; Poly : accords ; meme note rejouee coupee");
@@ -2979,7 +2999,7 @@ struct SamplerTests : public juce::UnitTest
             params->setProperty (ids::attack, 5.0);
             params->setProperty (ids::length, freeLengthChoice);
             params->setProperty (ids::lengthMs, 120.0);
-            params->setProperty (ids::fadeCurve, -40);
+            params->setProperty (ids::releaseCurve, -40);
             params->setProperty (ids::mode, 1);
             params->setProperty (ids::voices, 1);
             params->setProperty (ids::transpose, -5);
@@ -2996,7 +3016,7 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError ((float) s.shape.attackMs, 5.0f, 0.05f);
             expectEquals (s.shape.lengthBeats, 0.0);
             expectWithinAbsoluteError ((float) s.shape.lengthMs, 120.0f, 0.5f);
-            expectWithinAbsoluteError (s.shape.curve, -0.4f, 1.0e-4f);
+            expectWithinAbsoluteError (s.releaseCurve, -0.4f, 1.0e-4f);
             expect (s.gate && s.poly);
             expectWithinAbsoluteError (s.transpose, -4.7f, 1.0e-4f);
             expectWithinAbsoluteError (s.volumeDb, -3.5f, 0.05f);
@@ -3104,20 +3124,26 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (patch["sample"].toString(), wav.getFullPathName());
             expectEquals ((int) params["transpose"], 2);
             expectWithinAbsoluteError ((double) params["fine"], 30.0, 0.05);
-            expectEquals ((int) params["len"], 3, "1/8");
+            // 1/8 a 128 BPM = 234,375 ms ; le fondu (30 %) devient le release, la duree s'arrete ou il commence
+            expectEquals ((int) params["len"], freeLengthChoice, "duree en ms : le release vient apres");
+            expectWithinAbsoluteError ((double) params["lenms"], 234.375 * 0.7, 0.05);
+            expectWithinAbsoluteError ((double) params["release"], 234.375 * 0.3, 0.05);
+            expectWithinAbsoluteError ((double) params["rcurve"], -60.0, 1.0e-4);
+            expect (! params.hasProperty ("fade") && ! params.hasProperty ("fcurve"), "pas de fondu dans le sampler");
             expectEquals ((int) params["mode"], 0, "One-shot");
             expectEquals ((int) params["voices"], 0, "Mono");
             expectWithinAbsoluteError ((double) params["volume"], -3.5, 1.0e-6);
-            expectWithinAbsoluteError ((double) params["fcurve"], -60.0, 1.0e-4);
 
             SamplerProcessor p;
             expect (p.applyPatch (patch));
             const auto s = p.currentSettings();
             expectWithinAbsoluteError (s.shape.startMs, lane.shape.startMs, 0.05);
             expectWithinAbsoluteError (s.shape.attackMs, lane.shape.attackMs, 0.05);
-            expectEquals (s.shape.lengthBeats, 0.5);
-            expectWithinAbsoluteError (s.shape.fadePercent, 30.0f, 1.0e-4f);
-            expectWithinAbsoluteError (s.shape.curve, -0.6f, 1.0e-4f);
+            expectEquals (s.shape.lengthBeats, 0.0);
+            expectWithinAbsoluteError (s.shape.lengthMs, 234.375 * 0.7, 0.05);
+            expectEquals (s.shape.fadePercent, 0.0f);
+            expectWithinAbsoluteError (s.releaseMs, 234.375 * 0.3, 0.05);
+            expectWithinAbsoluteError (s.releaseCurve, -0.6f, 1.0e-4f);
             expectWithinAbsoluteError (s.transpose, 2.3f, 1.0e-4f);
             expect (p.getColour() == juce::Colour (0xff3366ff));
 
@@ -3125,15 +3151,25 @@ struct SamplerTests : public juce::UnitTest
             lane.shape.lengthMs = 140.0;
             params = samplerPatch (lane, 128.0, wav)["params"];
             expectEquals ((int) params["len"], freeLengthChoice);
-            expectWithinAbsoluteError ((double) params["lenms"], 140.0, 1.0e-6);
+            expectWithinAbsoluteError ((double) params["lenms"], 98.0, 0.05);
+            expectWithinAbsoluteError ((double) params["release"], 42.0, 0.05);
 
             lane.gateNotes = true;   // notes de la duree du son : Gate, avec la forme exacte de la piste
             params = samplerPatch (lane, 128.0, wav)["params"];
             expectEquals ((int) params["mode"], 1);
             expectEquals ((int) params["len"], freeLengthChoice);
-            expectWithinAbsoluteError ((double) params["lenms"], 140.0, 1.0e-6);
-            expectWithinAbsoluteError ((double) params["fcurve"], -60.0, 1.0e-4);
-            expectWithinAbsoluteError ((double) params["release"], midiReleaseMs, 1.0e-6);
+            expectWithinAbsoluteError ((double) params["lenms"], 98.0, 0.05);
+            expectWithinAbsoluteError ((double) params["release"], 42.0, 0.05);
+            expectWithinAbsoluteError ((double) params["rcurve"], -60.0, 1.0e-4);
+
+            lane.gateNotes = false;
+            lane.shape.lengthMs = 0.0;
+            lane.shape.fadePercent = 0.0f;   // tout le son, sans fondu : jusqu'au bout du sample
+            params = samplerPatch (lane, 128.0, wav)["params"];
+            expectEquals ((int) params["len"], fullLengthChoice);
+            lane.shape.lengthMs = 140.0;
+            lane.shape.fadePercent = 30.0f;
+            lane.gateNotes = true;
 
             lane.gateNotes = false;
             lane.midi = true;        // mode MIDI : Gate, poly
@@ -3455,6 +3491,7 @@ struct SamplerTests : public juce::UnitTest
         {
             SamplerProcessor p;
             expect (p.loadLibrarySample (wav));
+            p.setZeroSnap (false);
             EnvelopeView view (p);
             view.setSize (800, 300);
             using H = EnvelopeView::Handle;
@@ -3462,7 +3499,7 @@ struct SamplerTests : public juce::UnitTest
             auto msPerPixel = [&view]
             {
                 const auto g = view.computeGeometry();
-                return g.total / g.rate * 1000.0 / g.area.getWidth();
+                return g.viewLength / g.rate * 1000.0 / g.area.getWidth();
             };
 
             auto g = view.computeGeometry();
@@ -3484,13 +3521,49 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError ((double) value (ids::decay), 50.0, 2.0 * msPerPixel());
             expectWithinAbsoluteError (value (ids::sustain), 40.0f, 1.0f);
 
+            // One-shot : le release part de la fin de la duree (pas de fondu)
             g = view.computeGeometry();
-            view.dragHandleTo (H::fade, { g.xForHeard (g.end * 0.7), 100.0f });
-            expectWithinAbsoluteError (value (ids::fade), 30.0f, 2.0f);
+            expect (g.hasLength && view.isAvailable (g, H::release));
+            expectWithinAbsoluteError (g.releaseStart, g.end, 1.0e-9);
+            view.dragHandleTo (H::release, { g.xForHeard (g.end + 0.04 * g.rate), g.area.getBottom() });
+            expectWithinAbsoluteError ((double) value (ids::release), 40.0, 2.0 * msPerPixel());
+            g = view.computeGeometry();
+            expectLessThan (view.envelopeAt (g, g.end + 0.02 * g.rate), view.envelopeAt (g, g.end - 1.0), "le son descend apres la fin");
+            expectEquals (view.envelopeAt (g, g.end + 0.041 * g.rate), 0.0f, "puis s'arrete");
 
             g = view.computeGeometry();
             view.dragHandleTo (H::start, { g.xForSource (0.01 * g.rate), 100.0f });
             expectWithinAbsoluteError ((double) value (ids::start), 10.0, 2.0 * msPerPixel());
+
+            // Aimant : le debut sur un passage a zero
+            p.setZeroSnap (true);
+            g = view.computeGeometry();
+            view.dragHandleTo (H::start, { g.xForSource (0.0123 * g.rate), 100.0f });
+            {
+                const auto snd = p.getSample();
+                const double at = value (ids::start) * 0.001 * snd->sampleRate;
+                const double zero = nearestZeroCrossing (*snd, g.sourceAt (g.xForSource (0.0123 * g.rate)), 0.02 * snd->sampleRate);
+                expectWithinAbsoluteError (at, zero, 1.0, "debut sur le passage a zero");
+            }
+            p.setZeroSnap (false);
+
+            // Zoom : autour de la souris, puis defilement et vue d'ensemble
+            g = view.computeGeometry();
+            const float anchorX = g.area.getX() + g.area.getWidth() * 0.3f;
+            const double anchor = g.sourceAt (anchorX);
+            view.zoomBy (4.0, anchorX);
+            auto zoomed = view.computeGeometry();
+            expect (view.isZoomed());
+            expectWithinAbsoluteError (zoomed.viewLength, g.viewLength / 4.0, 1.0);
+            expectWithinAbsoluteError (zoomed.sourceAt (anchorX), anchor, 1.0, "le point sous la souris ne bouge pas");
+            view.scrollBy (0.5);
+            expectWithinAbsoluteError (view.computeGeometry().viewStart, zoomed.viewStart + zoomed.viewLength * 0.5, 1.0);
+            view.zoomBy (1.0 / 8.0, anchorX);
+            expect (! view.isZoomed(), "dezoomer au-dela : retour a la vue d'ensemble");
+            view.zoomBy (1000.0, anchorX);
+            expectGreaterOrEqual (view.computeGeometry().viewLength, 16.0, "zoom au plus pres : quelques echantillons");
+            view.zoomToFit();
+            expectEquals (view.computeGeometry().viewLength, view.computeGeometry().total);
 
             // Courbe : vers le haut = plus bombee
             g = view.computeGeometry();
@@ -3740,9 +3813,9 @@ static int snapshotSampler (const juce::File& png)
     juce::DynamicObject::Ptr params = new juce::DynamicObject();
     for (auto [id, value] : { std::pair<const char*, double> { sampler::ids::start, 12.0 }, { sampler::ids::attack, 60.0 },
                               { sampler::ids::attackCurve, 60.0 }, { sampler::ids::decay, 320.0 }, { sampler::ids::decayCurve, -50.0 },
-                              { sampler::ids::sustain, 55.0 }, { sampler::ids::length, 3.0 }, { sampler::ids::fade, 25.0 },
-                              { sampler::ids::fadeCurve, -60.0 }, { sampler::ids::release, 120.0 }, { sampler::ids::releaseCurve, -30.0 },
-                              { sampler::ids::mode, 1.0 }, { sampler::ids::transpose, -5.0 }, { sampler::ids::volume, -2.5 } })
+                              { sampler::ids::sustain, 55.0 }, { sampler::ids::length, 3.0 },
+                              { sampler::ids::release, 140.0 }, { sampler::ids::releaseCurve, -40.0 },
+                              { sampler::ids::mode, 0.0 }, { sampler::ids::transpose, -5.0 }, { sampler::ids::volume, -2.5 } })
         params->setProperty (id, value);
     juce::DynamicObject::Ptr patch = new juce::DynamicObject();
     patch->setProperty ("name", "Bass");
