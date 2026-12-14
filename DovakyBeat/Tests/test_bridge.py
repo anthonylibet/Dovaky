@@ -885,6 +885,29 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["tracks"], [{"lane": 0, "name": "Bass", "sample": "Bass - test.wav"}])
 
+    def test_dropped_track_gets_its_sample_even_if_replace_sample_is_ignored(self):
+        class LazyTrack(FakeTrack12):   # Simpler tout juste insere : replace_sample ne fait rien
+            def insert_device(self, name):
+                device = FakeTrack12.insert_device(self, name)
+                if name == "Simpler":
+                    device.replace_sample = lambda path: None
+                return device
+
+        self._drop_job(("Kick",), token="dkfeed01")
+        song = FakeSong(LazyTrack)
+        dropped = LazyTrack("1-MIDI")
+        song.tracks.append(dropped)
+        dropped.clip_slots[0].clip = FakeClip(16.0)
+        dropped.clip_slots[0].clip.name = "Kick dkfeed01"
+        self.assertEqual(jobs.promote_drops(self.jobs_dir, song), 1)
+        runner = self._run_picked(song)
+        simplers = [d for d in dropped.devices if d.class_name == "OriginalSimpler"]
+        self.assertEqual(len(simplers), 1, "pas de Simpler vide en plus")
+        self.assertIsNotNone(simplers[0].sample, "le sample arrive par le navigateur")
+        self.assertTrue(simplers[0].sample.file_path.endswith("test.wav"))
+        self.assertEqual(runner.instruments_loaded, 1)
+        self.assertEqual(runner.warnings, [])
+
     def test_dropped_loop_becomes_a_warped_audio_track(self):
         self._drop_job(("Drums",), token="dk00ff00",
                        audio={"loopBeats": 4.0, "seconds": 2.0, "gainDb": -3.0, "pitch": 0, "mutes": [[1.0, 0.25]]})

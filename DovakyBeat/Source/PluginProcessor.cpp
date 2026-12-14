@@ -1333,7 +1333,12 @@ namespace dovaky
                 it = pendingDrops.erase (it);
             else if (! it->grab && now > it->deadline)
             {
-                it->job.deleteFile();   // glisser abandonne (ou depose sans le script)
+                // Glisser abandonne, ou depose sans que le script retrouve le clip
+                const bool unseen = it->job.existsAsFile() && isAbletonBridgeAlive (it->job.getParentDirectory());
+                it->job.deleteFile();
+                if (unseen && it == pendingDrops.end() - 1)
+                    setStatus (getLaneName (it->lane) + fr (": if you dropped it in Ableton, the DovakyBeat script did not find its clip "
+                                                             "(it must keep its name, e.g. “") + getLaneName (it->lane) + fr (" dk…”), so the track was not set up."));
                 it = pendingDrops.erase (it);
             }
             else

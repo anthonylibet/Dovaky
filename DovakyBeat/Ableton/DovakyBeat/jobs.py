@@ -14,6 +14,7 @@ import traceback
 
 BROWSER_WAIT_TICKS = 150   # ~15 s pour que Live indexe les samples copies
 DEVICE_WAIT_TICKS = 30     # ~3 s pour que le Simpler apparaisse
+SAMPLE_ATTEMPTS = 3        # replace_sample reessaye si le Simpler reste vide
 SIMPLER_CLASSIC = 0        # SimplerDevice.playback_mode : 0 classic, 1 one-shot, 2 slicing
 SIMPLER_ONE_SHOT = 1
 SIMPLER_SLICING = 2
@@ -865,16 +866,30 @@ class JobRunner(object):
                 break
             yield
         if device is not None and hasattr(device, "replace_sample"):
-            try:
-                device.replace_sample(sample_path)
-                outcome.append(True)
-                return
-            except Exception as error:
-                self.log("Dovaky Beat: replace_sample a echoue (%s)" % error)
+            # Un Simpler tout juste insere peut ignorer replace_sample : on verifie que le sample y est
+            # (quand Live le dit), on reessaie, sinon on passe par le navigateur.
+            for attempt in range(SAMPLE_ATTEMPTS):
+                try:
+                    device.replace_sample(sample_path)
+                except Exception as error:
+                    self.log("Dovaky Beat: replace_sample a echoue (%s)" % error)
+                    yield
+                    continue
+                for _ in range(DEVICE_WAIT_TICKS if attempt else 3):
+                    if _device_has_sample(device) is not False:
+                        outcome.append(True)
+                        return
+                    yield
+            self.log("Dovaky Beat: le Simpler est reste vide (%s), essai par le navigateur" % sample_path)
         try:
+            # Le Simpler vide part (le navigateur en chargera un plein)
             devices = list(track.devices)
-            if device is not None and device in devices:
-                track.delete_device(devices.index(device))
+            for index in reversed(range(len(devices))):
+                d = devices[index]
+                if (device is not None and (d is device or d == device)) or \
+                        (d not in before and getattr(d, "class_name", "") in ("OriginalSimpler", "Simpler")):
+                    track.delete_device(index)
+                    break
         except Exception:
             pass
 
@@ -1346,6 +1361,20 @@ def _set_choice(device, wanted):
         if wanted in items:
             return _set_value(param, items.index(wanted))
     return False
+
+
+def _device_has_sample(device):
+    """True / False si le Simpler dit s'il a un sample, None si cette version de Live ne le dit pas."""
+    if not hasattr(device, "sample"):
+        return None
+    try:
+        sample = device.sample
+    except Exception:
+        return None
+    if sample is None:
+        return False
+    path = getattr(sample, "file_path", None)
+    return bool(path) if path is not None else True
 
 
 def _simpler_sample_name(track):
