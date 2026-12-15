@@ -39,6 +39,7 @@ namespace dovaky::sampler
         bool noisePostFilter = false;
 
         static constexpr float minFilterHz = 20.0f, maxFilterHz = 20000.0f;
+        static constexpr float minVolumeDb = -60.0f;   // tout en bas : -inf (silence)
         bool hpfOn() const { return hpfHz > minFilterHz * 1.001f; }
         bool lpfOn() const { return lpfHz < maxFilterHz * 0.999f; }
     };

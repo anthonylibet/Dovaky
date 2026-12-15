@@ -63,8 +63,12 @@ namespace dovaky
         randomKitButton.setLabel ("Random kit");
         randomKitButton.onClick = [this] { processor.randomKit(); updateAllStyle(); };
         addAndMakeVisible (randomKitButton);
-        previousKitButton.onClick = [this] { processor.restorePreviousKit(); updateAllStyle(); };
-        addAndMakeVisible (previousKitButton);
+        undoButton.setTooltip (juce::String::fromUTF8 ("Undo (steps, sounds, settings, Random kit\u2026)"));
+        redoButton.setTooltip ("Redo");
+        undoButton.onClick = [this] { undo(); };
+        redoButton.onClick = [this] { redo(); };
+        addAndMakeVisible (undoButton);
+        addAndMakeVisible (redoButton);
         allStyleBox.onOpen = [this] { openAllStylePicker(); };
         addAndMakeVisible (allStyleBox);
 
@@ -362,7 +366,6 @@ namespace dovaky
             allStyleBox.setText (label, juce::dontSendNotification);
         allStyleBox.setTooltip (mixed ? fr ("Tracks have different styles. Click to give one or several styles to every track")
                                       : fr ("Style of every track. Click to change it for all tracks at once"));
-        previousKitButton.setEnabled (processor.canRestorePreviousKit());
     }
 
     void DovakyBeatEditor::openAllStylePicker()
@@ -467,8 +470,38 @@ namespace dovaky
             unlinkButton.setTooltip (tip);
     }
 
+    void DovakyBeatEditor::undo()
+    {
+        processor.undo();
+        refreshAll();
+    }
+
+    void DovakyBeatEditor::redo()
+    {
+        processor.redo();
+        refreshAll();
+    }
+
+    bool DovakyBeatEditor::keyPressed (const juce::KeyPress& key)
+    {
+        if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
+        {
+            undo();
+            return true;
+        }
+        if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)
+            || key == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0))
+        {
+            redo();
+            return true;
+        }
+        return false;
+    }
+
     void DovakyBeatEditor::timerCallback()
     {
+        undoButton.setEnabled (processor.canUndo());
+        redoButton.setEnabled (processor.canRedo());
         updateLinkButton();
         updateLoopLength();
         updateKeyStatus();
@@ -556,6 +589,10 @@ namespace dovaky
         auto header = r.removeFromTop (40);
         header.removeFromLeft (180);
         settingsButton.setBounds (header.removeFromRight (100).reduced (0, 4));
+        header.removeFromRight (12);
+        redoButton.setBounds (header.removeFromRight (32).reduced (0, 4));
+        header.removeFromRight (2);
+        undoButton.setBounds (header.removeFromRight (32).reduced (0, 4));
         header.removeFromRight (16);
         keyStatus.setBounds (header.removeFromRight (120));
         header.removeFromRight (6);
@@ -564,8 +601,6 @@ namespace dovaky
         keyLabel.setBounds (header.removeFromRight (36));
         header.removeFromRight (16);
         randomKitButton.setBounds (header.removeFromRight (130).reduced (0, 4));
-        header.removeFromRight (6);
-        previousKitButton.setBounds (header.removeFromRight (40).reduced (0, 4));
         header.removeFromRight (14);
         allStyleBox.setBounds (header.removeFromRight (170).reduced (0, 4));
         header.removeFromRight (8);

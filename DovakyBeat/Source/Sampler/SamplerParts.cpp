@@ -98,7 +98,7 @@ namespace dovaky::sampler
         for (int i = 0; i < 3; ++i)
             if (! same (tonalEq[i], o.tonalEq[i]) || ! same (noiseEq[i], o.noiseEq[i]))
                 return false;
-        return on == o.on && same (tonalDb, o.tonalDb) && same (noiseDb, o.noiseDb);
+        return on == o.on && tonalSolo == o.tonalSolo && noiseSolo == o.noiseSolo && same (tonalDb, o.tonalDb) && same (noiseDb, o.noiseDb);
     }
 
     bool PartsSettings::isNeutral() const
@@ -106,7 +106,7 @@ namespace dovaky::sampler
         for (int i = 0; i < 3; ++i)
             if (! isZero (tonalEq[i]) || ! isZero (noiseEq[i]))
                 return false;
-        return std::abs (tonalDb) < 0.01f && std::abs (noiseDb) < 0.01f;
+        return tonalSolo == noiseSolo && std::abs (tonalDb) < 0.01f && std::abs (noiseDb) < 0.01f;
     }
 
     SeparatedParts separateParts (const SampleData& sample)
@@ -256,7 +256,8 @@ namespace dovaky::sampler
         out->buffer.setSize (channels, frames);
 
         auto gainOf = [] (float db) { return db <= PartsSettings::muteDb + 0.01f ? 0.0 : std::pow (10.0, db / 20.0); };
-        const double gT = gainOf (settings.tonalDb), gN = gainOf (settings.noiseDb);
+        const bool onlyTonal = settings.tonalSolo && ! settings.noiseSolo, onlyNoise = settings.noiseSolo && ! settings.tonalSolo;
+        const double gT = onlyNoise ? 0.0 : gainOf (settings.tonalDb), gN = onlyTonal ? 0.0 : gainOf (settings.noiseDb);
         const bool eqT = ! (isZero (settings.tonalEq[0]) && isZero (settings.tonalEq[1]) && isZero (settings.tonalEq[2]));
         const bool eqN = ! (isZero (settings.noiseEq[0]) && isZero (settings.noiseEq[1]) && isZero (settings.noiseEq[2]));
         for (int ch = 0; ch < channels; ++ch)

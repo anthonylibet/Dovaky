@@ -9,7 +9,8 @@ namespace dovaky::sampler
     /** Forme d'onde haute definition du son et son enveloppe, qu'on regle directement sur la courbe :
         debut, attaque, decay / sustain, fin (duree) puis release, et en mode Gate le relachement d'une note d'exemple.
         Les losanges se tirent vers le haut / le bas pour courber chaque segment (double-clic : droit).
-        Molette : zoom (autour de la souris) ; Maj + molette : defiler. Aimant : debut et fin sur un passage a zero. */
+        Molette : zoom (autour de la souris) ; Maj + molette : defiler ; la vue ne zoome jamais toute seule.
+        Snap : debut et fin sur un passage a zero. */
     class EnvelopeView : public juce::Component, public juce::SettableTooltipClient
     {
     public:
@@ -76,7 +77,7 @@ namespace dovaky::sampler
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
-        void zoomToFit() { zoomStart = zoomLength = 0.0; fit.setEnabled (false); repaint(); }
+        void zoomToFit() { zoomStart = zoomLength = 0.0; repaint(); }
         bool isZoomed() const { return zoomLength > 0.0; }
         /** Le debut sur le passage a zero le plus proche (quand l'aimant s'allume). */
         void snapStartToZero();
@@ -112,17 +113,25 @@ namespace dovaky::sampler
         mutable Voice voice;                 // la note racine, configuree comme le moteur
         mutable Peaks peaks;
         Handle hover = Handle::none, dragging = Handle::none;
-        double frozenTotal = 0.0;            // la vue ne bouge pas pendant un reglage
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
         bool pitchView = false;
-        float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // l'echelle des notes ne bouge pas pendant un reglage
+        mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir
         mutable std::vector<PitchPoint> track;
         mutable const SampleData* trackedSample = nullptr;
         double noteOffMs = -1.0;             // mode Gate : note d'exemple (ms ; < 0 : automatique)
         float curveAtDown = 0.0f;
         juce::String dragText;
-        juce::TextButton zoomOut { "-" }, zoomIn { "+" }, fit { "Fit" }, zeroSnap { "Zero" }, ampButton { "Amp" }, pitchButton { "Pitch" };
+        juce::TextButton zeroSnap { "Snap" }, ampButton { "Amp" }, pitchButton { "Pitch" };
+    };
+
+    /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages). */
+    class SamplerLook : public DovakyLook
+    {
+    public:
+        juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
+        juce::Font getComboBoxFont (juce::ComboBox&) override;
+        juce::Label* createSliderTextBox (juce::Slider&) override;
     };
 
     /** Petit potard : nom au-dessus, valeur en dessous, relie a un parametre. */
@@ -150,6 +159,7 @@ namespace dovaky::sampler
         void filesDropped (const juce::StringArray& files, int, int) override;
         void fileDragEnter (const juce::StringArray&, int, int) override { dragHover = true; repaint(); }
         void fileDragExit (const juce::StringArray&) override { dragHover = false; repaint(); }
+        bool keyPressed (const juce::KeyPress&) override;
 
         /** Tout ce qui vient de la bibliotheque (nom, position, styles, boutons) : apres un changement. */
         void refreshBrowser();
@@ -169,10 +179,16 @@ namespace dovaky::sampler
         void openStylePicker();
         void openFilter();
         void layoutKnobs (juce::Rectangle<int>& row, const juce::String& title, std::initializer_list<const char*> ids,
-                          int extraWidth = 0);
+                          int extraWidth = 0, int width = 60);
+        /** Section ouverte sous les potards (une a la fois ; la meme : refermee) et clavier. */
+        void showSection (int section);
+        void showKeyboard (bool on);
+        int idealHeight() const;
+        void undo();
+        void redo();
 
         SamplerProcessor& processor;
-        DovakyLook look;
+        SamplerLook look;
         juce::TooltipWindow tooltips { this, 600 };
 
         juce::Label title, position, status, lengthLabel;
@@ -194,7 +210,13 @@ namespace dovaky::sampler
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
-        juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, partsOn { "On" };
+        juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, partsOn { "On" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
+        std::array<juce::TextButton, 3> sectionTabs;
+        juce::TextButton keysButton { "Keys" };
+        juce::Slider volumeA, volumeB;   // volumes de A et B, toujours sous la main
+        juce::Label volumeALabel, volumeBLabel;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAAttachment, volumeBAttachment;
+        IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
         juce::MidiKeyboardComponent keyboard;
         std::unique_ptr<juce::FileChooser> chooser;
 

@@ -10,6 +10,7 @@
 #include "MidiClip.h"
 #include "Favourites.h"
 #include "SoundBrowser.h"
+#include "UndoHistory.h"
 
 namespace dovaky
 {
@@ -99,8 +100,13 @@ namespace dovaky
         void randomSample (int lane);
         void randomKit();                            // nouveaux sons pour les pistes non verrouillees
         /** Kit precedent : chaque Random kit (ou style de toutes les pistes) garde le kit d'avant. */
-        bool canRestorePreviousKit() const { return ! kitHistory.empty(); }
-        void restorePreviousKit();
+        // ---- annuler / retablir (pistes, sons, pas, FX, reglages ; pas les liens Ableton ni les favoris)
+        bool canUndo() const { return history.canUndo(); }
+        bool canRedo() const { return history.canRedo(); }
+        void undo();
+        void redo();
+        /** Note l'etat dans l'historique (minuteur ; busy : souris enfoncee, le geste n'est pas fini). */
+        void pollHistory (bool busy);
         void preview (int lane) { lanes[(size_t) lane].previewRequest = true; }
 
         int getCategory (int lane) const { return lanes[(size_t) lane].category; }
@@ -270,9 +276,10 @@ namespace dovaky
         void updateMidiRoot (int lane);
         double lastLaneBlockEndPpq = -1.0;        // thread audio : saut de la tete de lecture (notes MIDI)
 
-        struct KitSnapshot { std::array<juce::File, numLanes> files; std::array<bool, numLanes> loops {}; };
-        std::vector<KitSnapshot> kitHistory;               // thread message, le plus recent a la fin
-        static constexpr size_t maxKitHistory = 30;
+        std::unique_ptr<juce::XmlElement> createStateXml (bool withLinksAndFavourites);
+        void applyStateXml (const juce::XmlElement&, bool undoing);
+        juce::String captureSnapshot();
+        UndoHistory<juce::String> history;
         juce::String allStyle;                               // dernier style choisi pour toutes les pistes
         std::array<juce::String, numLanes> allStyleApplied;  // ce que chaque piste en a garde
         /** Sons proposes pour une piste (categorie, style, filtre, et pack si "meme pack"). */

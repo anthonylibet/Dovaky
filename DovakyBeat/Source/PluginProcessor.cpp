@@ -976,21 +976,6 @@ namespace dovaky
 
     void DovakyBeatProcessor::randomKit()
     {
-        KitSnapshot before;
-        bool anySound = false;
-        for (int l = 0; l < numLanes; ++l)
-        {
-            before.files[(size_t) l] = lanes[(size_t) l].file;
-            before.loops[(size_t) l] = lanes[(size_t) l].isLoop();
-            anySound = anySound || before.files[(size_t) l] != juce::File();
-        }
-        if (anySound)   // premier kit au lancement : rien a retrouver
-        {
-            kitHistory.push_back (before);
-            if (kitHistory.size() > maxKitHistory)
-                kitHistory.erase (kitHistory.begin());
-        }
-
         for (int l = 0; l < numLanes; ++l)
         {
             bool used = l < 3;
@@ -1000,24 +985,6 @@ namespace dovaky
             if (! lanes[(size_t) l].locked && (used || lanes[(size_t) l].file == juce::File()))
                 randomSample (l);
         }
-    }
-
-    void DovakyBeatProcessor::restorePreviousKit()
-    {
-        if (kitHistory.empty())
-            return;
-        const auto kit = kitHistory.back();
-        kitHistory.pop_back();
-        for (int l = 0; l < numLanes; ++l)
-        {
-            const auto& file = kit.files[(size_t) l];
-            // Une piste passee entre-temps de SHOT a LOOP (ou l'inverse) garde son son actuel.
-            if (file == juce::File() || file == lanes[(size_t) l].file || kit.loops[(size_t) l] != lanes[(size_t) l].isLoop())
-                continue;
-            loadSample (l, file);
-        }
-        setStatus ("Previous kit restored.");
-        sendChangeMessage();
     }
 
     void DovakyBeatProcessor::setStyleForAll (const juce::String& style)
@@ -1461,6 +1428,8 @@ namespace dovaky
         }
 
         checkPendingDrops();
+        if (autoKitDone)   // avant le premier kit : rien a annuler
+            pollHistory (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown());
 
         // Reponse du script Ableton ?
         if (pendingJob != juce::File())
@@ -1499,9 +1468,46 @@ namespace dovaky
     }
 
     //==============================================================================
+    juce::String DovakyBeatProcessor::captureSnapshot()
+    {
+        return createStateXml (false)->toString (juce::XmlElement::TextFormat().withoutHeader().singleLine());
+    }
+
+    void DovakyBeatProcessor::pollHistory (bool busy)
+    {
+        history.poll (captureSnapshot(), busy);
+    }
+
+    void DovakyBeatProcessor::undo()
+    {
+        if (const auto s = history.undo (captureSnapshot()))
+            if (const auto xml = juce::parseXML (*s))
+            {
+                applyStateXml (*xml, true);
+                setStatus ("Undo");
+            }
+    }
+
+    void DovakyBeatProcessor::redo()
+    {
+        if (const auto s = history.redo (captureSnapshot()))
+            if (const auto xml = juce::parseXML (*s))
+            {
+                applyStateXml (*xml, true);
+                setStatus ("Redo");
+            }
+    }
+
+    //==============================================================================
     void DovakyBeatProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
-        juce::XmlElement root ("DovakyBeat");
+        copyXmlToBinary (*createStateXml (true), destData);
+    }
+
+    std::unique_ptr<juce::XmlElement> DovakyBeatProcessor::createStateXml (bool withLinksAndFavourites)
+    {
+        auto xml = std::make_unique<juce::XmlElement> ("DovakyBeat");
+        auto& root = *xml;
         root.setAttribute ("version", 1);
 
         if (auto params = apvts.copyState().createXml())
@@ -1522,8 +1528,11 @@ namespace dovaky
             e->setAttribute ("rootC", lanes[(size_t) l].rootOnC);
             e->setAttribute ("sampler", lanes[(size_t) l].useSampler);
             e->setAttribute ("similarRef", lanes[(size_t) l].similarRef.getFullPathName());
-            e->setAttribute ("linkTrack", links[(size_t) l].track);
-            e->setAttribute ("linkSample", links[(size_t) l].sample);
+            if (withLinksAndFavourites)
+            {
+                e->setAttribute ("linkTrack", links[(size_t) l].track);
+                e->setAttribute ("linkSample", links[(size_t) l].sample);
+            }
             std::array<uint8_t, numSteps> laneSteps {};
             for (int s = 0; s < numSteps; ++s)
                 laneSteps[(size_t) s] = getStep (l, s);
@@ -1562,9 +1571,9 @@ namespace dovaky
             e->setAttribute ("length", f.lengthChoice);
         }
 
-        if (favouriteList.count() > 0)
+        if (withLinksAndFavourites && favouriteList.count() > 0)
             root.createNewChildElement ("Favourites")->addTextElement (favouriteList.toString());   // propres a cette instance
-        copyXmlToBinary (root, destData);
+        return xml;
     }
 
     void DovakyBeatProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -1572,15 +1581,29 @@ namespace dovaky
         auto xml = getXmlFromBinary (data, sizeInBytes);
         if (xml == nullptr || ! xml->hasTagName ("DovakyBeat"))
             return;
+        applyStateXml (*xml, false);
+        history.reset();   // un autre projet : son historique repart de zero
+    }
 
+    void DovakyBeatProcessor::applyStateXml (const juce::XmlElement& stateXml, bool undoing)
+    {
+        const auto* xml = &stateXml;
         if (auto* params = xml->getChildByName (apvts.state.getType()))
             apvts.replaceState (juce::ValueTree::fromXml (*params));
 
         autoKitDone = true;
         juce::Array<juce::File> files;
         files.resize (numLanes);
+        std::array<bool, numLanes> wasLoop {};
+        std::array<juce::File, numLanes> loadedFiles;
+        for (int l = 0; l < numLanes; ++l)
+        {
+            wasLoop[(size_t) l] = lanes[(size_t) l].isLoop() && getSample (l) != nullptr;
+            loadedFiles[(size_t) l] = getSample (l) != nullptr ? lanes[(size_t) l].file : juce::File();
+        }
 
-        favouriteList.fromString (xml->getChildByName ("Favourites") != nullptr ? xml->getChildByName ("Favourites")->getAllSubText() : juce::String());
+        if (! undoing)
+            favouriteList.fromString (xml->getChildByName ("Favourites") != nullptr ? xml->getChildByName ("Favourites")->getAllSubText() : juce::String());
         for (auto* e : xml->getChildWithTagNameIterator ("Lane"))
         {
             const int l = e->getIntAttribute ("index", -1);
@@ -1605,7 +1628,8 @@ namespace dovaky
             lanes[(size_t) l].useSampler = e->getBoolAttribute ("sampler", false);
             const auto similarRef = e->getStringAttribute ("similarRef");
             lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
-            links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
+            if (! undoing)
+                links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
             int mode = e->getBoolAttribute ("loop") ? modeLoop : modeShot;
             for (int m = 0; m < numLaneModes; ++m)
                 if (e->getStringAttribute ("mode") == laneModeName (m))
@@ -1645,21 +1669,32 @@ namespace dovaky
             f.style = e->getStringAttribute ("style");
         }
 
-        auto loadAll = [this, files, fxFiles, fxEnabled]
+        // Annuler : les sons deja charges (meme fichier, meme mode) ne sont pas relus
+        std::array<bool, numLanes> keep {};
+        std::array<bool, numFxSlots> keepFx {};
+        if (undoing)
         {
             for (int l = 0; l < numLanes; ++l)
-                if (files[l] != juce::File())
+                keep[(size_t) l] = files[l] == loadedFiles[(size_t) l] && wasLoop[(size_t) l] == lanes[(size_t) l].isLoop();
+            for (int slot = 0; slot < numFxSlots; ++slot)
+                keepFx[(size_t) slot] = fxFiles[(size_t) slot] == fx[(size_t) slot].file && getFxSample (slot) != nullptr;
+        }
+
+        auto loadAll = [this, files, fxFiles, fxEnabled, keep, keepFx]
+        {
+            for (int l = 0; l < numLanes; ++l)
+                if (files[l] != juce::File() && ! keep[(size_t) l])
                     loadSample (l, files[l]);
             for (int slot = 0; slot < numFxSlots; ++slot)
             {
-                if (fxFiles[(size_t) slot] != juce::File())
+                if (fxFiles[(size_t) slot] != juce::File() && ! keepFx[(size_t) slot])
                     loadFx (slot, fxFiles[(size_t) slot]);
                 fx[(size_t) slot].enabled = fxEnabled[(size_t) slot];
             }
             sendChangeMessage();
         };
 
-        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+        if (undoing || juce::MessageManager::getInstance()->isThisTheMessageThread())
             loadAll();
         else
             juce::MessageManager::callAsync (loadAll);

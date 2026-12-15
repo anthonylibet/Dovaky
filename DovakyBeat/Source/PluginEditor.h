@@ -57,6 +57,9 @@ namespace dovaky
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void timerCallback() override;
+        bool keyPressed (const juce::KeyPress&) override;
+        void undo();
+        void redo();
         void setBar (int bar);
         void refreshAll();
         void updateExportChips();
@@ -73,7 +76,7 @@ namespace dovaky
 
         juce::Label transport;
         IconButton randomKitButton { IconButton::Icon::dice, "New sounds (in each track's style) for every unlocked track" };
-        IconButton previousKitButton { IconButton::Icon::undo, "Back to the previous kit (before the last Random kit)" };
+        IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
         StyleBox allStyleBox;   // style de toutes les pistes
         juce::TextButton settingsButton;
         juce::Slider swing;

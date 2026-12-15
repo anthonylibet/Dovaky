@@ -212,9 +212,12 @@ namespace dovaky
             }
 
             case Icon::undo:
+            case Icon::redo:
             {
-                // fleche courbe vers la gauche : revenir en arriere
+                // fleche courbe vers la gauche : revenir en arriere (redo : la meme, retournee)
                 const float stroke = 1.9f;
+                if (icon == Icon::redo)
+                    g.addTransform (juce::AffineTransform::scale (-1.0f, 1.0f, box.getCentreX(), box.getCentreY()));
                 juce::Path arc;
                 arc.startNewSubPath (box.getX() + s * 0.2f, box.getY() + s * 0.38f);
                 arc.lineTo (box.getX() + s * 0.62f, box.getY() + s * 0.38f);

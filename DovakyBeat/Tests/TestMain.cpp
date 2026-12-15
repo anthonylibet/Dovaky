@@ -2037,7 +2037,7 @@ public:
             proc.getStyleForAll (mixed);
             expect (mixed, "une piste changee a la main : styles melanges");
 
-            beginTest ("bouton retour : kit precedent");
+            beginTest ("annuler / retablir : kit au hasard, pas, geste en cours");
             for (int l = 0; l < numLanes; ++l)
             {
                 proc.setStyle (l, {});
@@ -2045,14 +2045,55 @@ public:
             }
             const auto kickA = lib.getChildFile ("Techno Pack/Kick_01.wav"), kickB = lib.getChildFile ("Trap Pack/Kick_02.wav");
             expect (proc.loadSample (0, kickA));
-            const int before = proc.canRestorePreviousKit() ? 1 : 0;
+            for (int i = 0; i < 3; ++i)
+                proc.pollHistory (false);
             proc.randomKit();
-            expect (proc.canRestorePreviousKit());
-            expect (proc.getSampleFile (0) != kickA, "le de change le kick");
-            proc.restorePreviousKit();
-            expect (proc.getSampleFile (0) == kickA, "le kick d'avant revient");
-            if (before == 0)
-                expect (! proc.canRestorePreviousKit());
+            proc.pollHistory (false);
+            proc.pollHistory (false);
+            const auto randomKick = proc.getSampleFile (0);
+            expect (randomKick != kickA, "le de change le kick");
+            expect (proc.canUndo());
+            expect (! proc.canRedo());
+            proc.undo();
+            expect (proc.getSampleFile (0) == kickA, "Annuler : le kick d'avant revient");
+            expect (proc.canRedo());
+            proc.redo();
+            expect (proc.getSampleFile (0) == randomKick, "Retablir : le kick tire au hasard revient");
+            proc.pollHistory (false);
+            proc.pollHistory (false);
+
+            // Un pas ajoute puis annule (meme sans attendre que l'historique l'ait note)
+            const auto stepBefore = proc.getStep (1, 5);
+            proc.setStep (1, 5, stepBefore == stepOff ? (uint8_t) stepOn : (uint8_t) stepOff);
+            proc.undo();
+            expectEquals ((int) proc.getStep (1, 5), (int) stepBefore);
+            expect (proc.getSampleFile (0) == randomKick, "annuler le pas ne change pas le son");
+            proc.pollHistory (false);
+            proc.pollHistory (false);
+
+            // Souris enfoncee : pas de pas note tant que le geste n'est pas fini, puis un seul
+            proc.setStep (2, 7, stepOff);
+            proc.setStep (2, 8, stepOff);
+            for (int i = 0; i < 3; ++i)
+                proc.pollHistory (false);
+            proc.setStep (2, 7, stepOn);
+            proc.pollHistory (true);
+            proc.setStep (2, 8, stepOn);
+            proc.pollHistory (true);
+            proc.pollHistory (true);
+            proc.pollHistory (false);
+            proc.undo();
+            expectEquals ((int) proc.getStep (2, 7), (int) stepOff);
+            expectEquals ((int) proc.getStep (2, 8), (int) stepOff);
+            expect (proc.getSampleFile (0) == randomKick);
+            // Un nouveau changement apres Annuler : plus rien a retablir
+            proc.pollHistory (false);
+            proc.pollHistory (false);
+            proc.pollHistory (false);
+            proc.setStep (3, 1, stepOn);
+            proc.pollHistory (false);
+            proc.pollHistory (false);
+            expect (! proc.canRedo());
             ignoreUnused (kickB);
             db.removeFolder (lib);
         }
@@ -3596,6 +3637,10 @@ struct SamplerTests : public juce::UnitTest
             SamplerProcessor p;
             expect (p.loadLibrarySample (wav));
             p.setZeroSnap (false);
+            {
+                auto* oneShotMode = p.apvts.getParameter (ids::mode);   // Gate par defaut : d'abord le One-shot
+                oneShotMode->setValueNotifyingHost (oneShotMode->convertTo0to1 (0.0f));
+            }
             EnvelopeView view (p);
             view.setSize (800, 300);
             using H = EnvelopeView::Handle;
@@ -3905,6 +3950,85 @@ struct SamplerTests : public juce::UnitTest
             mixed = mixParts (parts, ps);
             expect (db (energy (mixed->buffer, 4800, n - 4800, true), energy (parts.noise->buffer, 4800, n - 4800, true)) > 6.0,
                     "les aigus du bruit montent");
+
+            // Solo : une seule partie, meme si l'autre est plus forte ; les deux en solo = comme sans solo
+            ps = PartsSettings();
+            ps.on = true;
+            ps.noiseSolo = true;
+            ps.noiseDb = 6.0f;
+            expect (! ps.isNeutral());
+            mixed = mixParts (parts, ps);
+            worst = 0.0f;
+            for (int i = 0; i < n; ++i)
+                worst = juce::jmax (worst, std::abs (mixed->buffer.getSample (0, i) - 2.0f * parts.noise->buffer.getSample (0, i)));
+            expect (worst < 0.01f, "solo bruit : seulement la partie bruit");
+            ps = PartsSettings();
+            ps.on = true;
+            ps.tonalSolo = ps.noiseSolo = true;
+            expect (ps.isNeutral(), "les deux en solo : le son d'origine");
+        }
+
+        beginTest ("Sampler : reglages par defaut, volume -inf, interface et annuler / retablir");
+        {
+            SamplerProcessor p;
+            expect (! p.isLayerOn(), "le layer B est coupe par defaut");
+            expectEquals (juce::roundToInt (p.apvts.getRawParameterValue (ids::mode)->load()), 1, "Gate par defaut");
+            auto* volume = p.apvts.getParameter (ids::volume);
+            expectEquals (volume->getText (0.0f, 8), juce::String ("-inf"));
+            Settings st;
+            st.volumeDb = Settings::minVolumeDb;
+            expectEquals (Engine::gainFor (1.0f, st), 0.0f, "tout en bas : silence");
+            st.volumeDb = Settings::minVolumeDb + 1.0f;
+            expectGreaterThan (Engine::gainFor (1.0f, st), 0.0f);
+
+            // Sections et clavier caches par defaut, gardes dans le projet
+            expectEquals (p.getShownSection(), -1);
+            expect (! p.isKeyboardShown());
+            p.setShownSection (SamplerProcessor::noiseSection);
+            p.setKeyboardShown (true);
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            expectEquals (q.getShownSection(), (int) SamplerProcessor::noiseSection);
+            expect (q.isKeyboardShown());
+            expect (! q.canUndo(), "un projet ouvert : rien a annuler");
+
+            // Annuler / retablir : un reglage, puis le son
+            expect (p.loadLibrarySample (wav));
+            for (int i = 0; i < 3; ++i)
+                p.pollHistory (false);
+            const auto first = p.getSample();
+            auto* attack = p.apvts.getParameter (ids::attack);
+            const float attackBefore = attack->getValue();
+            attack->setValueNotifyingHost (0.5f);
+            p.pollHistory (true);    // potard encore tenu : rien de note
+            p.pollHistory (true);
+            p.pollHistory (false);
+            expect (p.canUndo());
+            const auto otherWav = dir.getChildFile ("Undo_Other.wav");
+            {
+                juce::AudioBuffer<float> b (1, 12000);
+                for (int i = 0; i < 12000; ++i)
+                    b.setSample (0, i, 0.3f * (float) std::sin (i * 0.02));
+                writeWav (otherWav, b, 48000.0);
+            }
+            expect (p.loadSampleFile (otherWav));
+            const auto second = p.getSample();
+            p.pollHistory (false);
+            p.pollHistory (false);
+            p.undo();
+            expect (p.getSample() == first, "Annuler : le son revient");
+            expectWithinAbsoluteError (attack->getValue(), 0.5f, 1.0e-4f, "le reglage d'apres reste");
+            p.undo();
+            expectWithinAbsoluteError (attack->getValue(), attackBefore, 1.0e-4f, "Annuler encore : le reglage d'avant");
+            expect (p.canRedo());
+            p.redo();
+            expectWithinAbsoluteError (attack->getValue(), 0.5f, 1.0e-4f, "Retablir");
+            p.redo();
+            expect (p.getSample() == second);
+            expect (p.getSampleFile() == otherWav);
+            expect (! p.canRedo());
         }
 
         beginTest ("Layer : un deuxieme son complet joue par les memes notes");
@@ -4264,6 +4388,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
         proc.setEditLayer (0);
         if (auto* param = proc.apvts.getParameter (sampler::ids::layer))
             param->setValueNotifyingHost (1.0f);
+        proc.setShownSection (sampler::SamplerProcessor::partsSection);   // une section ouverte (les autres : onglets)
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());

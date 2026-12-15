@@ -242,6 +242,8 @@ namespace dovaky::sampler
 
     float Engine::gainFor (float velocity, const Settings& s)
     {
+        if (s.volumeDb <= Settings::minVolumeDb + 0.005f)
+            return 0.0f;   // -inf
         const float v = juce::jlimit (0.0f, 1.0f, velocity), sensitivity = juce::jlimit (0.0f, 1.0f, s.velocity);
         return juce::Decibels::decibelsToGain (s.volumeDb, -100.0f) * ((1.0f - sensitivity) + sensitivity * v);
     }

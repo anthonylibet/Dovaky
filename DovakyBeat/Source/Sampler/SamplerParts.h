@@ -22,6 +22,7 @@ namespace dovaky::sampler
         float tonalDb = 0.0f, noiseDb = 0.0f;       // -60 : coupe
         float tonalEq[3] { 0.0f, 0.0f, 0.0f };       // dB : graves, mediums, aigus
         float noiseEq[3] { 0.0f, 0.0f, 0.0f };
+        bool tonalSolo = false, noiseSolo = false;   // n'entendre qu'une partie (les deux : comme sans solo)
 
         static constexpr float muteDb = -60.0f;
         /** Tout a 0 dB (a l'arrondi pres) : le son d'origine, sans rien calculer. */

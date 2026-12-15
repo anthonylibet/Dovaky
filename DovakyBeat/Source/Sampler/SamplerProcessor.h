@@ -5,6 +5,7 @@
 #include "SamplerParts.h"
 #include "../SoundBrowser.h"
 #include "../TypeColours.h"
+#include "../UndoHistory.h"
 
 namespace dovaky::sampler
 {
@@ -60,6 +61,8 @@ namespace dovaky::sampler
         inline constexpr const char* noiseLow = "nlow";
         inline constexpr const char* noiseMid = "nmid";
         inline constexpr const char* noiseHigh = "nhigh";
+        inline constexpr const char* tonalSolo = "tsolo";
+        inline constexpr const char* noiseSolo = "nsolo";
         // Layer : un deuxieme son complet (parametres "b_..."), joue par les memes notes
         inline constexpr const char* layer = "layer";
     }
@@ -172,6 +175,20 @@ namespace dovaky::sampler
         /** Aimant : le debut et la fin se posent sur le passage a zero le plus proche (pas de clic). */
         bool isZeroSnap() const { return zeroSnap; }
         void setZeroSnap (bool on) { zeroSnap = on; changed(); }
+        /** Interface : section ouverte sous les potards (-1 aucune, sinon Section) et clavier affiche. */
+        enum Section { filterSection = 0, noiseSection, partsSection, numSections };
+        int getShownSection() const { return shownSection; }
+        void setShownSection (int s) { shownSection = juce::jlimit (-1, numSections - 1, s); }
+        bool isKeyboardShown() const { return keyboardShown; }
+        void setKeyboardShown (bool on) { keyboardShown = on; }
+
+        // ---- annuler / retablir (reglages, sons, recherche ; pas les favoris ni l'affichage)
+        bool canUndo() const { return history.canUndo(); }
+        bool canRedo() const { return history.canRedo(); }
+        void undo();
+        void redo();
+        /** Note l'etat dans l'historique (minuteur ; busy : souris enfoncee, le geste n'est pas fini). */
+        void pollHistory (bool busy);
 
         SoundQuery currentQuery() const;
         juce::String getPack();
@@ -236,7 +253,33 @@ namespace dovaky::sampler
         void setParam (const char* id, float value);
         bool applyPatchToA (const juce::var& patch);
 
+        /** Ce qu'Annuler remet : les parametres et, pour chaque son, le sample et sa recherche. */
+        struct LayerSnapshot
+        {
+            SampleData::Ptr sample;
+            juce::File sampleFile, similarRef;
+            juce::String soundName, style, filter;
+            juce::Colour colour;
+            bool colourFromPatch = false, samePack = false, favouritesOnly = false, rootOnC = false;
+            int category = 0, recentChoice = 0;
+            float detectedPitch = -1.0f;
+            bool operator== (const LayerSnapshot&) const;
+        };
+        struct Snapshot
+        {
+            juce::ValueTree params;
+            std::array<LayerSnapshot, numLayers> layers;
+            bool zeroSnap = true;
+            bool operator== (const Snapshot& o) const
+            {
+                return zeroSnap == o.zeroSnap && layers == o.layers && params.isEquivalentTo (o.params);
+            }
+        };
+        Snapshot captureSnapshot();
+        void restoreSnapshot (const Snapshot&);
+
         std::array<Layer, numLayers> layers;
+        UndoHistory<Snapshot> history;
         int editLayer = 0;
         bool layerWasOn = false;
         juce::AudioFormatManager formats;
@@ -252,6 +295,8 @@ namespace dovaky::sampler
         std::unique_ptr<juce::SharedResourcePointer<SamplerLibrary>> library;
         SampleDatabase* database = nullptr;
         bool zeroSnap = true;
+        int shownSection = -1;
+        bool keyboardShown = false;
         FavouriteList favourites;
         juce::Random random;
 
