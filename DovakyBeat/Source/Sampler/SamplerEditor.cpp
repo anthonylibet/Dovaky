@@ -8,8 +8,9 @@ namespace dovaky::sampler
     namespace
     {
         constexpr int knobWidth = 60;
-        /** Durees proposees par le sampler (1/8T, 1/8. et 1 bar restent possibles via Dovaky Beat, sans bouton). */
-        bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7; }
+        /** Durees proposees par le sampler (1/8T, 1/8. et 1 bar restent possibles via Dovaky Beat, sans bouton ;
+            la duree libre se regle en tirant la fin sur la courbe). */
+        bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7 && choice != freeLengthChoice; }
         constexpr float handleRadius = 5.0f, curveRadius = 4.5f, lineGrab = 5.0f, pointGrab = 10.0f;
         constexpr float headerHeight = 22.0f;
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
@@ -23,8 +24,10 @@ namespace dovaky::sampler
 
     namespace layout
     {
-        constexpr int width = 820, margin = 12, row1 = 30, row2 = 28, curveHeight = 205, mainBlock = 136,
-                      sectionBar = 26, panel = 112, keys = 72, gap = 8;
+        // Bloc de la courbe (forme d'onde + potards dessous), puis les onglets a gauche et le jeu (duree, mode, voix) a droite
+        constexpr int width = 720, margin = 12, row1 = 30, row2 = 28, curveHeight = 190, controls = 68, bottom = 138,
+                      playWidth = 262, gap = 8, cell = 56;
+        constexpr int height = margin + 3 + row1 + 6 + row2 + gap + curveHeight + controls + 8 + gap + bottom + margin;
     }
 
         String curveText (float value)
@@ -82,9 +85,8 @@ namespace dovaky::sampler
     {
         auto top = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
         zeroSnap.setBounds (top.removeFromRight (44));
-        top.removeFromRight (8);
-        pitchButton.setBounds (top.removeFromRight (44));
-        ampButton.setBounds (top.removeFromRight (40));
+        ampButton.setBounds (top.removeFromLeft (44));
+        pitchButton.setBounds (top.removeFromLeft (50));
     }
 
     void EnvelopeView::setPitchView (bool on)
@@ -1023,35 +1025,16 @@ namespace dovaky::sampler
                     g.fillRect (geo.xForSource (pos) - 0.5f, area.getY(), 1.5f, area.getHeight());
         }
 
-        // Infos (a gauche des boutons)
-        const auto s = processor.currentSettings();
+        // Entre AMP / PITCH et Snap : les messages du sampler (et le zoom)
         auto header = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
-        header.setRight (ampButton.getX() - 10);
-        g.setFont (FontOptions (12.0f));
+        header.setLeft (pitchButton.getRight() + 12);
+        header.setRight (zeroSnap.getX() - 10);
+        g.setFont (FontOptions (11.5f));
         g.setColour (colours::textDim);
-        String left;
-        if (pitchView)
-        {
-            const float pitch = processor.getDetectedPitch();
-            left = fr ("Pitch of the sample: ") + (pitch >= 0.0f ? MidiMessage::getMidiNoteName (roundToInt (pitch), true, true, 3)
-                                                                   + " " + (roundToInt ((pitch - (float) roundToInt (pitch)) * 100.0f) >= 0 ? "+" : "")
-                                                                   + String (roundToInt ((pitch - (float) roundToInt (pitch)) * 100.0f)) + " ct"
-                                                                 : String ("unknown"))
-                 + fr ("  ·  grey: the file, colour: what the root note plays");
-        }
-        else
-        {
-            left = s.gate ? fr ("Gate: the end of the note (or of the length) starts the release (") + msText (s.releaseMs) + ")"
-                          : fr ("One-shot: the length plays, then the release (") + msText (s.releaseMs) + ")";
-        }
-        const double heardMs = (geo.releaseEnd >= 0.0 ? jmin (geo.releaseEnd, geo.heardForSource (sample->buffer.getNumSamples()))
-                                                      : geo.end) / geo.rate * 1000.0;
-        String info = fr ("Heard ") + msText (heardMs) + fr ("  ·  ") + String (sample->lengthSeconds(), 2) + " s";
+        String info = processor.getStatus();
         if (isZoomed())
-            info << fr ("  ·  ×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
-        const int infoWidth = GlyphArrangement::getStringWidthInt (Font (FontOptions (12.0f)), info) + 8;
-        g.drawText (left, header.withTrimmedRight (infoWidth), Justification::centredLeft, true);
-        g.drawText (info, header, Justification::centredRight);
+            info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
+        g.drawText (info, header, Justification::centredLeft, true);
 
         if (dragText.isNotEmpty())
         {
@@ -1086,10 +1069,6 @@ namespace dovaky::sampler
         position.setColour (Label::textColourId, colours::textDim);
         position.setJustificationType (Justification::centredRight);
         addAndMakeVisible (position);
-        status.setFont (FontOptions (11.0f));
-        status.setColour (Label::textColourId, colours::textDim);
-        status.setMinimumHorizontalScale (0.7f);
-        addAndMakeVisible (status);
 
         // Choix du son : comme une piste de Dovaky Beat
         for (int c = 0; c < numCategories; ++c)
@@ -1139,20 +1118,9 @@ namespace dovaky::sampler
             auto& b = lengthButtons[(size_t) c];
             b.setButtonText (String::fromUTF8 (lengthChoiceName (c)));
             b.setColour (TextButton::textColourOnId, Colours::black);
-            b.setTooltip (c == fullLengthChoice ? String ("Play the whole sample")
-                        : c == freeLengthChoice ? String ("Free length in milliseconds (drag the end on the curve)")
+            b.setTooltip (c == fullLengthChoice ? String ("Play the whole sample (drag the end of the curve for a free length)")
                                                 : "Cut the sound after a " + String::fromUTF8 (lengthChoiceName (c)) + " note (follows the tempo)");
-            b.onClick = [this, c]
-            {
-                if (c == freeLengthChoice)
-                {
-                    // On garde la duree entendue : passer en libre ne change pas le son
-                    const auto g = envelope.computeGeometry();
-                    if (auto* param = processor.apvts.getParameter (processor.pid (ids::lengthMs)))
-                        param->setValueNotifyingHost (param->convertTo0to1 ((float) jlimit (5.0, 10000.0, g.end / g.rate * 1000.0)));
-                }
-                setChoice (ids::length, c);
-            };
+            b.onClick = [this, c] { setChoice (ids::length, c); };
             addChildComponent (b);
             b.setVisible (lengthShown (c));
         }
@@ -1168,48 +1136,53 @@ namespace dovaky::sampler
         setupToggle (gate, ids::mode, 1, "The end of the MIDI note starts the release (or the end of the length, if it comes first)");
         setupToggle (mono, ids::voices, 0, "Each note cuts the previous one (like a Dovaky Beat track)");
         setupToggle (poly, ids::voices, 1, "Several notes at once (chords)");
+        // Selecteurs facon iOS : un fond clair commun, le choix en couleur
+        for (auto& b : lengthButtons)
+            b.setColour (TextButton::buttonColourId, Colours::transparentBlack);
+        for (auto* b : { &oneShot, &gate, &mono, &poly })
+            b->setColour (TextButton::buttonColourId, Colours::transparentBlack);
 
         addKnob (ids::start, "Start", "Start of the sound in the sample (ms)");
         addKnob (ids::attack, "Attack", "Rise at the start of the note (ms)");
         addKnob (ids::decay, "Decay", "After the attack: fall to the sustain level (ms)");
         addKnob (ids::sustain, "Sustain", "Level held after the decay");
-        addKnob (ids::lengthMs, "Free ms", "Length of the sound in milliseconds (switches Length to Free)");
         addKnob (ids::release, "Release", "Fade after the end of the length, or of the note in Gate (ms)");
-        addKnob (ids::pitchEnv, "Pitch env", "Pitch at the start of the note, back to normal over the time (semitones; "
+        addKnob (ids::pitchEnv, "Amount", "Pitch at the start of the note, back to normal over the time (semitones; "
                                              "e.g. +12 for the drop of an 808, +24 short for the punch of a kick). Edit it in the Pitch view");
-        addKnob (ids::pitchTime, "Pitch time", "Time for the pitch envelope to come back to the note (ms)");
+        addKnob (ids::pitchTime, "Time", "Time for the pitch envelope to come back to the note (ms)");
         addKnob (ids::glide, "Glide", "Mono: a note played while the previous one is held slides to its pitch (ms; 0: off)");
-        addKnob (ids::root, "Root", "Note that plays the sample at its own pitch");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
         addKnob (ids::volume, "Volume", "Volume (dB)");
         addKnob (ids::velocity, "Velocity", "How much of the volume follows the velocity");
-        addKnob (ids::hpf, "Low cut", "High-pass filter: removes the lows under this frequency (follows the notes; left end: off)");
+        addKnob (ids::hpf, "Freq", "Low cut: high-pass filter: removes the lows under this frequency (follows the notes; left end: off)");
         addKnob (ids::hpfRes, "Res", "Resonance of the low cut");
-        addKnob (ids::lpf, "High cut", "Low-pass filter: removes the highs above this frequency (follows the notes; right end: off)");
+        addKnob (ids::lpf, "Freq", "High cut: low-pass filter: removes the highs above this frequency (follows the notes; right end: off)");
         addKnob (ids::lpfRes, "Res", "Resonance of the high cut");
-        addKnob (ids::keyTrack, "Key", "How much the filter frequencies follow the notes (100 %: one octave up = twice the frequency, from the root note)");
-        addKnob (ids::noise, "Noise", "White noise that follows the volume of the sound (e.g. more snap on a snare)");
+        addKnob (ids::keyTrack, "Key track", "How much the filter frequencies follow the notes (100 %: one octave up = twice the frequency, from the root note)");
+        addKnob (ids::noise, "Amount", "White noise that follows the volume of the sound (e.g. more snap on a snare)");
         addKnob (ids::noiseColour, "Colour", "Colour of the noise: dark (left) or bright (right)");
         addKnob (ids::noiseBass, "Bass follow", "How much the lows of the sound count for the volume the noise follows "
                                          "(0 %: only above ~250 Hz, the noise follows the crack and not the body)");
-        addKnob (ids::tonalLevel, "Tonal", "Volume of the tonal part (notes, resonances, the ring of a drum)");
+        addKnob (ids::tonalLevel, "Level", "Volume of the tonal part (notes, resonances, the ring of a drum)");
         addKnob (ids::tonalLow, "Low", "Tonal part: lows (200 Hz)");
         addKnob (ids::tonalMid, "Mid", "Tonal part: mids (1.5 kHz)");
         addKnob (ids::tonalHigh, "High", "Tonal part: highs (6 kHz)");
-        addKnob (ids::noiseLevel, "Noisy", "Volume of the noise part (breath, wires of a snare, clicks)");
+        addKnob (ids::noiseLevel, "Level", "Volume of the noise part (breath, wires of a snare, clicks)");
         addKnob (ids::noiseLow, "Low", "Noise part: lows (200 Hz)");
         addKnob (ids::noiseMid, "Mid", "Noise part: mids (1.5 kHz)");
         addKnob (ids::noiseHigh, "High", "Noise part: highs (6 kHz)");
         setupToggle (preFilter, ids::noiseRoute, 0, "The noise goes through the filter");
         setupToggle (postFilter, ids::noiseRoute, 1, "The noise is added after the filter");
-        preFilter.setConnectedEdges (Button::ConnectedOnRight);
-        postFilter.setConnectedEdges (Button::ConnectedOnLeft);
-        partsOn.setTooltip ("Split the sound into its tonal part and its noise part (computed when you switch it on), "
-                            "each with its volume and EQ");
-        partsOn.setColour (TextButton::textColourOnId, Colours::black);
-        partsOn.onClick = [this] { setChoice (ids::parts, partsOn.getToggleState() ? 0 : 1); };
-        addAndMakeVisible (partsOn);
+        // Les EQ des parties : petits faders verticaux depuis 0 dB
+        for (auto* id : { ids::tonalLow, ids::tonalMid, ids::tonalHigh, ids::noiseLow, ids::noiseMid, ids::noiseHigh })
+        {
+            auto& sl = knob (id).slider;
+            sl.setSliderStyle (Slider::LinearVertical);
+            sl.setName ("eq");
+            sl.setTextBoxStyle (Slider::TextBoxBelow, false, 44, 14);
+            sl.setDoubleClickReturnValue (true, 0.0);
+        }
 
         // Les deux sons : A et le layer B (joue par les memes notes)
         for (auto* b : { &layerA, &layerB })
@@ -1229,7 +1202,6 @@ namespace dovaky::sampler
         layerOn.onClick = [this] { setLayerOn (! processor.isLayerOn()); };
         addAndMakeVisible (layerOn);
 
-        knob (ids::lengthMs).slider.onDragStart = [this] { setChoice (ids::length, freeLengthChoice); };
         knob (ids::start).slider.onDragEnd = [this] { envelope.snapStartToZero(); };
         envelope.onViewChanged = [this] { resized(); repaint(); };   // potards de l'enveloppe affichee (Amp ou Pitch)
 
@@ -1243,24 +1215,35 @@ namespace dovaky::sampler
         tonalSolo.onClick = [this] { setChoice (ids::tonalSolo, tonalSolo.getToggleState() ? 0 : 1); };
         noiseSolo.onClick = [this] { setChoice (ids::noiseSolo, noiseSolo.getToggleState() ? 0 : 1); };
 
-        // Sections repliables sous les potards : une a la fois, cachees par defaut
-        const char* tabNames[] = { "FILTER", "NOISE", "TONAL / NOISE" };
+        // Onglets sous la courbe : un toujours affiche ; une diode allume / coupe le filtre, le bruit et les parties
+        const char* tabNames[] = { "FILTER", "NOISE", "TONAL / NOISE", "KEYS" };
         const char* tabTips[] = { "Low cut / high cut filter that follows the notes",
                                   "White noise that follows the volume of the sound",
-                                  "Split the sound into its tonal part and its noise part" };
+                                  "Split the sound into its tonal part and its noise part, each with its volume and EQ",
+                                  "Keyboard (a click on the curve also plays the root note)" };
+        const char* ledTips[] = { "Filter on / off (the settings are kept)",
+                                  "Noise on / off (the settings are kept)",
+                                  "Split on / off (computed when you switch it on)" };
         for (int i = 0; i < (int) sectionTabs.size(); ++i)
         {
             auto& b = sectionTabs[(size_t) i];
             b.setButtonText (tabNames[i]);
             b.setTooltip (tabTips[i]);
-            b.setColour (TextButton::textColourOnId, Colours::black);
-            b.onClick = [this, i] { showSection (processor.getShownSection() == i ? -1 : i); };
+            b.setColour (TextButton::buttonColourId, Colours::transparentBlack);
+            b.setColour (TextButton::buttonOnColourId, Colours::transparentBlack);
+            b.setColour (TextButton::textColourOffId, colours::textDim);
+            b.setColour (TextButton::textColourOnId, colours::text);
+            b.setWantsKeyboardFocus (false);
+            b.onClick = [this, i] { showSection (i); };
             addAndMakeVisible (b);
         }
-        keysButton.setTooltip ("Show or hide the keyboard (a click on the curve also plays the root note)");
-        keysButton.setColour (TextButton::textColourOnId, Colours::black);
-        keysButton.onClick = [this] { showKeyboard (! processor.isKeyboardShown()); };
-        addAndMakeVisible (keysButton);
+        for (int i = 0; i < (int) sectionLeds.size(); ++i)
+        {
+            auto& led = sectionLeds[(size_t) i];
+            led.setTooltip (ledTips[i]);
+            led.onClick = [this, i] { toggleSection (i); };
+            addAndMakeVisible (led);
+        }
 
         // Volumes de A et B, a regler en direct quel que soit le son edite
         auto setupVolume = [this] (Slider& sl, const String& id, std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment>& attachment)
@@ -1281,7 +1264,7 @@ namespace dovaky::sampler
         for (auto* b : { &undoButton, &redoButton })
             addAndMakeVisible (*b);
 
-        keyboard.setAvailableRange (36, 96);   // C1 a C6, sans defilement
+        keyboard.setAvailableRange (36, 84);   // C1 a C5, sans defilement
         keyboard.setScrollButtonsVisible (false);
         addAndMakeVisible (keyboard);
 
@@ -1289,7 +1272,7 @@ namespace dovaky::sampler
         // Un sampler tout neuf : un son tire au hasard, comme une piste de Dovaky Beat
         if (processor.getSample() == nullptr && processor.getSampleFile() == File())
             processor.randomSample();
-        setSize (layout::width, idealHeight());
+        setSize (layout::width, layout::height);
         applyColour();
         refreshBrowser();
         refreshControls();
@@ -1398,12 +1381,10 @@ namespace dovaky::sampler
         shownColour = colour;
         for (auto& [id, k] : knobs)
             k.slider.setColour (Slider::rotarySliderFillColourId, colour);
-        for (auto* b : { &oneShot, &gate, &mono, &poly, &rootOnC, &preFilter, &postFilter, &partsOn, &tonalSolo, &noiseSolo, &keysButton })
+        for (auto* b : { &oneShot, &gate, &mono, &poly, &rootOnC, &preFilter, &postFilter, &tonalSolo, &noiseSolo })
             b->setColour (TextButton::buttonOnColourId, colour);
-        for (auto& b : sectionTabs)
-            b.setColour (TextButton::buttonOnColourId, colour);
         for (auto& b : lengthButtons)
-            b.setColour (TextButton::buttonOnColourId, colour.darker (0.2f));
+            b.setColour (TextButton::buttonOnColourId, colour);
         category.setColour (ComboBox::textColourId, colour);
         play.setIconColour (colour);
         keyboard.setColour (MidiKeyboardComponent::keyDownOverlayColourId, colour.withAlpha (0.7f));
@@ -1487,7 +1468,6 @@ namespace dovaky::sampler
         rootOnC.setTooltip (fr ("On C: Transpose puts the pitch of the sound on the root note, so C3 plays a C (bass, 808...).\n")
                             + (pitch >= 0.0f ? fr ("Pitch of this sound: ") + MidiMessage::getMidiNoteName (roundToInt (pitch), true, true, 3)
                                              : fr ("Pitch of this sound: unknown")));
-        status.setText (processor.getStatus(), dontSendNotification);
         envelope.refreshButtons();
         envelope.repaint();
     }
@@ -1502,16 +1482,20 @@ namespace dovaky::sampler
         const int choice = roundToInt (processor.apvts.getRawParameterValue (processor.pid (ids::length))->load());
         for (int c = 0; c < numLengthChoices; ++c)
             lengthButtons[(size_t) c].setToggleState (c == choice, dontSendNotification);
-        knob (ids::lengthMs).slider.setAlpha (choice == freeLengthChoice ? 1.0f : 0.5f);
         knob (ids::glide).slider.setEnabled (! s.poly);   // le glide est pour le Mono
         preFilter.setToggleState (! s.noisePostFilter, dontSendNotification);
         postFilter.setToggleState (s.noisePostFilter, dontSendNotification);
         const auto parts = processor.partsFor (processor.getEditLayer());
-        partsOn.setToggleState (parts.on, dontSendNotification);
+        auto raw = [this] (const char* id) { return processor.apvts.getRawParameterValue (processor.pid (id))->load(); };
+        const bool filterOn = raw (ids::filterOn) > 0.5f, noiseOn = raw (ids::noiseOn) > 0.5f;
+        // Une section coupee : ses reglages en retrait (ils restent modifiables)
         for (auto* id : { ids::tonalLevel, ids::tonalLow, ids::tonalMid, ids::tonalHigh, ids::noiseLevel, ids::noiseLow, ids::noiseMid, ids::noiseHigh })
             knob (id).slider.setAlpha (parts.on ? 1.0f : 0.45f);
+        for (auto* id : { ids::hpf, ids::hpfRes, ids::lpf, ids::lpfRes, ids::keyTrack })
+            knob (id).slider.setAlpha (filterOn ? 1.0f : 0.45f);
+        knob (ids::noise).slider.setAlpha (noiseOn ? 1.0f : 0.45f);
         for (auto* id : { ids::noiseColour, ids::noiseBass })
-            knob (id).slider.setAlpha (s.noiseLevel > 0.0f ? 1.0f : 0.45f);
+            knob (id).slider.setAlpha (noiseOn && s.noiseLevel > 0.0f ? 1.0f : 0.45f);
         const int edited = processor.getEditLayer();
         layerA.setToggleState (edited == 0, dontSendNotification);
         layerB.setToggleState (edited == 1, dontSendNotification);
@@ -1534,22 +1518,16 @@ namespace dovaky::sampler
 
         tonalSolo.setToggleState (parts.tonalSolo, dontSendNotification);
         noiseSolo.setToggleState (parts.noiseSolo, dontSendNotification);
-        // Onglets des sections : l'ouverte en couleur, un point quand la section change le son
-        const bool used[] = { s.hpfOn() || s.lpfOn(), s.noiseLevel > 0.0f, parts.on };
-        const char* names[] = { "FILTER", "NOISE", "TONAL / NOISE" };
+        // Onglets : l'affiche en clair ; diodes : coupee, allumee au neutre (anneau), allumee et utilisee (pleine)
+        const int shown = processor.getShownSection();
         for (int i = 0; i < (int) sectionTabs.size(); ++i)
-        {
-            auto& b = sectionTabs[(size_t) i];
-            b.setToggleState (processor.getShownSection() == i, dontSendNotification);
-            const auto text = String (names[i]) + (used[i] ? String::fromUTF8 (" \u2022") : String());
-            if (b.getButtonText() != text)
-                b.setButtonText (text);
-        }
-        keysButton.setToggleState (processor.isKeyboardShown(), dontSendNotification);
+            sectionTabs[(size_t) i].setToggleState (shown == i, dontSendNotification);
+        const auto colour = processor.getColour();
+        sectionLeds[0].setLed (filterOn, filterOn && (raw (ids::hpf) > Settings::minFilterHz * 1.001f || raw (ids::lpf) < Settings::maxFilterHz * 0.999f), colour);
+        sectionLeds[1].setLed (noiseOn, noiseOn && raw (ids::noise) > 0.0f, colour);
+        sectionLeds[2].setLed (parts.on, parts.on, colour);
         undoButton.setEnabled (processor.canUndo());
         redoButton.setEnabled (processor.canRedo());
-        if (status.getText() != processor.getStatus())
-            status.setText (processor.getStatus(), dontSendNotification);
     }
 
     void SamplerEditor::timerCallback()
@@ -1561,15 +1539,73 @@ namespace dovaky::sampler
     void SamplerEditor::paint (Graphics& g)
     {
         g.fillAll (colours::background);
-        g.setColour (processor.getColour());
+        const auto colour = processor.getColour();
+        g.setColour (colour);
         g.fillRect (0, 0, getWidth(), 3);
-        for (auto& group : knobGroups)
+
+        g.setColour (colours::panel);
+        for (auto& block : { curveBlock, tabsBlock, playBlock })
+            g.fillRoundedRectangle (block.toFloat(), 8.0f);
+        g.setColour (colours::cellOff);
+        for (auto& line : { curveLine, separator, innerSeparator, tabLine })
+            g.fillRect (line);
+
+        // Onglet affiche : souligne de la couleur du son
+        g.setColour (colour);
+        g.fillRect (selectedTab);
+
+        // Duree, mode, voix : un fond un peu plus clair sous chaque selecteur (comme sur iOS)
+        g.setColour (Colours::white.withAlpha (0.06f));
+        for (auto& track : playTracks)
+            g.fillRoundedRectangle (track.toFloat(), 7.0f);
+
+        const int shown = processor.getShownSection();
+        if (shown == SamplerProcessor::filterSection)
         {
-            g.setColour (colours::panel);
-            g.fillRoundedRectangle (group.area.toFloat(), 6.0f);
+            // Une icone par reglage du filtre : low cut (passe-haut), high cut (passe-bas), suivi du clavier
+            const bool on = processor.apvts.getRawParameterValue (processor.pid (ids::filterOn))->load() > 0.5f;
+            g.setColour (on ? colour : colours::textDim);
+            for (int i = 0; i < (int) filterIcons.size(); ++i)
+            {
+                const auto box = filterIcons[(size_t) i].toFloat();
+                const auto toBox = AffineTransform::scale (box.getWidth() / 26.0f, box.getHeight() / 20.0f).translated (box.getPosition());
+                Path p;
+                if (i == 0)
+                {
+                    p.startNewSubPath (2.0f, 17.0f);
+                    p.cubicTo (6.0f, 17.0f, 7.0f, 5.0f, 12.0f, 5.0f);
+                    p.lineTo (24.0f, 5.0f);
+                }
+                else if (i == 1)
+                {
+                    p.startNewSubPath (2.0f, 5.0f);
+                    p.lineTo (14.0f, 5.0f);
+                    p.cubicTo (19.0f, 5.0f, 20.0f, 17.0f, 24.0f, 17.0f);
+                }
+                else
+                {
+                    p.addRoundedRectangle (3.0f, 3.0f, 20.0f, 14.0f, 2.0f);
+                    for (float x : { 9.5f, 16.5f })
+                    {
+                        p.startNewSubPath (x, 3.0f);
+                        p.lineTo (x, 17.0f);
+                    }
+                    for (float x : { 7.0f, 13.0f, 19.0f })
+                    {
+                        p.startNewSubPath (x, 3.0f);
+                        p.lineTo (x, 10.0f);
+                    }
+                }
+                p.applyTransform (toBox);
+                g.strokePath (p, PathStrokeType (i == 2 ? 1.5f : 2.0f, PathStrokeType::curved, PathStrokeType::rounded));
+            }
+        }
+        else if (shown == SamplerProcessor::partsSection)
+        {
             g.setColour (colours::textDim);
             g.setFont (FontOptions (10.5f, Font::bold));
-            g.drawText (group.title, group.area.reduced (8, 3).removeFromTop (group.titleHeight), Justification::centredLeft);
+            g.drawText ("TONAL", partTitles[0], Justification::centredLeft);
+            g.drawText ("NOISE", partTitles[1], Justification::centredLeft);
         }
     }
 
@@ -1583,24 +1619,14 @@ namespace dovaky::sampler
         g.drawRect (getLocalBounds(), 2);
     }
 
-    void SamplerEditor::layoutKnobs (Rectangle<int>& row, const String& groupTitle, std::initializer_list<const char*> knobIds,
-                                     int extraWidth, int width)
+    void SamplerEditor::placeKnob (const char* id, Rectangle<int> cell)
     {
-        auto group = row.removeFromLeft ((int) knobIds.size() * width + 8 + extraWidth);
-        knobGroups.push_back ({ group, groupTitle });
-        auto inner = group.reduced (4, 4);
-        inner.removeFromTop (16);   // titre du groupe
-        inner = inner.withSizeKeepingCentre (inner.getWidth(), jmin (inner.getHeight(), 14 + width + 18));
-        for (auto* id : knobIds)
-        {
-            auto cell = inner.removeFromLeft (width);
-            auto& k = knob (id);
-            k.label.setBounds (cell.removeFromTop (14));
-            k.slider.setBounds (cell);
-        }
-        row.removeFromLeft (8);
+        auto& k = knob (id);
+        k.label.setBounds (cell.removeFromTop (13));
+        k.slider.setBounds (cell);
+        k.label.setVisible (true);
+        k.slider.setVisible (true);
     }
-
 
     //==============================================================================
     Font SamplerLook::getTextButtonFont (TextButton&, int buttonHeight)
@@ -1615,6 +1641,61 @@ namespace dovaky::sampler
         auto* label = DovakyLook::createSliderTextBox (slider);
         label->setFont (Font (FontOptions (11.0f)));
         return label;
+    }
+
+    int SamplerLook::getSliderThumbRadius (Slider& slider)
+    {
+        // Faders d'EQ : la poignee est une barre fine, la course prend toute la hauteur
+        return slider.getName() == "eq" ? 3 : DovakyLook::getSliderThumbRadius (slider);
+    }
+
+    void SamplerLook::drawLinearSlider (Graphics& g, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                                        float maxSliderPos, Slider::SliderStyle style, Slider& slider)
+    {
+        if (slider.getName() != "eq")
+        {
+            DovakyLook::drawLinearSlider (g, x, y, width, height, sliderPos, minSliderPos, maxSliderPos, style, slider);
+            return;
+        }
+        // Petit fader d'EQ : la barre part de 0 dB (le milieu) vers le haut ou le bas
+        const auto track = Rectangle<float> ((float) x + (float) width * 0.5f - 3.5f, (float) y - 3.0f, 7.0f, (float) height + 6.0f);
+        g.setColour (colours::cellOff);
+        g.fillRoundedRectangle (track, 4.0f);
+        const float zero = (float) slider.getPositionOfValue (0.0);
+        auto fill = Rectangle<float>::leftTopRightBottom (track.getX(), jmin (zero, sliderPos), track.getRight(), jmax (zero, sliderPos));
+        g.setColour (slider.findColour (Slider::rotarySliderFillColourId).withMultipliedAlpha (slider.isEnabled() ? 1.0f : 0.5f));
+        g.fillRoundedRectangle (fill.withHeight (jmax (2.0f, fill.getHeight())), 3.0f);
+        g.setColour (colours::textDim.withAlpha (0.7f));
+        g.fillRect (track.getX() - 3.0f, zero - 0.5f, track.getWidth() + 6.0f, 1.0f);
+        g.setColour (colours::text);
+        g.fillRoundedRectangle (track.getX() - 5.0f, sliderPos - 2.5f, track.getWidth() + 10.0f, 5.0f, 2.5f);
+    }
+
+    void LedButton::paintButton (Graphics& g, bool highlighted, bool down)
+    {
+        const auto dot = getLocalBounds().toFloat().withSizeKeepingCentre (9.0f, 9.0f);
+        if (highlighted || down)
+        {
+            g.setColour (Colours::white.withAlpha (down ? 0.2f : 0.1f));
+            g.fillEllipse (dot.expanded (3.0f));
+        }
+        if (on && used)
+        {
+            g.setColour (colour.withAlpha (0.3f));
+            g.fillEllipse (dot.expanded (2.5f));
+            g.setColour (colour);
+            g.fillEllipse (dot);
+        }
+        else if (on)
+        {
+            g.setColour (colour);
+            g.drawEllipse (dot.reduced (0.75f), 1.5f);
+        }
+        else
+        {
+            g.setColour (colours::cellOffAlt);
+            g.fillEllipse (dot);
+        }
     }
 
     //==============================================================================
@@ -1648,202 +1729,206 @@ namespace dovaky::sampler
         return false;
     }
 
-    int SamplerEditor::idealHeight() const
-    {
-        using namespace layout;
-        int h = margin + 3 + row1 + 6 + row2 + gap + curveHeight + gap + mainBlock + gap + sectionBar + margin;
-        if (processor.getShownSection() >= 0)
-            h += gap + panel;
-        if (processor.isKeyboardShown())
-            h += gap + keys;
-        return h;
-    }
-
     void SamplerEditor::showSection (int section)
     {
         processor.setShownSection (section);
-        setSize (getWidth(), idealHeight());
         resized();
         refreshControls();
         repaint();
     }
 
-    void SamplerEditor::showKeyboard (bool on)
+    void SamplerEditor::toggleSection (int section)
     {
-        processor.setKeyboardShown (on);
-        setSize (getWidth(), idealHeight());
-        resized();
-        refreshControls();
+        auto isOn = [this] (const char* id) { return processor.apvts.getRawParameterValue (processor.pid (id))->load() > 0.5f; };
+        const char* id = section == SamplerProcessor::filterSection ? ids::filterOn
+                       : section == SamplerProcessor::noiseSection ? ids::noiseOn : ids::parts;
+        setChoice (id, isOn (id) ? 0 : 1);
+        showSection (section);
     }
 
     void SamplerEditor::resized()
     {
         using namespace layout;
-        knobGroups.clear();
         auto r = getLocalBounds().reduced (margin);
         r.removeFromTop (3);
 
         // Ligne 1 : nom du plugin, sons A / B avec leur volume, son (a glisser), position, annuler / retablir
         auto top = r.removeFromTop (row1);
-        title.setBounds (top.removeFromLeft (140));
+        title.setBounds (top.removeFromLeft (122));
         layerA.setBounds (top.removeFromLeft (26).reduced (0, 3));
         volumeA.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
         top.removeFromLeft (6);
         layerB.setBounds (top.removeFromLeft (26).reduced (0, 3));
         volumeB.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
         top.removeFromLeft (6);
-        layerOn.setBounds (top.removeFromLeft (60).reduced (0, 3));
-        top.removeFromLeft (14);
+        layerOn.setBounds (top.removeFromLeft (58).reduced (0, 3));
+        top.removeFromLeft (12);
         redoButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         undoButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         top.removeFromRight (6);
-        position.setBounds (top.removeFromRight (60));
+        position.setBounds (top.removeFromRight (56));
         soundName.setBounds (top);
         r.removeFromTop (6);
 
         // Ligne 2 : choix du son, comme une piste de Dovaky Beat
         auto browse = r.removeFromTop (row2);
-        category.setBounds (browse.removeFromLeft (108));
+        category.setBounds (browse.removeFromLeft (96));
         browse.removeFromLeft (6);
-        rootOnC.setBounds (browse.removeFromRight (52).reduced (0, 1));
+        rootOnC.setBounds (browse.removeFromRight (48).reduced (0, 1));
+        browse.removeFromRight (6);
+        recent.setBounds (browse.removeFromRight (92));
         browse.removeFromRight (8);
-        recent.setBounds (browse.removeFromRight (108));
-        browse.removeFromRight (10);
         for (auto* b : { &favouritesButton, &star, &filterButton, &similar, &samePack })
             b->setBounds (browse.removeFromRight (27).withSizeKeepingCentre (26, 26));
-        browse.removeFromRight (10);
+        browse.removeFromRight (8);
         for (auto* b : { &play, &dice, &next, &prev })
             b->setBounds (browse.removeFromRight (27).withSizeKeepingCentre (26, 26));
         browse.removeFromRight (8);
         style.setBounds (browse);
         r.removeFromTop (gap);
 
-        envelope.setBounds (r.removeFromTop (curveHeight));
+        // Bloc de la courbe : la forme d'onde, puis les potards de l'enveloppe affichee (Amp ou Pitch),
+        // et a droite (alignes sur le bloc du jeu) Transpose, Fine, Velocity, Volume
+        for (auto& [id, k] : knobs)
+        {
+            k.slider.setVisible (false);
+            k.label.setVisible (false);
+        }
+        curveBlock = r.removeFromTop (curveHeight + controls + 8);
+        auto block = curveBlock;
+        envelope.setBounds (block.removeFromTop (curveHeight));
+        curveLine = { block.getX() + 10, block.getY(), block.getWidth() - 20, 1 };
+        auto row = block.reduced (10, 0).withTrimmedTop (5).withTrimmedBottom (3);
+        const bool pitch = envelope.isPitchView();
+        const auto ampIds = { ids::start, ids::attack, ids::decay, ids::sustain, ids::release };
+        const auto pitchIds = { ids::pitchEnv, ids::pitchTime, ids::glide };
+        for (auto* id : pitch ? pitchIds : ampIds)
+            placeKnob (id, row.removeFromLeft (cell));
+        const int split = curveBlock.getRight() - playWidth;
+        separator = { split, row.getY() + 6, 1, row.getHeight() - 12 };
+        auto right = Rectangle<int> (split + 1, row.getY(), curveBlock.getRight() - 10 - split - 1, row.getHeight());
+        const int w = (right.getWidth() - 13) / 4;
+        placeKnob (ids::transpose, right.removeFromLeft (w));
+        placeKnob (ids::fine, right.removeFromLeft (w));
+        innerSeparator = { right.getX() + 6, row.getY() + 6, 1, row.getHeight() - 12 };
+        right.removeFromLeft (13);
+        placeKnob (ids::velocity, right.removeFromLeft (w));
+        placeKnob (ids::volume, right.removeFromLeft (w));
         r.removeFromTop (gap);
 
-        // Bloc de l'enveloppe : durees, mode, voix et potards de l'enveloppe affichee (Amp ou Pitch)
-        const bool pitch = envelope.isPitchView();
-        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release })
+        // En bas : les onglets (filtre, bruit, parties, clavier) et le jeu (duree, mode, voix)
+        auto bottomRow = r.removeFromTop (bottom);
+        playBlock = bottomRow.removeFromRight (playWidth);
+        bottomRow.removeFromRight (gap);
+        tabsBlock = bottomRow;
         {
-            knob (id).slider.setVisible (! pitch);
-            knob (id).label.setVisible (! pitch);
-        }
-        for (auto* id : { ids::pitchEnv, ids::pitchTime })
-        {
-            knob (id).slider.setVisible (pitch);
-            knob (id).label.setVisible (pitch);
-        }
-        auto main = r.removeFromTop (mainBlock);
-        {
-            auto group = main.removeFromLeft (452);
-            main.removeFromLeft (8);
-            knobGroups.push_back ({ group, pitch ? "PITCH ENVELOPE" : "AMP ENVELOPE", 26 });
-            auto inner = group.reduced (8, 5);
-            auto header = inner.removeFromTop (22);
-            poly.setBounds (header.removeFromRight (46));
-            mono.setBounds (header.removeFromRight (46));
-            header.removeFromRight (8);
-            gate.setBounds (header.removeFromRight (46));
-            oneShot.setBounds (header.removeFromRight (66));
-            inner.removeFromTop (5);
-            auto lengthsRow = inner.removeFromTop (22);
+            constexpr int h = 28, space = 8;
+            auto inner = playBlock.reduced (12, 0);
+            inner = inner.withSizeKeepingCentre (inner.getWidth(), 3 * h + 2 * space);
+            for (auto& track : playTracks)
+            {
+                track = inner.removeFromTop (h);
+                inner.removeFromTop (space);
+            }
+            auto lengths = playTracks[0].reduced (2);
+            int count = 0;
+            for (int c = 0; c < numLengthChoices; ++c)
+                count += lengthShown (c) ? 1 : 0;
+            const float each = (float) lengths.getWidth() / (float) jmax (1, count);
+            int k = 0;
             for (int c = 0; c < numLengthChoices; ++c)
             {
                 if (! lengthShown (c))
                     continue;
-                if (c == fullLengthChoice)
-                    lengthsRow.removeFromLeft (8);
-                lengthButtons[(size_t) c].setBounds (lengthsRow.removeFromLeft (c >= fullLengthChoice ? 48 : 44));
-                lengthsRow.removeFromLeft (4);
+                const int x0 = lengths.getX() + roundToInt (each * (float) k), x1 = lengths.getX() + roundToInt (each * (float) (k + 1));
+                lengthButtons[(size_t) c].setBounds (x0, lengths.getY(), x1 - x0, lengths.getHeight());
+                ++k;
             }
-            inner.removeFromTop (4);
-            const auto ampIds = { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release };
-            const auto pitchIds = { ids::pitchEnv, ids::pitchTime };
-            for (auto* id : pitch ? pitchIds : ampIds)
-            {
-                auto cell = inner.removeFromLeft (72);
-                auto& k = knob (id);
-                k.label.setBounds (cell.removeFromTop (13));
-                k.slider.setBounds (cell);
-            }
+            auto modes = playTracks[1].reduced (2);
+            oneShot.setBounds (modes.removeFromLeft (modes.getWidth() / 2));
+            gate.setBounds (modes);
+            auto voices = playTracks[2].reduced (2);
+            mono.setBounds (voices.removeFromLeft (voices.getWidth() / 2));
+            poly.setBounds (voices);
         }
-        const int cell = (main.getWidth() - 8 - 16) / 6;
-        layoutKnobs (main, "TUNING", { ids::root, ids::transpose, ids::fine, ids::glide }, 0, cell);
-        layoutKnobs (main, "LEVEL", { ids::volume, ids::velocity }, 0, cell);
-        r.removeFromTop (gap);
 
-        // Barre des sections (repliables), messages et clavier
-        auto bar = r.removeFromTop (sectionBar);
-        for (auto& b : sectionTabs)
-        {
-            b.setBounds (bar.removeFromLeft (b.getButtonText().length() > 8 ? 128 : 92).reduced (0, 1));
-            bar.removeFromLeft (6);
-        }
-        keysButton.setBounds (bar.removeFromRight (60).reduced (0, 1));
-        bar.removeFromRight (10);
-        status.setBounds (bar);
-
-        // La section ouverte : plus de place, potards plus espaces
+        auto tabs = tabsBlock;
+        auto bar = tabs.removeFromTop (30).reduced (8, 0);
+        tabLine = { tabsBlock.getX(), bar.getBottom() - 1, tabsBlock.getWidth(), 1 };
         const int shown = processor.getShownSection();
-        auto setVisible = [this] (std::initializer_list<const char*> knobIds, bool on)
+        for (int i = 0; i < (int) sectionTabs.size(); ++i)
         {
-            for (auto* id : knobIds)
-            {
-                knob (id).slider.setVisible (on);
-                knob (id).label.setVisible (on);
-            }
-        };
-        const std::initializer_list<const char*> filterIds { ids::hpf, ids::hpfRes, ids::lpf, ids::lpfRes, ids::keyTrack },
-            noiseIds { ids::noise, ids::noiseColour, ids::noiseBass },
-            partsIds { ids::tonalLevel, ids::tonalLow, ids::tonalMid, ids::tonalHigh, ids::noiseLevel, ids::noiseLow, ids::noiseMid, ids::noiseHigh };
-        setVisible (filterIds, shown == SamplerProcessor::filterSection);
-        setVisible (noiseIds, shown == SamplerProcessor::noiseSection);
-        setVisible (partsIds, shown == SamplerProcessor::partsSection);
-        for (auto* b : { &preFilter, &postFilter })
-            b->setVisible (shown == SamplerProcessor::noiseSection);
-        for (auto* b : { &partsOn, &tonalSolo, &noiseSolo })
-            b->setVisible (shown == SamplerProcessor::partsSection);
-
-        auto headerOf = [this] { return knobGroups.back().area.reduced (6, 3).removeFromTop (16); };
-        if (shown >= 0)
-        {
-            r.removeFromTop (gap);
-            auto panelRow = r.removeFromTop (panel);
-            constexpr int wide = 80, space = 12;
-            if (shown == SamplerProcessor::filterSection)
-            {
-                layoutKnobs (panelRow, "LOW CUT", { ids::hpf, ids::hpfRes }, 0, wide);
-                panelRow.removeFromLeft (space);
-                layoutKnobs (panelRow, "HIGH CUT", { ids::lpf, ids::lpfRes }, 0, wide);
-                panelRow.removeFromLeft (space);
-                layoutKnobs (panelRow, "KEY TRACKING", { ids::keyTrack }, 30, wide);
-            }
-            else if (shown == SamplerProcessor::noiseSection)
-            {
-                layoutKnobs (panelRow, "NOISE", { ids::noise, ids::noiseColour, ids::noiseBass }, 40, wide);
-                auto header = headerOf();
-                postFilter.setBounds (header.removeFromRight (42));
-                preFilter.setBounds (header.removeFromRight (38));
-            }
-            else
-            {
-                layoutKnobs (panelRow, "SPLIT", {}, 64, wide);
-                partsOn.setBounds (knobGroups.back().area.withSizeKeepingCentre (52, 26));
-                panelRow.removeFromLeft (space);
-                layoutKnobs (panelRow, "TONAL", { ids::tonalLevel, ids::tonalLow, ids::tonalMid, ids::tonalHigh }, 0, wide);
-                tonalSolo.setBounds (headerOf().removeFromRight (44));
-                panelRow.removeFromLeft (space);
-                layoutKnobs (panelRow, "NOISE", { ids::noiseLevel, ids::noiseLow, ids::noiseMid, ids::noiseHigh }, 0, wide);
-                noiseSolo.setBounds (headerOf().removeFromRight (44));
-            }
+            const int left = bar.getX();
+            if (i < (int) sectionLeds.size())
+                sectionLeds[(size_t) i].setBounds (bar.removeFromLeft (16).withSizeKeepingCentre (16, 16));
+            auto& b = sectionTabs[(size_t) i];
+            const int textWidth = GlyphArrangement::getStringWidthInt (look.getTextButtonFont (b, 24), b.getButtonText());
+            b.setBounds (bar.removeFromLeft (textWidth + 12).reduced (0, 3));
+            if (i == shown)
+                selectedTab = { left, bar.getBottom() - 2, b.getRight() - left, 2 };
+            bar.removeFromLeft (8);
         }
 
-        keyboard.setVisible (processor.isKeyboardShown());
-        if (processor.isKeyboardShown())
+        auto content = tabs.reduced (14, 6);
+        for (auto* b : { &preFilter, &postFilter, &tonalSolo, &noiseSolo })
+            b->setVisible (false);
+        keyboard.setVisible (shown == SamplerProcessor::keysSection);
+        if (shown == SamplerProcessor::filterSection)
         {
-            r.removeFromTop (gap);
-            keyboard.setBounds (r.removeFromTop (keys));
-            keyboard.setKeyWidth (jmax (10.0f, (float) keyboard.getWidth() / 36.0f));   // 36 touches blanches : C1 a C6
+            // [icone] Freq Res   [icone] Freq Res   [icone] Key track, repartis sur la largeur
+            constexpr int icon = 26, iconGap = 4;
+            const int widths[] = { icon + iconGap + 2 * cell, icon + iconGap + 2 * cell, icon + iconGap + cell };
+            const int space = jmax (8, (content.getWidth() - widths[0] - widths[1] - widths[2]) / 2);
+            const std::initializer_list<const char*> groups[] = { { ids::hpf, ids::hpfRes }, { ids::lpf, ids::lpfRes }, { ids::keyTrack } };
+            for (int i = 0; i < 3; ++i)
+            {
+                auto group = content.removeFromLeft (widths[i]);
+                content.removeFromLeft (space);
+                filterIcons[(size_t) i] = group.removeFromLeft (icon).withSizeKeepingCentre (icon, 20).translated (0, 6);
+                group.removeFromLeft (iconGap);
+                for (auto* id : groups[i])
+                    placeKnob (id, group.removeFromLeft (cell));
+            }
+        }
+        else if (shown == SamplerProcessor::noiseSection)
+        {
+            for (auto* id : { ids::noise, ids::noiseColour, ids::noiseBass })
+                placeKnob (id, content.removeFromLeft (cell + 18));
+            content.removeFromLeft (16);
+            auto route = content.removeFromLeft (52).withSizeKeepingCentre (52, 2 * 24 + 4);
+            preFilter.setBounds (route.removeFromTop (24));
+            route.removeFromTop (4);
+            postFilter.setBounds (route);
+            for (auto* b : { &preFilter, &postFilter })
+                b->setVisible (true);
+        }
+        else if (shown == SamplerProcessor::partsSection)
+        {
+            // Chaque partie : son volume (potard) et ses trois bandes d'EQ (faders), avec Solo
+            const int half = (content.getWidth() - 20) / 2;
+            const char* part[2][4] = { { ids::tonalLevel, ids::tonalLow, ids::tonalMid, ids::tonalHigh },
+                                       { ids::noiseLevel, ids::noiseLow, ids::noiseMid, ids::noiseHigh } };
+            TextButton* solos[] = { &tonalSolo, &noiseSolo };
+            for (int i = 0; i < 2; ++i)
+            {
+                auto area = content.removeFromLeft (half);
+                content.removeFromLeft (20);
+                auto head = area.removeFromTop (18);
+                solos[i]->setBounds (head.removeFromRight (44));
+                solos[i]->setVisible (true);
+                partTitles[(size_t) i] = head;
+                area.removeFromTop (2);
+                placeKnob (part[i][0], area.removeFromLeft (52));
+                area.removeFromLeft (6);
+                const int band = area.getWidth() / 3;
+                for (int j = 1; j < 4; ++j)
+                    placeKnob (part[i][j], area.removeFromLeft (band));
+            }
+        }
+        else
+        {
+            keyboard.setBounds (content);
+            keyboard.setKeyWidth ((float) content.getWidth() / 29.0f);   // 29 touches blanches : C1 a C5
         }
     }
 

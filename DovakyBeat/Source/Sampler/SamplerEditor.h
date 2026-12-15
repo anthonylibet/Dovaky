@@ -123,16 +123,44 @@ namespace dovaky::sampler
         double noteOffMs = -1.0;             // mode Gate : note d'exemple (ms ; < 0 : automatique)
         float curveAtDown = 0.0f;
         juce::String dragText;
-        juce::TextButton zeroSnap { "Snap" }, ampButton { "Amp" }, pitchButton { "Pitch" };
+        juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" };
     };
 
-    /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages). */
+    /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages).
+        Les curseurs nommes "eq" sont de petits faders verticaux qui partent du milieu (0 dB). */
     class SamplerLook : public DovakyLook
     {
     public:
         juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
         juce::Font getComboBoxFont (juce::ComboBox&) override;
         juce::Label* createSliderTextBox (juce::Slider&) override;
+        int getSliderThumbRadius (juce::Slider&) override;
+        void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                               float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
+    };
+
+    /** Petite diode : allume / coupe une section. Eteinte : coupee ; anneau : allumee mais sans effet (au neutre) ;
+        pleine : allumee et elle change le son. */
+    class LedButton : public juce::Button
+    {
+    public:
+        LedButton() : juce::Button ("power") { setWantsKeyboardFocus (false); }
+        void setLed (bool nowOn, bool nowUsed, juce::Colour newColour)
+        {
+            if (nowOn != on || nowUsed != used || newColour != colour)
+            {
+                on = nowOn;
+                used = nowUsed;
+                colour = newColour;
+                repaint();
+            }
+        }
+        bool isLit() const { return on; }
+        void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+
+    private:
+        bool on = false, used = false;
+        juce::Colour colour;
     };
 
     /** Petit potard : nom au-dessus, valeur en dessous, relie a un parametre. */
@@ -179,12 +207,12 @@ namespace dovaky::sampler
         void applyColour();
         void openStylePicker();
         void openFilter();
-        void layoutKnobs (juce::Rectangle<int>& row, const juce::String& title, std::initializer_list<const char*> ids,
-                          int extraWidth = 0, int width = 60);
-        /** Section ouverte sous les potards (une a la fois ; la meme : refermee) et clavier. */
+        /** Un potard dans une case : nom au-dessus, valeur en dessous. */
+        void placeKnob (const char* id, juce::Rectangle<int> cell);
+        /** L'onglet affiche sous la courbe (filtre, bruit, parties ou clavier). */
         void showSection (int section);
-        void showKeyboard (bool on);
-        int idealHeight() const;
+        /** Allume / coupe une section (filtre, bruit, parties). */
+        void toggleSection (int section);
         void undo();
         void redo();
 
@@ -192,7 +220,7 @@ namespace dovaky::sampler
         SamplerLook look;
         juce::TooltipWindow tooltips { this, 600 };
 
-        juce::Label title, position, status;
+        juce::Label title, position;   // les messages s'affichent dans l'en-tete de la courbe
         FileDragLabel soundName;
         juce::ComboBox category, recent;
         StyleBox style;
@@ -211,21 +239,19 @@ namespace dovaky::sampler
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
-        juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, partsOn { "On" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
-        std::array<juce::TextButton, 3> sectionTabs;
-        juce::TextButton keysButton { "Keys" };
+        juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
+        std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
+        std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)
         juce::Slider volumeA, volumeB;   // volumes de A et B, toujours sous la main
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAAttachment, volumeBAttachment;
         IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
         juce::MidiKeyboardComponent keyboard;
 
-        struct Group
-        {
-            juce::Rectangle<int> area;
-            juce::String title;
-            int titleHeight = 14;
-        };
-        std::vector<Group> knobGroups;
+        // Ce que paint() dessine sous les composants (calcule dans resized)
+        juce::Rectangle<int> curveBlock, tabsBlock, playBlock, selectedTab, separator, innerSeparator, curveLine, tabLine;
+        std::array<juce::Rectangle<int>, 3> playTracks;          // fonds des trois selecteurs (duree, jeu, voix)
+        std::array<juce::Rectangle<int>, 3> filterIcons;         // low cut, high cut, key tracking
+        std::array<juce::Rectangle<int>, 2> partTitles;          // "TONAL" et "NOISE" au-dessus de leurs reglages
         bool dragHover = false;
         juce::Colour shownColour;
 

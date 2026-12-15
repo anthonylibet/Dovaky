@@ -234,36 +234,38 @@ la note en Gate) lance le **release**.
   proche (à 20 ms près), pour ne pas faire de clic ;
 - la grille des doubles croches suit le tempo ; un clic ailleurs fait écouter la note racine.
 
-Sous la courbe, un seul bloc **AMP ENVELOPE** réunit tout ce qui façonne la note : **One-shot / Gate**
-(**Gate** par défaut) et **Mono / Poly** en haut, les durées en un clic (**1/32 … 1 bar, Full, Free**), et
-les potards **Start, Attack, Decay, Sustain, Free ms, Release**. En vue **Pitch**, le bloc devient
-**PITCH ENVELOPE** : mêmes durées et modes, avec les potards **Pitch env** (la note commence plus haut ou plus bas et revient à sa hauteur : +12 pour la chute d'une
-808, +24 très court pour le claquant d'un kick), **Pitch time** (sa durée) ; ils n'apparaissent qu'en vue Pitch. À droite, **TUNING** : **Glide** (en Mono : une
-note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans relancer le son, comme
-les « slides » de 808 ; 0 : coupé),
-**Root** (note qui joue le sample à sa hauteur, C3), **Transpose, Fine** ; puis **LEVEL** : **Volume** (tout en bas : **−inf**, silence), **Velocity** (part du volume
-qui suit la vélocité ; 100 % = comme Dovaky Beat). Par défaut : pas de decay, sustain 100 % (le son de la
-piste tel quel).
+Juste sous la courbe, dans le même bloc, les potards de l'enveloppe : **Start, Attack, Decay, Sustain,
+Release** (vue **Amp**) ; en vue **Pitch** : **Amount** (la note commence plus haut ou plus bas et revient
+à sa hauteur : +12 pour la chute d'une 808, +24 très court pour le claquant d'un kick), **Time** (sa durée)
+et **Glide** (en Mono : une note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans
+relancer le son, comme les « slides » de 808 ; 0 : coupé). À droite, toujours visibles : **Transpose, Fine**,
+puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky Beat) et **Volume** (tout en
+bas : **−inf**, silence). La note racine est C3. Par défaut : pas de decay, sustain 100 % (le son de la piste
+tel quel).
 
-En dessous, trois onglets **FILTER**, **NOISE** et **TONAL / NOISE** ouvrent chacun sa section (une à la fois,
-fermées par défaut ; un nouveau clic referme). Un point **•** sur l'onglet signale une section qui change le son.
-**Keys** (à droite) affiche le clavier (caché par défaut). La fenêtre garde ces choix dans le projet.
+En bas à droite, trois rangées en un clic : les durées (**1/32, 1/16, 1/8, 1/4, 1/2, Full**), **One-shot /
+Gate** (**Gate** par défaut) et **Mono / Poly**. Pour une durée libre, tire la fin de la courbe (avec **Maj** :
+la valeur de note la plus proche).
 
+En bas à gauche, quatre onglets : **FILTER**, **NOISE**, **TONAL / NOISE** et **KEYS** (le clavier). Un onglet
+est toujours ouvert. Les trois premiers ont un **voyant** qui allume ou coupe la section : éteint (point gris),
+allumé sans effet (cercle), allumé et qui change le son (point plein). Les réglages restent quand on coupe.
+La fenêtre garde l'onglet ouvert dans le projet.
 
-- **FILTER** : **Low cut** (passe-haut) et **High cut** (passe-bas), 12 dB / octave, chacun avec sa
-  **Res** (résonance). Les fréquences **suivent les notes** : une note une octave au-dessus de la racine
-  double la fréquence de coupure, le filtre garde donc la même couleur sur tout le clavier. **Key** règle
+- **FILTER** : **Low cut** (passe-haut, première icône) et **High cut** (passe-bas, deuxième icône),
+  12 dB / octave, chacun avec sa **Freq** et sa **Res** (résonance). Les fréquences **suivent les notes** : une note une octave au-dessus de la racine
+  double la fréquence de coupure, le filtre garde donc la même couleur sur tout le clavier. **Key track** (icône clavier) règle
   à quel point (100 % : complètement, 0 % : fréquence fixe). Aux bouts (Low cut tout à gauche, High cut
   tout à droite : **Off**), pas de filtre du tout ;
 - **NOISE** : un **bruit blanc qui suit l'amplitude du son** (son enveloppe d'origine, note par note) :
-  sur une snare, il ajoute du grain qui claque et décroît avec elle. **Colour** : sombre ↔ brillant.
+  sur une snare, il ajoute du grain qui claque et décroît avec elle. **Amount** : sa quantité. **Colour** : sombre ↔ brillant.
   **Bass follow** : à quel point les basses du son comptent pour l'amplitude suivie (0 % : seulement au-dessus
   de ~250 Hz, le bruit suit le claquement et pas le fût ; 100 % : tout le son). **Pre / Post** : le bruit
   passe dans le filtre, ou s'ajoute après ;
-- **TONAL / NOISE** : **On** sépare le son en deux parties (calculé au moment où on l'allume) : la partie
+- **TONAL / NOISE** : le voyant sépare le son en deux parties (calculé au moment où on l'allume) : la partie
   **tonale** (les notes, les résonances, la tonalité d'un fût) et la partie **bruit** (souffle, timbre
-  d'une snare, transitoires). Chacune a son volume (**Tonal**, **Noisy** : de **−inf** à 0 dB) et son égaliseur
-  (**Low** 200 Hz, **Mid** 1,5 kHz, **High** 6 kHz), et un **Solo** pour n'entendre qu'elle. Tout à 0 dB :
+  d'une snare, transitoires). Chacune a son volume (**Level** : de **−inf** à 0 dB) et son égaliseur
+  (petits faders **Low** 200 Hz, **Mid** 1,5 kHz, **High** 6 kHz ; double-clic : 0 dB), et un **Solo** pour n'entendre qu'elle. Tout à 0 dB :
   le son d'origine, exactement.
   La forme d'onde montre le son ainsi réglé.
 

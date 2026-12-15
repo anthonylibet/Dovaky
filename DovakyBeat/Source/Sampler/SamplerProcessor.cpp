@@ -107,12 +107,14 @@ namespace dovaky::sampler
             addFloat (ids::lpf, "High cut", frequencyRange(), Settings::maxFilterHz, hz (false));
             addFloat (ids::lpfRes, "High cut resonance", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
             addFloat (ids::keyTrack, "Key tracking", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pc);
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::filterOn), prefix + "Filter on", true));
 
             addFloat (ids::noise, "Noise", NormalisableRange<float> (0.0f, 100.0f, 0.1f, 0.5f), 0.0f, pc);
             curve (ids::noiseColour, "Noise colour");
             addFloat (ids::noiseBass, "Noise bass", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, pc);
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::noiseRoute), prefix + "Noise routing",
                                                                 StringArray { "Pre filter", "Post filter" }, 0));
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::noiseOn), prefix + "Noise on", true));
 
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::parts), prefix + "Tonal / noise", false));
             // Volume de chaque partie : de -inf (tout en bas) a 0 dB
@@ -463,6 +465,14 @@ namespace dovaky::sampler
         s.noiseColour = value (ids::noiseColour) / 100.0f;
         s.noiseBass = value (ids::noiseBass) / 100.0f;
         s.noisePostFilter = value (ids::noiseRoute) > 0.5f;
+        // Sections coupees : comme si elles etaient au neutre (les reglages restent pour les rallumer)
+        if (value (ids::filterOn) < 0.5f)
+        {
+            s.hpfHz = Settings::minFilterHz;
+            s.lpfHz = Settings::maxFilterHz;
+        }
+        if (value (ids::noiseOn) < 0.5f)
+            s.noiseLevel = 0.0f;
         return s;
     }
 
@@ -870,7 +880,6 @@ namespace dovaky::sampler
         saveLayer (state, layers[0]);   // le son A a la racine (comme les versions sans layer)
         state.setProperty ("zeroSnap", zeroSnap, nullptr);
         state.setProperty ("uiSection", shownSection, nullptr);
-        state.setProperty ("uiKeys", keyboardShown, nullptr);
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
         if (hasLayerSound (1))
@@ -926,8 +935,7 @@ namespace dovaky::sampler
         if (params.isValid())
             apvts.replaceState (params);
         zeroSnap = (bool) state.getProperty ("zeroSnap", true);
-        shownSection = juce::jlimit (-1, numSections - 1, (int) state.getProperty ("uiSection", -1));
-        keyboardShown = (bool) state.getProperty ("uiKeys", false);
+        shownSection = juce::jlimit (0, numSections - 1, (int) state.getProperty ("uiSection", filterSection));
         favourites.fromString (state.getProperty ("favourites", "").toString());
         loadLayer (state, 0);
         if (const auto layerB = state.getChildWithName ("LayerB"); layerB.isValid())

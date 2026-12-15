@@ -3988,17 +3988,37 @@ struct SamplerTests : public juce::UnitTest
             st.volumeDb = Settings::minVolumeDb + 1.0f;
             expectGreaterThan (Engine::gainFor (1.0f, st), 0.0f);
 
-            // Sections et clavier caches par defaut, gardes dans le projet
-            expectEquals (p.getShownSection(), -1);
-            expect (! p.isKeyboardShown());
-            p.setShownSection (SamplerProcessor::noiseSection);
-            p.setKeyboardShown (true);
+            // Un onglet toujours affiche (le filtre par defaut), garde dans le projet ; le clavier est un onglet
+            expectEquals (p.getShownSection(), (int) SamplerProcessor::filterSection);
+            p.setShownSection (-1);
+            expectEquals (p.getShownSection(), (int) SamplerProcessor::filterSection, "jamais aucun onglet");
+            p.setShownSection (SamplerProcessor::keysSection);
             juce::MemoryBlock state;
             p.getStateInformation (state);
             SamplerProcessor q;
             q.setStateInformation (state.getData(), (int) state.getSize());
-            expectEquals (q.getShownSection(), (int) SamplerProcessor::noiseSection);
-            expect (q.isKeyboardShown());
+            expectEquals (q.getShownSection(), (int) SamplerProcessor::keysSection);
+
+            // Filtre et bruit : une diode les coupe sans perdre les reglages
+            auto setRaw = [&p] (const char* id, float v)
+            {
+                auto* param = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (id));
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            setRaw (ids::hpf, 200.0f);
+            setRaw (ids::noise, 30.0f);
+            expect (p.currentSettings().hpfOn());
+            expectGreaterThan (p.currentSettings().noiseLevel, 0.0f);
+            setRaw (ids::filterOn, 0.0f);
+            setRaw (ids::noiseOn, 0.0f);
+            expect (! p.currentSettings().hpfOn() && ! p.currentSettings().lpfOn(), "filtre coupe");
+            expectEquals (p.currentSettings().noiseLevel, 0.0f, "bruit coupe");
+            expectWithinAbsoluteError (p.apvts.getRawParameterValue (ids::hpf)->load(), 200.0f, 0.5f, "le reglage reste");
+            setRaw (ids::filterOn, 1.0f);
+            setRaw (ids::noiseOn, 1.0f);
+            expect (p.currentSettings().hpfOn(), "rallume : le meme filtre");
+            setRaw (ids::hpf, Settings::minFilterHz);
+            setRaw (ids::noise, 0.0f);
             expect (! q.canUndo(), "un projet ouvert : rien a annuler");
 
             // Annuler / retablir : un reglage, puis le son

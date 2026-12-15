@@ -46,11 +46,13 @@ namespace dovaky::sampler
         inline constexpr const char* lpf = "lpf";              // Hz, 20000 : pas de filtre
         inline constexpr const char* lpfRes = "lpres";
         inline constexpr const char* keyTrack = "keytrack";    // %
+        inline constexpr const char* filterOn = "filteron";    // le filtre allume (sinon : aucun filtre, reglages gardes)
         // Bruit qui suit l'amplitude du son
         inline constexpr const char* noise = "noise";          // %
         inline constexpr const char* noiseColour = "ncolour";  // -100 sombre .. +100 brillant
         inline constexpr const char* noiseBass = "nbass";      // % : part des basses dans l'amplitude suivie
         inline constexpr const char* noiseRoute = "nroute";    // 0 avant le filtre, 1 apres
+        inline constexpr const char* noiseOn = "noiseon";      // le bruit allume (sinon : pas de bruit, reglages gardes)
         // Parties tonale / bruit (separees a la demande)
         inline constexpr const char* parts = "parts";
         inline constexpr const char* tonalLevel = "tlevel";
@@ -176,11 +178,10 @@ namespace dovaky::sampler
         bool isZeroSnap() const { return zeroSnap; }
         void setZeroSnap (bool on) { zeroSnap = on; changed(); }
         /** Interface : section ouverte sous les potards (-1 aucune, sinon Section) et clavier affiche. */
-        enum Section { filterSection = 0, noiseSection, partsSection, numSections };
+        /** Onglet affiche sous la courbe (toujours un) : filtre, bruit, parties tonale / bruit ou clavier. */
+        enum Section { filterSection = 0, noiseSection, partsSection, keysSection, numSections };
         int getShownSection() const { return shownSection; }
-        void setShownSection (int s) { shownSection = juce::jlimit (-1, numSections - 1, s); }
-        bool isKeyboardShown() const { return keyboardShown; }
-        void setKeyboardShown (bool on) { keyboardShown = on; }
+        void setShownSection (int s) { shownSection = juce::jlimit (0, numSections - 1, s); }
 
         // ---- annuler / retablir (reglages, sons, recherche ; pas les favoris ni l'affichage)
         bool canUndo() const { return history.canUndo(); }
@@ -295,8 +296,7 @@ namespace dovaky::sampler
         std::unique_ptr<juce::SharedResourcePointer<SamplerLibrary>> library;
         SampleDatabase* database = nullptr;
         bool zeroSnap = true;
-        int shownSection = -1;
-        bool keyboardShown = false;
+        int shownSection = filterSection;
         FavouriteList favourites;
         juce::Random random;
 
