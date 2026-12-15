@@ -8,6 +8,8 @@ namespace dovaky::sampler
     namespace
     {
         constexpr int knobWidth = 60;
+        /** Durees proposees par le sampler (1/8T, 1/8. et 1 bar restent possibles via Dovaky Beat, sans bouton). */
+        bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7; }
         constexpr float handleRadius = 5.0f, curveRadius = 4.5f, lineGrab = 5.0f, pointGrab = 10.0f;
         constexpr float headerHeight = 22.0f;
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
@@ -452,7 +454,7 @@ namespace dovaky::sampler
                     const double beats = juce::jmax (5.0, heard / g.rate * 1000.0) / 60000.0 * juce::jmax (1.0, processor.getBpm());
                     int best = 0;
                     for (int c = 0; c < fullLengthChoice; ++c)
-                        if (std::abs (std::log (lengthChoiceBeats (c) / beats)) < std::abs (std::log (lengthChoiceBeats (best) / beats)))
+                        if (lengthShown (c) && std::abs (std::log (lengthChoiceBeats (c) / beats)) < std::abs (std::log (lengthChoiceBeats (best) / beats)))
                             best = c;
                     setParam (ids::length, (float) best);
                 }
@@ -1151,7 +1153,8 @@ namespace dovaky::sampler
                 }
                 setChoice (ids::length, c);
             };
-            addAndMakeVisible (b);
+            addChildComponent (b);
+            b.setVisible (lengthShown (c));
         }
 
         auto setupToggle = [this] (TextButton& b, const char* id, int index, const String& tip)
@@ -1746,10 +1749,12 @@ namespace dovaky::sampler
             auto lengthsRow = inner.removeFromTop (22);
             for (int c = 0; c < numLengthChoices; ++c)
             {
+                if (! lengthShown (c))
+                    continue;
                 if (c == fullLengthChoice)
-                    lengthsRow.removeFromLeft (6);
-                lengthButtons[(size_t) c].setBounds (lengthsRow.removeFromLeft (c >= fullLengthChoice ? 42 : 38));
-                lengthsRow.removeFromLeft (3);
+                    lengthsRow.removeFromLeft (8);
+                lengthButtons[(size_t) c].setBounds (lengthsRow.removeFromLeft (c >= fullLengthChoice ? 48 : 44));
+                lengthsRow.removeFromLeft (4);
             }
             inner.removeFromTop (4);
             const auto ampIds = { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release };
