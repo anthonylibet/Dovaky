@@ -22,6 +22,7 @@ namespace dovaky
         closeButton.onClick = [this] { if (onClose) onClose(); };
         addAndMakeVisible (closeButton);
 
+        makeText (viewInfo, 12.0f, colours::textDim);
         makeText (libraryInfo, 13.5f, colours::text);
         makeText (spliceInfo, 12.0f, colours::textDim);
         makeText (normalizeInfo, 12.0f, colours::textDim);
@@ -72,6 +73,17 @@ namespace dovaky
             (folder.isDirectory() ? folder : defaultExportRoot()).revealToUser();
         };
 
+        compactButton.setTooltip (fr ("One line per track; click a track's waveform for its sound settings. Smaller window."));
+        classicButton.setTooltip (fr ("Two lines per track with every setting on the track. Bigger window."));
+        for (auto* b : { &compactButton, &classicButton })
+        {
+            b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
+            b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+            b->setRadioGroupId (2001);
+        }
+        compactButton.onClick = [this] { if (onViewChanged && ! processor.isCompactView()) onViewChanged (true); };
+        classicButton.onClick = [this] { if (onViewChanged && processor.isCompactView()) onViewChanged (false); };
+
         auto setAll = [this] (bool sampler)
         {
             for (int l = 0; l < numLanes; ++l)
@@ -86,7 +98,7 @@ namespace dovaky
         allSimpler.onClick = [setAll] { setAll (false); };
         allSampler.onClick = [setAll] { setAll (true); };
 
-        for (auto* b : { &libraryButton, &normalizeButton, &coloursButton, &clearFavourites, &exportButton, &allSimpler, &allSampler })
+        for (auto* b : { &compactButton, &classicButton, &libraryButton, &normalizeButton, &coloursButton, &clearFavourites, &exportButton, &allSimpler, &allSampler })
             addAndMakeVisible (*b);
 
         refresh();
@@ -108,6 +120,13 @@ namespace dovaky
 
     void SettingsPanel::refresh()
     {
+        const bool compactView = processor.isCompactView();
+        compactButton.setToggleState (compactView, juce::dontSendNotification);
+        classicButton.setToggleState (! compactView, juce::dontSendNotification);
+        viewInfo.setText (fr ("Compact: one line per track, the sound settings open from its waveform. "
+                              "The window changes size at once (if your host keeps the old size, close and reopen the plugin window)."),
+                          juce::dontSendNotification);
+
         auto& db = processor.getDatabase();
         const auto stats = db.getStats();
         const int folders = db.getFolders().size();
@@ -133,9 +152,9 @@ namespace dovaky
         coloursInfo.setText (fr ("One colour per sound type, on the tracks and in Ableton."), juce::dontSendNotification);
 
         const int favs = processor.getFavouritesCount();
-        favouritesInfo.setText (favs == 0 ? fr ("No favourite yet in this Dovaky Beat: click ☆ next to a sound's name to keep it aside.")
+        favouritesInfo.setText (favs == 0 ? fr ("No favourite yet in this Dovaky Beat: click ☆ on a track to keep its sound aside.")
                                           : thousands (favs) + (favs > 1 ? fr (" favourite sounds") : fr (" favourite sound"))
-                                                + fr (" in this Dovaky Beat (saved with the Live set). The ★ filter next to the pack button "
+                                                + fr (" in this Dovaky Beat (saved with the Live set). The ★ filter next to the star "
                                                       "makes ◀ ▶ 🎲 browse them."),
                                 juce::dontSendNotification);
         clearFavourites.setEnabled (favs > 0);
@@ -161,60 +180,100 @@ namespace dovaky
 
     juce::Rectangle<int> SettingsPanel::cardBounds() const
     {
-        return getLocalBounds().removeFromRight (cardWidth + 16).reduced (0, 12).withTrimmedRight (16);
+        const int width = cardWidth * columns + (columns - 1) * pad * 2;
+        return getLocalBounds().removeFromRight (width + 16).reduced (0, 12).withTrimmedRight (16);
     }
 
     void SettingsPanel::resized()
     {
+        auto rowOf = [] (juce::Rectangle<int>& s, int h) { auto row = s.removeFromTop (h); s.removeFromTop (6); return row; };
+        struct Def { juce::String title; int height; std::function<void (juce::Rectangle<int>)> layout; };
+        const std::vector<Def> defs {
+            { fr ("VIEW"), 74, [&] (juce::Rectangle<int> s)
+              {
+                  auto buttons = rowOf (s, 30);
+                  compactButton.setBounds (buttons.removeFromLeft (120));
+                  buttons.removeFromLeft (6);
+                  classicButton.setBounds (buttons.removeFromLeft (120));
+                  viewInfo.setBounds (s);
+              } },
+            { fr ("SAMPLE LIBRARY"), 98, [&] (juce::Rectangle<int> s)
+              {
+                  libraryInfo.setBounds (rowOf (s, 20));
+                  spliceInfo.setBounds (rowOf (s, 32));
+                  libraryButton.setBounds (rowOf (s, 30).withWidth (200));
+              } },
+            { fr ("LOUDNESS"), 76, [&] (juce::Rectangle<int> s)
+              {
+                  normalizeButton.setBounds (rowOf (s, 30).withWidth (220));
+                  normalizeInfo.setBounds (s);
+              } },
+            { fr ("TRACK COLOURS"), 90, [&] (juce::Rectangle<int> s)
+              {
+                  coloursInfo.setBounds (rowOf (s, 18));
+                  swatchArea = rowOf (s, 24);
+                  coloursButton.setBounds (rowOf (s, 30).withWidth (160));
+              } },
+            { fr ("FAVOURITES"), 76, [&] (juce::Rectangle<int> s)
+              {
+                  favouritesInfo.setBounds (rowOf (s, 34));
+                  clearFavourites.setBounds (rowOf (s, 30).withWidth (180));
+              } },
+            { fr ("ABLETON"), 184, [&] (juce::Rectangle<int> s)
+              {
+                  bridgeInfo.setBounds (rowOf (s, 34));
+                  instrumentInfo.setBounds (rowOf (s, 18));
+                  auto buttons = rowOf (s, 30);
+                  allSimpler.setBounds (buttons.removeFromLeft (170));
+                  buttons.removeFromLeft (8);
+                  allSampler.setBounds (buttons.removeFromLeft (220));
+                  exportInfo.setBounds (rowOf (s, 32));
+                  exportButton.setBounds (rowOf (s, 30).withWidth (200));
+              } } };
+        constexpr int sectionGap = 18;
+        auto heightOf = [&] (size_t from, size_t to)
+        {
+            int h = 0;
+            for (size_t i = from; i < to; ++i)
+                h += headingH + defs[i].height + (i + 1 < to ? sectionGap : 0);
+            return h;
+        };
+
+        // Une colonne si tout tient en hauteur, sinon deux colonnes equilibrees
+        const int available = getHeight() - 24 - 32 - 42;
+        size_t split = defs.size();
+        columns = 1;
+        if (heightOf (0, defs.size()) > available)
+        {
+            columns = 2;
+            int best = std::numeric_limits<int>::max();
+            for (size_t k = 1; k < defs.size(); ++k)
+            {
+                const int tallest = juce::jmax (heightOf (0, k), heightOf (k, defs.size()));
+                if (tallest < best) { best = tallest; split = k; }
+            }
+        }
+
         sections.clear();
         auto card = cardBounds();
-        auto r = card.reduced (pad, 16);
-        closeButton.setBounds (r.getRight() - 28, r.getY(), 28, 28);
-        r.removeFromTop (42);
-
-        auto section = [&] (const juce::String& title, int height, auto&& layout)
+        auto area = card.reduced (pad, 16);
+        closeButton.setBounds (area.getRight() - 28, area.getY(), 28, 28);
+        area.removeFromTop (42);
+        const int columnWidth = columns == 1 ? area.getWidth() : (area.getWidth() - pad * 2) / 2;
+        auto column = area.removeFromLeft (columnWidth);
+        for (size_t i = 0; i < defs.size(); ++i)
         {
-            auto s = r.removeFromTop (headingH + height);
-            sections.push_back ({ title, s });
+            if (i == split)
+            {
+                area.removeFromLeft (pad * 2);
+                column = area;
+            }
+            auto s = column.removeFromTop (headingH + defs[i].height);
+            sections.push_back ({ defs[i].title, s, i == 0 || i == split });
             s.removeFromTop (headingH);
-            layout (s);
-            r.removeFromTop (18);
-        };
-        auto rowOf = [] (juce::Rectangle<int>& s, int h) { auto row = s.removeFromTop (h); s.removeFromTop (6); return row; };
-
-        section (fr ("SAMPLE LIBRARY"), 98, [&] (juce::Rectangle<int> s)
-        {
-            libraryInfo.setBounds (rowOf (s, 20));
-            spliceInfo.setBounds (rowOf (s, 32));
-            libraryButton.setBounds (rowOf (s, 30).withWidth (200));
-        });
-        section (fr ("LOUDNESS"), 76, [&] (juce::Rectangle<int> s)
-        {
-            normalizeButton.setBounds (rowOf (s, 30).withWidth (220));
-            normalizeInfo.setBounds (s);
-        });
-        section (fr ("TRACK COLOURS"), 90, [&] (juce::Rectangle<int> s)
-        {
-            coloursInfo.setBounds (rowOf (s, 18));
-            swatchArea = rowOf (s, 24);
-            coloursButton.setBounds (rowOf (s, 30).withWidth (160));
-        });
-        section (fr ("FAVOURITES"), 76, [&] (juce::Rectangle<int> s)
-        {
-            favouritesInfo.setBounds (rowOf (s, 34));
-            clearFavourites.setBounds (rowOf (s, 30).withWidth (180));
-        });
-        section (fr ("ABLETON"), 184, [&] (juce::Rectangle<int> s)
-        {
-            bridgeInfo.setBounds (rowOf (s, 34));
-            instrumentInfo.setBounds (rowOf (s, 18));
-            auto buttons = rowOf (s, 30);
-            allSimpler.setBounds (buttons.removeFromLeft (170));
-            buttons.removeFromLeft (8);
-            allSampler.setBounds (buttons.removeFromLeft (220));
-            exportInfo.setBounds (rowOf (s, 32));
-            exportButton.setBounds (rowOf (s, 30).withWidth (200));
-        });
+            defs[i].layout (s);
+            column.removeFromTop (sectionGap);
+        }
     }
 
     void SettingsPanel::paint (juce::Graphics& g)
@@ -233,7 +292,7 @@ namespace dovaky
         for (size_t i = 0; i < sections.size(); ++i)
         {
             const auto& s = sections[i];
-            if (i > 0)
+            if (! s.columnStart)
             {
                 g.setColour (colours::panelLight);
                 g.fillRect ((float) s.bounds.getX(), (float) s.bounds.getY() - 10.0f, (float) s.bounds.getWidth(), 1.0f);

@@ -110,20 +110,36 @@ namespace dovaky
         {
             lastKey = key;
             const bool loop = processor.isLoopMode (lane);
-            setMouseCursor (loop ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
+            setMouseCursor (loop && fixedTooltip.isEmpty() ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
             const double bpm = processor.getLoopBpm (lane);
             setTooltip (! loop ? juce::String ("Sound shape: click to edit start, attack, length and fade")
                                : (bpm > 0.0 ? "Loop: " + juce::String (bpm, bpm == std::floor (bpm) ? 0 : 1) + " BPM, "
                                                   + juce::String (processor.getLoopBeats (lane)) + " beats, synced to the project tempo"
                                             : juce::String ("Loop mode: no loop loaded")));
+            if (fixedTooltip.isNotEmpty())
+                setTooltip (fixedTooltip);
             repaint();
         }
     }
 
     void WaveThumbnail::mouseUp (const juce::MouseEvent& e)
     {
-        if (e.mouseWasClicked() && getLocalBounds().contains (e.getPosition()) && onClick)
+        if (! dragging && e.mouseWasClicked() && getLocalBounds().contains (e.getPosition()) && onClick)
             onClick();
+        dragging = false;
+    }
+
+    void WaveThumbnail::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (dragging || ! getDragFile || e.getDistanceFromDragStart() < 5)
+            return;
+        const auto file = getDragFile();
+        if (! file.existsAsFile())
+            return;
+        dragging = true;
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this,
+                                                                    [safe = juce::Component::SafePointer<WaveThumbnail> (this)]
+                                                                    { if (safe != nullptr) safe->dragging = false; });
     }
 
     void WaveThumbnail::paint (juce::Graphics& gr)
@@ -197,7 +213,8 @@ namespace dovaky
 
     juce::Rectangle<float> ShapeWaveView::waveArea() const
     {
-        return getLocalBounds().toFloat().reduced (12.0f, 0.0f).withTrimmedTop (40.0f).withTrimmedBottom (20.0f);
+        return compact ? getLocalBounds().toFloat().reduced (10.0f, 0.0f).withTrimmedTop (37.0f).withTrimmedBottom (6.0f)
+                       : getLocalBounds().toFloat().reduced (12.0f, 0.0f).withTrimmedTop (40.0f).withTrimmedBottom (20.0f);
     }
 
     float ShapeWaveView::sampleToX (double s, const Geometry& g) const
@@ -380,6 +397,8 @@ namespace dovaky
             drawDot (curveHandle (g), colours::background, {}, false);
 
         // Axe du temps (ms du sample d'origine)
+        if (compact)
+            return;
         gr.setColour (colours::textDim);
         gr.setFont (juce::Font (juce::FontOptions (10.0f)));
         const double totalMs = g.length / sr * 1000.0;
@@ -471,7 +490,7 @@ namespace dovaky
         }
         else if (dragging != Handle::none)
         {
-            dragTo (e.position.x, e.mods.isShiftDown());
+            dragTo (e.position.x, e.mods.isShiftDown() != snap);
         }
     }
 

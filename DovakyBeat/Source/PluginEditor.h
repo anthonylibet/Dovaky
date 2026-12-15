@@ -4,6 +4,7 @@
 #include "LaneComponent.h"
 #include "LibraryPanel.h"
 #include "ShapePanel.h"
+#include "SoundPanel.h"
 #include "MidiEditor.h"
 #include "FxPanel.h"
 #include "TypeColoursPanel.h"
@@ -50,6 +51,11 @@ namespace dovaky
         void openTypeColours (int category = catKick);
         /** Ouvre le panneau Settings (bibliotheque, volume, couleurs, favoris, Ableton). */
         void openSettings();
+        /** Vue compacte : le panneau du son d'une piste (forme, recherche, Ableton), centre sur la fenetre. */
+        void openSoundPanel (int lane);
+        /** Vue compacte (par defaut, fenetre plus petite) ou classique ; la fenetre change de taille tout de suite. */
+        void setCompactView (bool compactView);
+        bool isCompactView() const { return compact; }
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -69,6 +75,9 @@ namespace dovaky
         void openAllStylePicker();
         void updateAllStyle();
         void updateFxButton();
+        void applyView();
+        void resizedCompact();
+        void resizedClassic();
 
         DovakyBeatProcessor& processor;
         DovakyLook look;
@@ -79,6 +88,9 @@ namespace dovaky
         IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
         StyleBox allStyleBox;   // style de toutes les pistes
         juce::TextButton settingsButton;
+        IconButton gearButton { IconButton::Icon::gear, "Settings: sample library, loudness, view, track colours, favourites, Ableton" };
+        juce::Label kitLabel;
+        bool compact = true;
         juce::Slider swing;
         juce::Label swingLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> swingAttachment;
@@ -86,6 +98,7 @@ namespace dovaky
         juce::ComboBox lengthBox;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lengthAttachment;
         int shownBars = numBars;
+        std::array<juce::TextButton, 3> lengthButtons;   // vue compacte : 1 bar / 2 bars / 4 bars
 
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
@@ -113,6 +126,7 @@ namespace dovaky
 
         std::unique_ptr<LibraryPanel> libraryPanel;
         std::unique_ptr<ShapePanel> shapePanel;
+        std::unique_ptr<SoundPanel> soundPanel;
         std::unique_ptr<MidiEditorPanel> midiPanel;
         std::unique_ptr<FxPanel> fxPanel;
         std::unique_ptr<SettingsPanel> settingsPanel;

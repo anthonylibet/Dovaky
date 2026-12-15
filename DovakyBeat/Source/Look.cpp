@@ -91,11 +91,11 @@ namespace dovaky
     void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f);
-        auto bg = getToggleState() ? colours::accent.withAlpha (0.35f) : colours::panelLight;
+        auto bg = getToggleState() ? onColour : offColour;
         if (down)             bg = bg.brighter (0.25f);
         else if (highlighted) bg = bg.brighter (0.12f);
         g.setColour (bg);
-        g.fillRoundedRectangle (r, 5.0f);
+        g.fillRoundedRectangle (r, juce::jmin (radius, r.getHeight() * 0.5f, r.getWidth() * 0.5f));
 
         const auto iconArea = label.isEmpty() ? r : r.withWidth (r.getHeight()).translated (6.0f, 0.0f);
         const auto s = juce::jmin (iconArea.getWidth(), iconArea.getHeight()) * 0.5f;
@@ -260,6 +260,28 @@ namespace dovaky
                         const float x0 = i == 0 ? box.getX() + s * 0.62f : box.getX() - s * 0.05f;
                         g.drawLine (x0, y, box.getRight() + s * 0.1f, y, 1.6f);
                     }
+                break;
+            }
+
+            case Icon::gear:
+            {
+                // roue dentee : 8 dents autour d'un anneau
+                const auto c = box.getCentre();
+                const float outer = s * 0.62f, inner = s * 0.44f;
+                juce::Path gear;
+                for (int i = 0; i < 16; ++i)
+                {
+                    const float a0 = juce::MathConstants<float>::twoPi * ((float) i - 0.5f) / 16.0f;
+                    const float a1 = juce::MathConstants<float>::twoPi * ((float) i + 0.5f) / 16.0f;
+                    const float rad = i % 2 == 0 ? outer : inner;
+                    const auto p0 = c.getPointOnCircumference (rad, a0), p1 = c.getPointOnCircumference (rad, a1);
+                    if (i == 0) gear.startNewSubPath (p0); else gear.lineTo (p0);
+                    gear.lineTo (p1);
+                }
+                gear.closeSubPath();
+                gear.addEllipse (juce::Rectangle<float> (s * 0.4f, s * 0.4f).withCentre (c));
+                gear.setUsingNonZeroWinding (false);
+                g.fillPath (gear);
                 break;
             }
 

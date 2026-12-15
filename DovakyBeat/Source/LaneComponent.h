@@ -60,6 +60,18 @@ namespace dovaky
 
         std::function<void (int lane)> onEditShape;
         std::function<void (int lane)> onEditMidi;
+        std::function<void (int lane)> onOpenSound;   // vue compacte : clic sur la vignette, panneau du son
+
+        /** Vue compacte : une ligne (type, vignette, fleches, favoris, verrou, grille, volume) ; le reste est
+            dans le panneau du son. Vue classique : deux lignes avec tous les reglages. */
+        void setCompact (bool compactView);
+        bool isCompact() const { return compact; }
+        juce::Rectangle<int> getGridBounds() const { return grid.getBounds(); }
+        juce::Rectangle<int> getVolumeBounds() const { return volume.getBounds(); }
+        /** Menu du mode de la piste (SHOT / LOOP / MIDI, fichiers MIDI), ouvert sous "target" (le bouton du mode par defaut). */
+        void openModeMenu (juce::Component* target = nullptr);
+        /** Panneau des styles, ouvert sous "anchor" (le selecteur de style de la piste par defaut). */
+        void openStylePicker (juce::Component* anchor = nullptr);
         void setBar (int bar) { grid.setBar (bar); }
         void repaintGrid() { grid.repaint(); }
 
@@ -76,10 +88,9 @@ namespace dovaky
         void rebuildCategories();
         bool categoriesForLoop = false;
         void openFilter();
-        void openStylePicker();
         void updateTuneButton();
-        void openModeMenu();
         void chooseMidiFile();
+        bool compact = false;
 
         DovakyBeatProcessor& processor;
         const int lane;

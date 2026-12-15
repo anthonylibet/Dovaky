@@ -159,6 +159,10 @@ namespace dovaky
 
         SampleDatabase& getDatabase() { return *database; }
 
+        /** Vue de l'interface (reglage de l'ordinateur, pour tous les projets) : compacte (par defaut) ou classique. */
+        bool isCompactView() { return getDatabase().getSettings().getValue ("view", "compact") != "classic"; }
+        void setCompactView (bool compact) { getDatabase().getSettings().setValue ("view", compact ? "compact" : "classic"); }
+
         //== Section FX (riser, downlifter, impact), calee sur la grille ===============
         juce::File getFxFile (int slot) const { return fx[(size_t) slot].file; }
         SampleData::Ptr getFxSample (int slot) const;

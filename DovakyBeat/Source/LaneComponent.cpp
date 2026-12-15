@@ -355,8 +355,10 @@ namespace dovaky
         juce::CallOutBox::launchAsynchronously (std::move (popup), filterButton.getScreenBounds(), nullptr);
     }
 
-    void LaneComponent::openStylePicker()
+    void LaneComponent::openStylePicker (juce::Component* anchor)
     {
+        if (anchor == nullptr)
+            anchor = &style;
         const bool loop = processor.isLoopMode (lane);
         const int category = processor.getCategory (lane);
         auto& db = processor.getDatabase();
@@ -379,7 +381,7 @@ namespace dovaky
             safe->refresh();
         };
         auto* top = getTopLevelComponent();
-        juce::CallOutBox::launchAsynchronously (std::move (picker), top->getLocalArea (this, style.getBounds()), top);
+        juce::CallOutBox::launchAsynchronously (std::move (picker), top->getLocalArea (anchor->getParentComponent(), anchor->getBounds()), top);
     }
 
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)
@@ -414,7 +416,18 @@ namespace dovaky
         play.onClick = [this] { processor.preview (lane); };
         lock.setClickingTogglesState (true);
         lock.onClick = [this] { processor.setLocked (lane, lock.getToggleState()); };
-        thumbnail.onClick = [this] { if (onEditShape && ! processor.isLoopMode (lane)) onEditShape (lane); };
+        thumbnail.onClick = [this]
+        {
+            if (compact)
+            {
+                if (onOpenSound) onOpenSound (lane);
+            }
+            else if (onEditShape && ! processor.isLoopMode (lane))
+            {
+                onEditShape (lane);
+            }
+        };
+        thumbnail.getDragFile = [this] { return compact ? processor.getSampleFile (lane) : juce::File(); };
         grid.onEditMidi = [this] { if (onEditMidi) onEditMidi (lane); };
         addAndMakeVisible (thumbnail);
 
@@ -556,6 +569,9 @@ namespace dovaky
         grip.setColour (colour);
         for (auto* s : { &volume, &pitch })
             s->setColour (juce::Slider::rotarySliderFillColourId, colour);
+        for (auto* b : { &lock, &favouritesButton })
+            b->setOnColour (compact ? colour.withAlpha (0.38f) : colours::accent.withAlpha (0.35f));
+        play.setCornerRadius (compact ? 100.0f : 5.0f);
         thumbnail.repaint();
         grid.repaint();
         repaint();
@@ -680,14 +696,40 @@ namespace dovaky
         updateTuneButton();
     }
 
+    void LaneComponent::setCompact (bool compactView)
+    {
+        compact = compactView;
+        for (juce::Component* c : { (juce::Component*) &style, (juce::Component*) &sampleName, (juce::Component*) &position,
+                                    (juce::Component*) &samePack, (juce::Component*) &similar, (juce::Component*) &filterButton,
+                                    (juce::Component*) &tune, (juce::Component*) &modeButton, (juce::Component*) &pitch,
+                                    (juce::Component*) &volumeLabel, (juce::Component*) &pitchLabel, (juce::Component*) &shapeLabel })
+            c->setVisible (! compact);
+        thumbnail.setFixedTooltip (compact ? fr ("Click: this sound's settings (shape, search, Ableton). Drag: the original sample into Ableton")
+                                           : juce::String());
+        applyColour();
+        resized();
+        repaint();
+    }
+
     void LaneComponent::paint (juce::Graphics& g)
     {
         auto r = getLocalBounds().toFloat();
         g.setColour (colours::panel);
-        g.fillRoundedRectangle (r, 8.0f);
+        g.fillRoundedRectangle (r, compact ? 7.0f : 8.0f);
 
         g.setColour (colour);
-        g.fillRoundedRectangle (r.withWidth (5.0f), 2.5f);
+        if (compact)
+        {
+            g.fillRoundedRectangle (r.withWidth (3.0f), 1.5f);
+            // fonds des groupes de boutons (fleches / favoris + verrou)
+            g.setColour (colours::background);
+            for (auto group : { prev.getBounds().getUnion (dice.getBounds()), star.getBounds().getUnion (lock.getBounds()) })
+                g.fillRoundedRectangle (group.expanded (2).toFloat(), 6.0f);
+        }
+        else
+        {
+            g.fillRoundedRectangle (r.withWidth (5.0f), 2.5f);
+        }
 
         if (dragHover)
         {
@@ -700,6 +742,37 @@ namespace dovaky
 
     void LaneComponent::resized()
     {
+        if (compact)
+        {
+            // Une ligne : [grip] (play) [type v] [vignette] [< > de] [* *= verrou] [grille .........] (vol) M S
+            auto r = getLocalBounds().withTrimmedLeft (4).withTrimmedRight (8);
+            grip.setBounds (r.removeFromLeft (14).reduced (0, 6));
+            r.removeFromLeft (2);
+            play.setBounds (r.removeFromLeft (28).withSizeKeepingCentre (28, 28));
+            r.removeFromLeft (8);
+            category.setBounds (r.removeFromLeft (108).withSizeKeepingCentre (108, 28));
+            r.removeFromLeft (8);
+            thumbnail.setBounds (r.removeFromLeft (100).reduced (0, 7));
+            r.removeFromLeft (10);
+            auto seg = r.removeFromLeft (3 * 25).withSizeKeepingCentre (3 * 25, 24);
+            for (juce::Component* b : { &prev, &next, &dice })
+                b->setBounds (seg.removeFromLeft (25));
+            r.removeFromLeft (10);
+            seg = r.removeFromLeft (3 * 26).withSizeKeepingCentre (3 * 26, 24);
+            for (juce::Component* b : { &star, &favouritesButton, &lock })
+                b->setBounds (seg.removeFromLeft (26));
+            r.removeFromLeft (12);
+
+            solo.setBounds (r.removeFromRight (24).withSizeKeepingCentre (24, 24));
+            r.removeFromRight (3);
+            mute.setBounds (r.removeFromRight (24).withSizeKeepingCentre (24, 24));
+            r.removeFromRight (8);
+            volume.setBounds (r.removeFromRight (34).withSizeKeepingCentre (34, 34));
+            r.removeFromRight (10);
+            grid.setBounds (r.reduced (0, 6));
+            return;
+        }
+
         auto r = getLocalBounds().reduced (10, 8);
         grip.setBounds (r.getX() - 1, r.getY(), 16, r.getHeight());   // a cote de la bande de couleur
         r.removeFromLeft (16);
@@ -801,8 +874,10 @@ namespace dovaky
                                   });
     }
 
-    void LaneComponent::openModeMenu()
+    void LaneComponent::openModeMenu (juce::Component* target)
     {
+        if (target == nullptr)
+            target = &modeButton;
         const int mode = processor.getLaneMode (lane);
         const auto clip = processor.getMidiClip (lane);
         juce::PopupMenu menu;
@@ -816,7 +891,7 @@ namespace dovaky
         menu.addItem (6, fr ("Import the MIDI clip selected in Ableton"));
 
         juce::Component::SafePointer<LaneComponent> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&modeButton), [safe, clip] (int result)
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [safe, clip] (int result)
         {
             if (safe == nullptr || result == 0)
                 return;

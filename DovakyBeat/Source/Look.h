@@ -70,19 +70,26 @@ namespace dovaky
     class IconButton : public juce::Button
     {
     public:
-        enum class Icon { previous, next, dice, play, stop, lock, folder, close, pack, filter, tune, similar, undo, redo, star, favourites };
+        enum class Icon { previous, next, dice, play, stop, lock, folder, close, pack, filter, tune, similar, undo, redo, star, favourites, gear };
 
         IconButton (Icon icon, const juce::String& tooltip);
         void setIcon (Icon i) { icon = i; repaint(); }
         void setIconColour (juce::Colour c) { colour = c; repaint(); }
         /** Texte a droite de l'icone (bouton plus large). */
         void setLabel (const juce::String& text) { label = text; repaint(); }
+        /** Fond du bouton allume (par defaut : violet translucide) et fond eteint. */
+        void setOnColour (juce::Colour c) { onColour = c; repaint(); }
+        void setOffColour (juce::Colour c) { offColour = c; repaint(); }
+        /** Arrondi des coins (un rayon >= la moitie de la hauteur : bouton rond). */
+        void setCornerRadius (float r) { radius = r; repaint(); }
 
         void paintButton (juce::Graphics&, bool highlighted, bool down) override;
 
     private:
         Icon icon;
         juce::Colour colour = colours::text;
+        juce::Colour onColour = colours::accent.withAlpha (0.35f), offColour = colours::panelLight;
+        float radius = 5.0f;
         juce::String label;
     };
 }

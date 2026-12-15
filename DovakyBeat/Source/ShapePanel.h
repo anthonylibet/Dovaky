@@ -32,6 +32,11 @@ namespace dovaky
         void setParam (const juce::String& suffix, float value);
         /** Valeur de note (indice de "len") la plus proche d'une duree en temps. */
         static int nearestTempoChoice (double beats);
+        /** Snap : la fin se cale sur les valeurs de note sans tenir Maj (Maj fait alors l'inverse). */
+        void setSnap (bool on) { snap = on; }
+        bool isSnapping() const { return snap; }
+        /** Marges de la forme d'onde (haut : valeurs de note et etiquettes, bas : axe du temps). */
+        void setCompactMargins (bool compactLayout) { compact = compactLayout; repaint(); }
 
     private:
         enum class Handle { none, start, end, fade, attack, curve };
@@ -53,6 +58,7 @@ namespace dovaky
         juce::Colour colour;   // relue au dessin (couleur du type de son)
         Handle dragging = Handle::none;
         float dragStartCurve = 0.0f;
+        bool snap = false, compact = false;
 
         SampleData* peaksFor = nullptr;
         int peaksWidth = 0;
@@ -74,18 +80,25 @@ namespace dovaky
         WaveThumbnail (DovakyBeatProcessor& p, int laneIndex);
 
         std::function<void()> onClick;
+        /** Fichier a glisser hors du plugin (vers Ableton) quand on tire la vignette ; vide = pas de glisser. */
+        std::function<juce::File()> getDragFile;
+        /** Infobulle fixe (vue compacte) ; vide : celle qui decrit la forme ou la boucle. */
+        void setFixedTooltip (const juce::String& tip) { fixedTooltip = tip; lastKey = {}; refreshIfChanged(); }
         void refreshIfChanged();   // a appeler regulierement : ne redessine que si le son ou sa forme changent
 
         void paint (juce::Graphics&) override;
         void mouseEnter (const juce::MouseEvent&) override { repaint(); }
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
         void mouseUp (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
         void resized() override { peaksWidth = 0; }
 
     private:
         DovakyBeatProcessor& processor;
         const int lane;
         juce::Colour colour;   // relue au dessin (couleur du type de son)
+        bool dragging = false;
+        juce::String fixedTooltip;
 
         juce::String lastKey;
         SampleData* peaksFor = nullptr;

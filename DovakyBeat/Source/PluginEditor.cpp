@@ -76,6 +76,13 @@ namespace dovaky
         settingsButton.setTooltip ("Sample library, loudness, track colours, favourites, Ableton");
         settingsButton.onClick = [this] { openSettings(); };
         addAndMakeVisible (settingsButton);
+        gearButton.onClick = [this] { openSettings(); };
+        addChildComponent (gearButton);
+        kitLabel.setText ("KIT", juce::dontSendNotification);
+        kitLabel.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        kitLabel.setColour (juce::Label::textColourId, colours::textDim);
+        kitLabel.setJustificationType (juce::Justification::centredRight);
+        addChildComponent (kitLabel);
 
         swing.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         swing.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 16);
@@ -98,6 +105,22 @@ namespace dovaky
         lengthBox.setTooltip ("Pattern length: the sequencer loops over 1, 2 or 4 bars, and the export has the same length");
         lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "length", lengthBox);
         addAndMakeVisible (lengthBox);
+        for (int i = 0; i < (int) lengthButtons.size(); ++i)
+        {
+            auto& b = lengthButtons[(size_t) i];
+            const int bars = barsForLengthChoice (i);
+            b.setButtonText (juce::String (bars) + (bars == 1 ? " bar" : " bars"));
+            b.setTooltip ("Pattern length: the sequencer loops over 1, 2 or 4 bars, and the export has the same length");
+            b.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3a3560));
+            b.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            b.onClick = [this, i]
+            {
+                if (auto* param = processor.apvts.getParameter ("length"))
+                    param->setValueNotifyingHost (param->convertTo0to1 ((float) i));
+                updateLoopLength();
+            };
+            addChildComponent (b);
+        }
 
         recentBox.addItemList ({ "All sounds", "Last 7 days", "Last 30 days", "Last 6 months" }, 1);
         recentBox.setTooltip (fr ("Recent sounds: ◀ ▶ and 🎲 only pick sounds downloaded in this period "
@@ -151,6 +174,7 @@ namespace dovaky
             auto* laneComponent = laneComponents.add (new LaneComponent (processor, l));
             laneComponent->onEditShape = [this] (int lane) { openShapeEditor (lane); };
             laneComponent->onEditMidi = [this] (int lane) { openMidiEditor (lane); };
+            laneComponent->onOpenSound = [this] (int lane) { openSoundPanel (lane); };
             addAndMakeVisible (laneComponent);
         }
 
@@ -210,7 +234,7 @@ namespace dovaky
         processor.addChangeListener (this);
         processor.getDatabase().addChangeListener (this);
 
-        setSize (1320, 800);
+        applyView();
         updateBridgeStatus();
         updateKeyStatus();
         shownBars = -1;
@@ -261,6 +285,10 @@ namespace dovaky
             juce::CallOutBox::launchAsynchronously (std::move (panel), safe->getLocalArea (nullptr, screenArea), safe.getComponent());
         };
         settingsPanel->onChanged = [safe] { if (safe != nullptr) safe->refreshAll(); };
+        settingsPanel->onViewChanged = [safe] (bool compactView)
+        {
+            juce::MessageManager::callAsync ([safe, compactView] { if (safe != nullptr) safe->setCompactView (compactView); });
+        };
         addAndMakeVisible (*settingsPanel);
         settingsPanel->setBounds (getLocalBounds());
     }
@@ -310,6 +338,59 @@ namespace dovaky
         shapePanel->setBounds (getLocalBounds());
     }
 
+    void DovakyBeatEditor::openSoundPanel (int lane)
+    {
+        soundPanel = std::make_unique<SoundPanel> (processor, lane);
+        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
+        soundPanel->onClose = [safe]
+        {
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->soundPanel.reset(); });
+        };
+        soundPanel->onChanged = [safe] { if (safe != nullptr) safe->refreshAll(); };
+        soundPanel->onOpenStyle = [safe, lane] (juce::Component& anchor)
+        {
+            if (safe != nullptr)
+                safe->laneComponents[lane]->openStylePicker (&anchor);
+        };
+        soundPanel->onModeMenu = [safe, lane] (juce::Component& menuTarget)
+        {
+            if (safe != nullptr)
+                safe->laneComponents[lane]->openModeMenu (&menuTarget);
+        };
+        soundPanel->onEditMidi = [safe, lane] { if (safe != nullptr) safe->openMidiEditor (lane); };
+        addAndMakeVisible (*soundPanel);
+        soundPanel->setBounds (getLocalBounds());
+        if (isShowing())
+            soundPanel->grabKeyboardFocus();
+    }
+
+    void DovakyBeatEditor::setCompactView (bool compactView)
+    {
+        processor.setCompactView (compactView);
+        applyView();
+    }
+
+    void DovakyBeatEditor::applyView()
+    {
+        compact = processor.isCompactView();
+        for (auto* lane : laneComponents)
+            lane->setCompact (compact);
+        lengthBox.setVisible (! compact);
+        settingsButton.setVisible (! compact);
+        gearButton.setVisible (compact);
+        kitLabel.setVisible (compact);
+        for (auto& b : lengthButtons)
+            b.setVisible (compact);
+        shapePanel.reset();
+        soundPanel.reset();
+        // L'hote suit le changement de taille (VST3 / AU) ; sinon, fermer et rouvrir la fenetre du plugin.
+        setSize (compact ? 1040 : 1320, compact ? 560 : 800);
+        resized();
+        repaint();
+        if (settingsPanel != nullptr)
+            settingsPanel->toFront (false);
+    }
+
     void DovakyBeatEditor::openMidiEditor (int lane)
     {
         midiPanel = std::make_unique<MidiEditorPanel> (processor, lane);
@@ -328,6 +409,7 @@ namespace dovaky
         processor.getDatabase().removeChangeListener (this);
         libraryPanel.reset();
         shapePanel.reset();
+        soundPanel.reset();
         midiPanel.reset();
         fxPanel.reset();
         settingsPanel.reset();
@@ -355,6 +437,8 @@ namespace dovaky
         status.setText (text, juce::dontSendNotification);
         updateAllStyle();
         updateFxButton();
+        if (soundPanel != nullptr)
+            soundPanel->refresh();
     }
 
     void DovakyBeatEditor::updateAllStyle()
@@ -484,6 +568,11 @@ namespace dovaky
 
     bool DovakyBeatEditor::keyPressed (const juce::KeyPress& key)
     {
+        if (key == juce::KeyPress::escapeKey && soundPanel != nullptr)
+        {
+            soundPanel.reset();
+            return true;
+        }
         if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
         {
             undo();
@@ -537,6 +626,8 @@ namespace dovaky
         for (int b = 0; b < numBars; ++b)
             barButtons[(size_t) b].setEnabled (b < bars);
         copyBarButton.setEnabled (bars > 1);
+        for (int i = 0; i < (int) lengthButtons.size(); ++i)
+            lengthButtons[(size_t) i].setToggleState (barsForLengthChoice (i) == bars, juce::dontSendNotification);
         if (currentBar >= bars)
         {
             barButtons[0].setToggleState (true, juce::dontSendNotification);
@@ -565,11 +656,36 @@ namespace dovaky
     {
         g.fillAll (colours::background);
 
-        g.setColour (colours::text);
-        g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
-        g.drawText ("DOVAKY", 20, 16, 100, 28, juce::Justification::centredLeft);
-        g.setColour (colours::accent);
-        g.drawText ("BEAT", 112, 16, 70, 28, juce::Justification::centredLeft);
+        if (compact)
+        {
+            g.setColour (colours::text);
+            g.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
+            g.drawText ("DOVAKY", 14, 10, 80, 32, juce::Justification::centredLeft);
+            g.setColour (colours::accent);
+            g.drawText ("BEAT", 90, 10, 60, 32, juce::Justification::centredLeft);
+
+            // Regle des temps au-dessus de la grille, legende du volume
+            if (auto* first = laneComponents.getFirst())
+            {
+                const auto grid = first->getGridBounds() + first->getPosition();
+                const auto vol = first->getVolumeBounds() + first->getPosition();
+                const int y = first->getY() - 16;
+                g.setColour (colours::textDim);
+                g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+                for (int beat = 0; beat < 4; ++beat)
+                    g.drawText (juce::String (beat + 1), grid.getX() + grid.getWidth() * beat / 4 + 2, y, 20, 14, juce::Justification::centredLeft);
+                g.drawText ("VOL", vol.getX() - 4, y, vol.getWidth() + 8, 14, juce::Justification::centred);
+                g.drawText ("DRAG", midiChip.getX() - 44, midiChip.getY(), 38, midiChip.getHeight(), juce::Justification::centredRight);
+            }
+        }
+        else
+        {
+            g.setColour (colours::text);
+            g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
+            g.drawText ("DOVAKY", 20, 16, 100, 28, juce::Justification::centredLeft);
+            g.setColour (colours::accent);
+            g.drawText ("BEAT", 112, 16, 70, 28, juce::Justification::centredLeft);
+        }
 
         // Indicateur de la mesure en cours de lecture sous les boutons de mesure
         const int step = processor.getPlayStep();
@@ -582,6 +698,101 @@ namespace dovaky
     }
 
     void DovakyBeatEditor::resized()
+    {
+        if (compact)
+            resizedCompact();
+        else
+            resizedClassic();
+
+        for (juce::Component* panel : { (juce::Component*) libraryPanel.get(), (juce::Component*) shapePanel.get(),
+                                        (juce::Component*) soundPanel.get(), (juce::Component*) midiPanel.get(),
+                                        (juce::Component*) fxPanel.get(), (juce::Component*) settingsPanel.get() })
+            if (panel != nullptr)
+                panel->setBounds (getLocalBounds());
+    }
+
+    void DovakyBeatEditor::resizedCompact()
+    {
+        auto r = getLocalBounds().reduced (12, 10);
+
+        // Ligne 1 : logo, annuler / retablir | KIT : recents, style, Random kit | KEY | reglages
+        auto header = r.removeFromTop (32);
+        header.removeFromLeft (146);
+        undoButton.setBounds (header.removeFromLeft (30).reduced (0, 2));
+        header.removeFromLeft (2);
+        redoButton.setBounds (header.removeFromLeft (30).reduced (0, 2));
+        header.removeFromLeft (14);
+        gearButton.setBounds (header.removeFromRight (32).reduced (0, 1));
+        header.removeFromRight (10);
+        keyStatus.setBounds (header.removeFromRight (keyStatus.getText().isEmpty() ? 0 : 104));
+        keyBox.setBounds (header.removeFromRight (112).reduced (0, 2));
+        header.removeFromRight (4);
+        keyLabel.setBounds (header.removeFromRight (32));
+        header.removeFromRight (12);
+        randomKitButton.setBounds (header.removeFromRight (122).reduced (0, 2));
+        header.removeFromRight (8);
+        allStyleBox.setBounds (header.removeFromRight (148).reduced (0, 2));
+        header.removeFromRight (4);
+        recentBox.setBounds (header.removeFromRight (118).reduced (0, 2));
+        header.removeFromRight (4);
+        kitLabel.setBounds (header.removeFromRight (30));
+        header.removeFromRight (8);
+        transport.setBounds (header);
+
+        // Ligne 2 : longueur, mesures, copier / effacer, swing | FX
+        r.removeFromTop (8);
+        auto bars = r.removeFromTop (30);
+        for (auto& b : lengthButtons)
+            b.setBounds (bars.removeFromLeft (62));
+        bars.removeFromLeft (14);
+        for (auto& b : barButtons)
+        {
+            b.setBounds (bars.removeFromLeft (32));
+            bars.removeFromLeft (3);
+        }
+        bars.removeFromLeft (11);
+        copyBarButton.setBounds (bars.removeFromLeft (100));
+        bars.removeFromLeft (6);
+        clearButton.setBounds (bars.removeFromLeft (62));
+        bars.removeFromLeft (20);
+        swingLabel.setBounds (bars.removeFromLeft (44));
+        swing.setBounds (bars.removeFromLeft (92).expanded (0, 3));
+        fxButton.setBounds (bars.removeFromRight (216));
+
+        // Regle des temps (dessinee), puis les pistes
+        r.removeFromTop (22);
+        auto footer = r.removeFromBottom (62);
+        const int gap = 4;
+        const int laneH = juce::jmin (50, (r.getHeight() - (numLanes - 1) * gap) / numLanes);
+        for (auto* lane : laneComponents)
+        {
+            lane->setBounds (r.removeFromTop (laneH));
+            r.removeFromTop (gap);
+        }
+
+        // Pied : envoyer (+ destination), delier, build-up, script Ableton | glisser MIDI / audio ; message
+        footer.removeFromTop (6);
+        auto row = footer.removeFromTop (36);
+        exportButton.setBounds (row.removeFromLeft (150));
+        row.removeFromLeft (4);
+        target.setBounds (row.removeFromLeft (112).reduced (0, 3));
+        row.removeFromLeft (8);
+        unlinkButton.setBounds (row.removeFromLeft (68).reduced (0, 4));
+        row.removeFromLeft (12);
+        buildUpButton.setBounds (row.removeFromLeft (84).reduced (0, 4));
+        row.removeFromLeft (4);
+        buildUpBars.setBounds (row.removeFromLeft (90).reduced (0, 4));
+        row.removeFromLeft (12);
+        audioChip.setBounds (row.removeFromRight (104).reduced (0, 2));
+        row.removeFromRight (6);
+        midiChip.setBounds (row.removeFromRight (104).reduced (0, 2));
+        row.removeFromRight (50);
+        bridgeStatus.setBounds (row);
+        footer.removeFromTop (4);
+        status.setBounds (footer);
+    }
+
+    void DovakyBeatEditor::resizedClassic()
     {
         auto r = getLocalBounds().reduced (16, 12);
 
@@ -656,17 +867,6 @@ namespace dovaky
         midiChip.setBounds (row.removeFromRight (150));
         footer.removeFromTop (6);
         status.setBounds (footer);
-
-        if (libraryPanel != nullptr)
-            libraryPanel->setBounds (getLocalBounds());
-        if (shapePanel != nullptr)
-            shapePanel->setBounds (getLocalBounds());
-        if (midiPanel != nullptr)
-            midiPanel->setBounds (getLocalBounds());
-        if (fxPanel != nullptr)
-            fxPanel->setBounds (getLocalBounds());
-        if (settingsPanel != nullptr)
-            settingsPanel->setBounds (getLocalBounds());
     }
 }
 

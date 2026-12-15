@@ -8,7 +8,45 @@ de Dovaky Beat sous forme d'instrument, qui peut remplacer le Simpler à l'expor
 
 ![Interface](docs/interface.png)
 
+## Deux vues : compacte (par défaut) et classique
+
+**Settings → View** choisit la vue : **Compact** (par défaut) ou **Classic** (l'ancienne). Le choix est gardé pour
+tous les projets. La fenêtre change de taille tout de suite (1040 × 560 en compacte, 1320 × 800 en classique) ;
+si ton hôte garde l'ancienne taille, ferme et rouvre la fenêtre du plugin.
+
+- **Vue compacte** : **une ligne par piste**, de gauche à droite : la poignée ⋮⋮ (glisser la piste vers Ableton),
+  ▶ (écouter), le **type** (menu), la **forme d'onde** du son, ◀ ▶ 🎲, ☆ (favori), ★≡ (favoris seulement),
+  le **cadenas** (Random kit garde ce son), la grille de 16 pas (chiffres des temps au-dessus), **VOL**, **M** et **S**.
+  En haut : **KIT** (sons récents, style de toutes les pistes, Random kit), **KEY**, la roue des **Settings** ; puis
+  **1 bar / 2 bars / 4 bars**, les mesures, Copy to all, Clear, Swing et FX.
+- **Clic sur la forme d'onde** : le **panneau du son** s'ouvre au centre de la fenêtre (un Dovaky Sampler simplifié,
+  limité à ce que le Simpler sait refaire), aux couleurs de la piste. **Glisser** la forme d'onde dépose le sample
+  d'origine dans Ableton. Un clic à côté, ✕ ou Échap ferme le panneau.
+- **Vue classique** : deux lignes par piste avec tous les réglages sur la piste (nom du sample, mode, style, filtre,
+  similaires, pack, accordage, pitch) et l'éditeur de forme d'origine.
+
+![Panneau du son](docs/son.png)
+
+**Le panneau du son**, de haut en bas :
+
+- **En-tête** : le type de la piste, **SHOT / LOOP / MIDI** (▾ : éditer les notes, charger un `.mid`, importer le
+  clip sélectionné dans Ableton), ◀ ▶ 🎲 ▶, le **nom du sample** (à glisser vers Ableton), le compteur « 4 / 96 »,
+  puis **ABLETON : Simpler | Dovaky Sampler** (instrument de la piste à l'export ; une boucle part en clip audio).
+- **Recherche** : le **style**, les **mots** (`punchy, 909…` ; Entrée tire un son), **Similar**, **Same pack**,
+  **In key** (accordage sur la tonalité du projet).
+- **Bloc de la courbe** : la forme d'onde avec ses poignées (Start, End, Attack, Fade et la courbe du fondu, comme
+  l'éditeur de forme), **Snap** (la fin se cale sur les valeurs de note ; Maj fait l'inverse), **Reset**, et les potards
+  **Start, Attack, Fade, Curve | Transpose | Volume**.
+- **À droite** : la longueur en un clic (**1/32, 1/16, 1/8, 1/4, 1/2, Full**), **One-shot | Gate** (Gate : chaque note
+  MIDI dure la longueur du son, Simpler en mode Classic, le fondu devient le Release), **Root on C, real notes**, et ce
+  que la piste deviendra dans Ableton. En mode loop, le bloc montre la boucle (tempo, temps) : ni longueur ni Gate.
+
+![Vue classique](docs/interface-classique.png)
+
 ## Ce que fait le plugin
+
+Les descriptions ci-dessous suivent la vue classique ; en vue compacte, ce qui n'est pas sur la ligne de la piste est
+dans le panneau du son.
 
 | | |
 |---|---|
@@ -37,7 +75,7 @@ de Dovaky Beat sous forme d'instrument, qui peut remplacer le Simpler à l'expor
 | **Normalize** | Dans **Settings**, section **Loudness** (ON par défaut) : chaque sample est ramené au **même volume perçu** (sonie EBU R128 sur les 100 ms les plus fortes, donc l'attaque), sans jamais dépasser −1 dBFS en crête. Un hat discret et un clap très fort sortent au même niveau ; les potards **VOL** règlent ensuite l'équilibre (survole VOL pour voir le gain appliqué). Dans Ableton, **ni le son ni le volume ne changent** : le Simpler reçoit le **sample d'origine**, et son **Volume** = volume de la piste (VOL) **+** gain de normalisation (0 dB = gain unité, comme le plugin ; Live met −12 dB par défaut). Exemple : VOL à 0 dB et normalisation −4,5 dB → Simpler à −4,5 dB. Le **fader reste à 0 dB**, libre pour ton mix ; il ne prend que ce qui dépasse le maximum du Simpler (+6 dB). |
 | **Couleurs des types** | **Settings → Edit colours…** (la section montre la couleur de chaque type) : choisis la couleur de chaque type de son (exemple : Kick et Snare en rouge). Clique un type à gauche, choisis la couleur à droite (palette, nuancier ou code hexadécimal) ; la piste, sa grille, ses potards, sa forme d'onde et l'éditeur de forme prennent la couleur, et elle part dans Ableton à l'export. **Reset all** revient aux couleurs d'origine. Le choix est gardé pour tous les projets. ![Couleurs](docs/couleurs.png) |
 | **Export** | **Send to Ableton** écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` et une boucle audio de la longueur de la boucle **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. À côté du bouton, **« ● Ableton connected »** indique que le script tourne dans Live (sinon « No Ableton script »). **Settings → Open the export folder** ouvre le dossier du dernier export. |
-| **Settings** | Le bouton **Settings** (en haut à droite) ouvre un **panneau** à droite de la fenêtre, en sections : **Sample library** (nombre de one-shots, de boucles et de packs, dossiers surveillés, état de la base Splice, **Manage the library…**), **Loudness** (normalisation ON / OFF), **Track colours** (aperçu des couleurs, **Edit colours…**), **Favourites** (nombre de favoris de cette instance, **Clear the favourites**), **Ableton** (script connecté ou non et comment l'installer, dossier des exports, **Open the export folder**). Un clic à côté du panneau ou sur ✕ le ferme. ![Settings](docs/settings.png) |
+| **Settings** | Le bouton **Settings** (en haut à droite ; la roue dentée en vue compacte) ouvre un **panneau** à droite de la fenêtre, en sections (sur deux colonnes si la fenêtre est basse) : **View** (Compact / Classic), **Sample library** (nombre de one-shots, de boucles et de packs, dossiers surveillés, état de la base Splice, **Manage the library…**), **Loudness** (normalisation ON / OFF), **Track colours** (aperçu des couleurs, **Edit colours…**), **Favourites** (nombre de favoris de cette instance, **Clear the favourites**), **Ableton** (script connecté ou non et comment l'installer, dossier des exports, **Open the export folder**). Un clic à côté du panneau ou sur ✕ le ferme. ![Settings](docs/settings.png) |
 | **Annuler / rétablir** | Les flèches **↶ ↷** (en haut, à gauche de Settings) annulent et rétablissent les changements : pas de la grille, sons (◀ ▶ 🎲, Random kit, fichier glissé), types, styles, modes, formes, volumes, FX… Un geste à la souris (un potard tourné, des pas peints d'un trait) compte pour un seul pas. Les liens avec Ableton et les favoris ne sont pas concernés. **Ctrl/Cmd+Z** et **Ctrl/Cmd+Maj+Z** font de même quand la fenêtre du plugin a le clavier. Jusqu'à 40 pas, pour la session en cours. |
 | **Pistes liées** | Après un premier export, chaque piste du plugin reste **liée** à sa piste Ableton. Au prochain clic sur **Send to Ableton**, le plugin demande : **Update** (le script retrouve les pistes, remplace le sample, le clip et les niveaux sur place, et renomme la piste si la catégorie a changé), **New tracks** ou **Cancel**. Le bouton **Unlink** casse le lien : le prochain export crée de nouvelles pistes. Si une piste liée a été supprimée dans Live, elle est recréée. |
 
@@ -346,7 +384,9 @@ Source/
   Favourites          sons favoris (étoile), propres à chaque instance et enregistrés avec le projet
   SoundBrowser        choix du son d'une piste (type, style, mots, pack, similaires, favoris, récents), commun à Dovaky Beat et au sampler
   SettingsPanel       panneau Settings
-  PluginEditor, LaneComponent, LibraryPanel, Look   interface
+  PluginEditor, LaneComponent, LibraryPanel, Look   interface (vue compacte ou classique)
+  SoundPanel          vue compacte : panneau du son d'une piste (forme, recherche, longueur, Gate, instrument Ableton)
+  ShapePanel          éditeur de forme (vue classique), forme d'onde à poignées et vignette des pistes
   FxPanel             panneau FX : six emplacements (2 risers, 2 downlifters, 2 impacts), style, frise calée sur la grille
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
   Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix, filtre, bruit), parties tonale / bruit (STFT),

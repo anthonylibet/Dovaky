@@ -2506,6 +2506,47 @@ public:
 
 static FxTests fxTests;
 
+/** Vue compacte (par defaut) ou classique : reglage de l'ordinateur, la fenetre change de taille tout de suite. */
+class ViewTests : public juce::UnitTest
+{
+public:
+    ViewTests() : juce::UnitTest ("Vue compacte / classique") {}
+
+    void runTest() override
+    {
+        beginTest ("Vue compacte par defaut, bascule en direct");
+        DovakyBeatProcessor proc;
+        auto& settings = proc.getDatabase().getSettings();
+        const auto saved = settings.getValue ("view");
+        settings.removeValue ("view");
+        expect (proc.isCompactView(), "sans reglage : vue compacte");
+
+        std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+        auto* e = dynamic_cast<DovakyBeatEditor*> (editor.get());
+        expect (e != nullptr && e->isCompactView());
+        expectEquals (editor->getWidth(), 1040);
+        expectEquals (editor->getHeight(), 560);
+
+        e->openSoundPanel (0);
+        e->setCompactView (false);
+        expect (! proc.isCompactView(), "le choix est garde");
+        expectEquals (editor->getWidth(), 1320);
+        expectEquals (editor->getHeight(), 800);
+
+        e->setCompactView (true);
+        expectEquals (editor->getWidth(), 1040);
+        e->openSoundPanel (6);   // piste MIDI sans son : le panneau s'ouvre quand meme
+        editor.reset();
+
+        if (saved.isEmpty())
+            settings.removeValue ("view");
+        else
+            settings.setValue ("view", saved);
+    }
+};
+
+static ViewTests viewTests;
+
 
 /** --snapshot fichier.png : dessine l'interface hors ecran (pour verifier la mise en page). */
 /** Sons synthetiques (kick = sinus qui descend, autres = bruit qui s'eteint) pour des formes d'onde credibles. */
@@ -4157,7 +4198,7 @@ struct SamplerTests : public juce::UnitTest
 
 static SamplerTests samplerTests;
 
-enum class SnapshotView { main, library, shape, styles, fx, colours, settings, midi };
+enum class SnapshotView { main, library, shape, styles, fx, colours, settings, midi, sound, soundLoop };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
 static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
@@ -4187,7 +4228,7 @@ static std::vector<SampleDatabase::StyleFamilyCount> sampleStyleFamilies()
     return result;
 }
 
-static int snapshot (const juce::File& png, SnapshotView view)
+static int snapshot (const juce::File& png, SnapshotView view, bool classic = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-snap");
     dir.createDirectory();
@@ -4260,10 +4301,18 @@ static int snapshot (const juce::File& png, SnapshotView view)
         param->setValueNotifyingHost (param->convertTo0to1 (value));
     }
 
+    // Vue compacte (par defaut) ou classique ; le reglage de la machine est remis comme avant
+    const bool wasCompact = proc.isCompactView();
+    proc.setCompactView (! classic);
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    proc.setCompactView (wasCompact);
     if (auto* e = dynamic_cast<DovakyBeatEditor*> (editor.get()))
     {
-        if (view == SnapshotView::library)
+        if (view == SnapshotView::sound)
+            e->openSoundPanel (0);
+        else if (view == SnapshotView::soundLoop)
+            e->openSoundPanel (5);
+        else if (view == SnapshotView::library)
             e->openLibrary();
         else if (view == SnapshotView::shape)
             e->openShapeEditor (0);
@@ -4441,7 +4490,11 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
     {
-        const juce::String mode (argv[1]);
+        juce::String mode (argv[1]);
+        const bool classic = mode.endsWith ("-classic");
+        mode = mode.upToLastOccurrenceOf ("-classic", false, false);
+        if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
+            return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch")
             return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch");
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
@@ -4451,7 +4504,7 @@ int main (int argc, char** argv)
                                                              : mode == "--snapshot-colours" ? SnapshotView::colours
                                                              : mode == "--snapshot-settings" ? SnapshotView::settings
                                                              : mode == "--snapshot-midi" ? SnapshotView::midi
-                                                                                          : SnapshotView::main);
+                                                                                          : SnapshotView::main, classic);
     }
 
     juce::UnitTestRunner runner;
