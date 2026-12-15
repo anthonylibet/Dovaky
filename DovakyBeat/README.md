@@ -242,8 +242,31 @@ les « slides » de 808 ; 0 : coupé),
 qui suit la vélocité ; 100 % = comme Dovaky Beat). Par défaut : pas de decay, sustain 100 % (le son de la
 piste tel quel).
 
-Glisse un fichier audio sur la fenêtre (ou **Load…**) pour prendre un autre son. **Le son est enregistré
-dans le projet** (en FLAC) : le set Live reste complet même si le fichier d'origine disparaît.
+Deuxième rangée de potards :
+
+- **FILTER** : **Low cut** (passe-haut) et **High cut** (passe-bas), 12 dB / octave, chacun avec sa
+  **Res** (résonance). Les fréquences **suivent les notes** : une note une octave au-dessus de la racine
+  double la fréquence de coupure, le filtre garde donc la même couleur sur tout le clavier. **Key** règle
+  à quel point (100 % : complètement, 0 % : fréquence fixe). Aux bouts (Low cut tout à gauche, High cut
+  tout à droite : **Off**), pas de filtre du tout ;
+- **NOISE** : un **bruit blanc qui suit l'amplitude du son** (son enveloppe d'origine, note par note) :
+  sur une snare, il ajoute du grain qui claque et décroît avec elle. **Colour** : sombre ↔ brillant.
+  **Bass** : à quel point les basses du son comptent pour l'amplitude suivie (0 % : seulement au-dessus
+  de ~250 Hz, le bruit suit le claquement et pas le fût ; 100 % : tout le son). **Pre / Post** : le bruit
+  passe dans le filtre, ou s'ajoute après ;
+- **TONAL / NOISE** : **On** sépare le son en deux parties (calculé au moment où on l'allume) : la partie
+  **tonale** (les notes, les résonances, la tonalité d'un fût) et la partie **bruit** (souffle, timbre
+  d'une snare, transitoires). Chacune a son volume (**Tonal**, **Noisy**) et son égaliseur
+  (**Low** 200 Hz, **Mid** 1,5 kHz, **High** 6 kHz). Tout à 0 dB : le son d'origine, exactement.
+  La forme d'onde montre le son ainsi réglé.
+
+**Layer B.** En haut, **A | B** choisit le son qu'on règle, **Layer B** allume le deuxième son : un
+sampler complet (son propre son pris dans la bibliothèque, enveloppe, durée, mode, filtre, bruit,
+hauteur, glide, volume…) joué par **les mêmes notes** que A. La première fois qu'on ouvre **B**, il tire
+un son du même type et du même style que A et s'allume. L'export depuis Dovaky Beat règle le son A.
+
+Glisse un fichier audio sur la fenêtre (ou **Load…**) pour prendre un autre son. **Les sons A et B sont
+enregistrés dans le projet** (en FLAC) : le set Live reste complet même si le fichier d'origine disparaît.
 
 À l'export, Dovaky Beat règle le sampler pour qu'il **sonne exactement comme la piste** (vérifié par
 les tests : même son à −90 dB près) : piste one-shot → **One-shot**, **Mono**, la forme exacte : début,
@@ -313,7 +336,8 @@ Source/
   PluginEditor, LaneComponent, LibraryPanel, Look   interface
   FxPanel             panneau FX : six emplacements (2 risers, 2 downlifters, 2 impacts), style, frise calée sur la grille
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
-  Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix), plugin (paramètres, choix du son, état avec le son),
+  Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix, filtre, bruit), parties tonale / bruit (STFT),
+                      plugin (deux sons A / B, paramètres, choix du son, état avec les sons),
                       interface (enveloppe réglée sur la courbe, forme d'onde haute définition)
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)

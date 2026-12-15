@@ -2,6 +2,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "SamplerEngine.h"
+#include "SamplerParts.h"
 #include "../SoundBrowser.h"
 #include "../TypeColours.h"
 
@@ -38,7 +39,35 @@ namespace dovaky::sampler
         inline constexpr const char* fine = "fine";
         inline constexpr const char* volume = "volume";
         inline constexpr const char* velocity = "velocity";
+        // Filtre (suit les notes)
+        inline constexpr const char* hpf = "hpf";              // Hz, 20 : pas de filtre
+        inline constexpr const char* hpfRes = "hpres";         // %
+        inline constexpr const char* lpf = "lpf";              // Hz, 20000 : pas de filtre
+        inline constexpr const char* lpfRes = "lpres";
+        inline constexpr const char* keyTrack = "keytrack";    // %
+        // Bruit qui suit l'amplitude du son
+        inline constexpr const char* noise = "noise";          // %
+        inline constexpr const char* noiseColour = "ncolour";  // -100 sombre .. +100 brillant
+        inline constexpr const char* noiseBass = "nbass";      // % : part des basses dans l'amplitude suivie
+        inline constexpr const char* noiseRoute = "nroute";    // 0 avant le filtre, 1 apres
+        // Parties tonale / bruit (separees a la demande)
+        inline constexpr const char* parts = "parts";
+        inline constexpr const char* tonalLevel = "tlevel";
+        inline constexpr const char* tonalLow = "tlow";
+        inline constexpr const char* tonalMid = "tmid";
+        inline constexpr const char* tonalHigh = "thigh";
+        inline constexpr const char* noiseLevel = "nlevel";
+        inline constexpr const char* noiseLow = "nlow";
+        inline constexpr const char* noiseMid = "nmid";
+        inline constexpr const char* noiseHigh = "nhigh";
+        // Layer : un deuxieme son complet (parametres "b_..."), joue par les memes notes
+        inline constexpr const char* layer = "layer";
     }
+
+    /** Nombre de sons : A (toujours) et B (le layer). */
+    constexpr int numLayers = 2;
+    /** Identifiant d'un parametre pour un son : A garde les identifiants d'origine, B les prefixe de "b_". */
+    juce::String paramId (const char* id, int layer);
 
     /** Bibliotheque de Dovaky Beat, lue par tous les Dovaky Sampler (sans analyse : c'est Dovaky Beat qui la tient
         a jour) ; relue quand library.json ou les reglages changent. */
@@ -87,17 +116,28 @@ namespace dovaky::sampler
         void getStateInformation (juce::MemoryBlock&) override;
         void setStateInformation (const void* data, int sizeInBytes) override;
 
+        // ---- les deux sons : tout ce qui suit (son, recherche, reglages) concerne le son edite
+        int getEditLayer() const { return editLayer; }
+        /** Changer de son edite ; B sans son en tire un du meme type et du meme style que A. */
+        void setEditLayer (int layer);
+        juce::String pid (const char* id) const { return paramId (id, editLayer); }
+        bool isLayerOn() const { return apvts.getRawParameterValue (ids::layer)->load() > 0.5f; }
+        juce::Colour getLayerColour (int layer) const;
+        bool hasLayerSound (int layer) const;
+
         // ---- son
         bool loadSampleFile (const juce::File& file);
         SampleData::Ptr getSample() const;
-        juce::String getSoundName() const { return soundName; }
-        juce::File getSampleFile() const { return sampleFile; }
+        /** Le son joue : avec le volume et l'egaliseur des parties tonale / bruit s'ils sont regles. */
+        SampleData::Ptr getPlayedSample() const;
+        juce::String getSoundName() const { return L().soundName; }
+        juce::File getSampleFile() const { return L().sampleFile; }
         /** Couleur du type de son (Settings > Track colours de Dovaky Beat) ; celle du reglage s'il n'a pas de type. */
-        juce::Colour getColour() const { return colourFromPatch ? colour : categoryColour (category); }
+        juce::Colour getColour() const { return getLayerColour (editLayer); }
         SamplerLibrary* getLibrary() { return library != nullptr ? &(library->get()) : nullptr; }
         juce::String getStatus() const { return status; }
 
-        /** Reglage envoye par Dovaky Beat : {"name", "sample", "colour" ("ff9b87ff"), "params": {id: valeur}}.
+        /** Reglage envoye par Dovaky Beat (pour le son A) : {"name", "sample", "colour" ("ff9b87ff"), "params": {id: valeur}}.
             Les valeurs sont celles des parametres (ms, %, index pour Length / Mode / Voices). */
         bool applyPatch (const juce::var& patch);
         /** Prend le reglage depose par le script (s'il est recent et que ce plugin vient d'etre cree). */
@@ -108,27 +148,27 @@ namespace dovaky::sampler
         SampleDatabase& getDatabase();
         void setDatabase (SampleDatabase* testDatabase) { database = testDatabase; }
 
-        int getCategory() const { return category; }
+        int getCategory() const { return L().category; }
         void setCategory (int newCategory);            // garde le style s'il a des sons de ce type, puis tire un son
-        juce::String getStyle() const { return style; }
-        void setStyle (const juce::String& s) { style = s; changed(); }
-        juce::String getFilter() const { return filter; }
-        void setFilter (const juce::String& f) { filter = f; changed(); }
-        bool isSamePack() const { return samePack; }
-        void setSamePack (bool on) { samePack = on; changed(); }
-        bool isFavouritesOnly() const { return favouritesOnly; }
-        void setFavouritesOnly (bool on) { favouritesOnly = on; changed(); }
-        juce::File getSimilarReference() const { return similarRef; }
+        juce::String getStyle() const { return L().style; }
+        void setStyle (const juce::String& s) { L().style = s; changed(); }
+        juce::String getFilter() const { return L().filter; }
+        void setFilter (const juce::String& f) { L().filter = f; changed(); }
+        bool isSamePack() const { return L().samePack; }
+        void setSamePack (bool on) { L().samePack = on; changed(); }
+        bool isFavouritesOnly() const { return L().favouritesOnly; }
+        void setFavouritesOnly (bool on) { L().favouritesOnly = on; changed(); }
+        juce::File getSimilarReference() const { return L().similarRef; }
         bool setSimilar (bool on);                     // false : son pas encore analyse
-        int getRecentChoice() const { return recentChoice; }
-        void setRecentChoice (int choice) { recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, choice); changed(); }
-        bool isFavourite() const { return sampleFile != juce::File() && favourites.contains (sampleFile); }
+        int getRecentChoice() const { return L().recentChoice; }
+        void setRecentChoice (int choice) { L().recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, choice); changed(); }
+        bool isFavourite() const { return L().sampleFile != juce::File() && favourites.contains (L().sampleFile); }
         void toggleFavourite();
-        int favouriteCount() { return favourites.forLane (category, false).size(); }
+        int favouriteCount() { return favourites.forLane (L().category, false).size(); }
         /** "On C" : Transpose / Fine calent la hauteur detectee du son sur la note racine (C3 joue un C). */
-        bool isRootOnC() const { return rootOnC; }
+        bool isRootOnC() const { return L().rootOnC; }
         void setRootOnC (bool on);
-        float getDetectedPitch() const { return detectedPitch; }
+        float getDetectedPitch() const { return L().detectedPitch; }
         /** Aimant : le debut et la fin se posent sur le passage a zero le plus proche (pas de clic). */
         bool isZeroSnap() const { return zeroSnap; }
         void setZeroSnap (bool on) { zeroSnap = on; changed(); }
@@ -141,7 +181,14 @@ namespace dovaky::sampler
         /** Son de la bibliotheque, pris comme par ◀ ▶ (nom, hauteur, "On C"). */
         bool loadLibrarySample (const juce::File& file);
 
-        Settings currentSettings() const;
+        Settings currentSettings() const { return settingsFor (editLayer); }
+        Settings settingsFor (int layer) const;
+        PartsSettings partsFor (int layer) const;
+        /** Parties tonale / bruit : separe le son (une fois) et le rejoue avec leurs reglages, si besoin.
+            Appele par le minuteur ; true si le son joue a change. */
+        bool updateParts();
+        /** Les parties separees du son edite (nullptr tant qu'elles ne sont pas demandees). */
+        SeparatedParts getParts() const;
         double getBpm() const { return bpm.load(); }
         void previewNote (int note) { previewRequest = note; }
         /** Positions de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
@@ -160,32 +207,52 @@ namespace dovaky::sampler
         void applyRootOnC();
         juce::Array<juce::File> candidates (bool& restrictedToPack);
 
-        Engine engine;
+        /** Un son : sample, recherche dans la bibliotheque, moteur. */
+        struct Layer
+        {
+            Engine engine;
+            SampleData::Ptr sample;            // le son d'origine (sampleLock)
+            SampleData::Ptr played;            // avec les reglages des parties ; nullptr : le son d'origine (sampleLock)
+            SeparatedParts parts;              // separees a la demande (thread message)
+            const SampleData* partsOf = nullptr;
+            PartsSettings renderedParts;
+            juce::File sampleFile;
+            juce::String soundName;
+            juce::Colour colour { 0xff9b87ff };
+            bool colourFromPatch = false;
+            juce::MemoryBlock encodedAudio;    // le son en FLAC dans l'etat du projet (le set reste complet)
+            int category = catKick;
+            juce::String style, filter;
+            bool samePack = false, favouritesOnly = false, rootOnC = false;
+            juce::File similarRef;
+            int recentChoice = 0;
+            float detectedPitch = -1.0f;
+            std::array<std::atomic<double>, Engine::numVoices> positions;
+        };
+        Layer& L() { return layers[(size_t) editLayer]; }
+        const Layer& L() const { return layers[(size_t) editLayer]; }
+        void saveLayer (juce::ValueTree& state, const Layer&) const;
+        void loadLayer (const juce::ValueTree& state, int layer);
+        void setParam (const char* id, float value);
+        bool applyPatchToA (const juce::var& patch);
+
+        std::array<Layer, numLayers> layers;
+        int editLayer = 0;
+        bool layerWasOn = false;
         juce::AudioFormatManager formats;
         mutable juce::SpinLock sampleLock;
-        SampleData::Ptr sample;
-        juce::File sampleFile;
-        juce::String soundName, status;
-        juce::Colour colour { 0xff9b87ff };
-        bool colourFromPatch = false;
-        juce::MemoryBlock encodedAudio;   // le son en FLAC dans l'etat du projet (le set reste complet)
+        juce::String status;
 
         std::atomic<double> bpm { 120.0 };
         std::atomic<int> previewRequest { -1 };
         int previewNoteOn = -1, previewLeft = 0;
-        std::array<std::atomic<double>, Engine::numVoices> positions;
         bool stateRestored = false;
         int claimTicks = 0;
 
         std::unique_ptr<juce::SharedResourcePointer<SamplerLibrary>> library;
         SampleDatabase* database = nullptr;
-        int category = catKick;
-        juce::String style, filter;
-        bool samePack = false, favouritesOnly = false, rootOnC = false, zeroSnap = true;
-        juce::File similarRef;
-        int recentChoice = 0;
+        bool zeroSnap = true;
         FavouriteList favourites;
-        float detectedPitch = -1.0f;
         juce::Random random;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SamplerProcessor)

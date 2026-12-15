@@ -109,6 +109,7 @@ juce_add_plugin(DovakySampler
 
 set(SAMPLER_SOURCES
     Source/Sampler/SamplerEngine.cpp
+    Source/Sampler/SamplerParts.cpp
     Source/Sampler/SamplerProcessor.cpp
     Source/Sampler/SamplerEditor.cpp)
 

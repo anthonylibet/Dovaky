@@ -25,53 +25,103 @@ namespace dovaky::sampler
 
         juce::AudioParameterFloatAttributes ms() { return juce::AudioParameterFloatAttributes().withLabel ("ms"); }
         juce::AudioParameterFloatAttributes percent() { return juce::AudioParameterFloatAttributes().withLabel ("%"); }
+
+        juce::NormalisableRange<float> frequencyRange()
+        {
+            return juce::NormalisableRange<float> (Settings::minFilterHz, Settings::maxFilterHz,
+                                                   [] (float lo, float hi, float v) { return lo * std::pow (hi / lo, v); },
+                                                   [] (float lo, float hi, float v) { return std::log (v / lo) / std::log (hi / lo); },
+                                                   [] (float lo, float hi, float v) { return juce::jlimit (lo, hi, v); });
+        }
+    }
+
+    juce::String paramId (const char* id, int layer)
+    {
+        return layer == 0 ? juce::String (id) : "b_" + juce::String (id);
     }
 
     juce::AudioProcessorValueTreeState::ParameterLayout SamplerProcessor::createLayout()
     {
         using namespace juce;
         AudioProcessorValueTreeState::ParameterLayout layout;
-        auto curve = [&] (const char* id, const char* name)
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::layer, 1 }, "Layer B", false));
+
+        for (int layer = 0; layer < numLayers; ++layer)
         {
-            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name,
-                                                               NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f));
-        };
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::start, 1 }, "Start", msRange (2000.0f), 0.0f, ms()));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::attack, 1 }, "Attack", msRange (2000.0f), 0.0f, ms()));
-        curve (ids::attackCurve, "Attack curve");
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::decay, 1 }, "Decay", msRange (5000.0f), 0.0f, ms()));
-        curve (ids::decayCurve, "Decay curve");
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::sustain, 1 }, "Sustain",
-                                                           NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f, percent()));
-        StringArray lengths;
-        for (int c = 0; c < numLengthChoices; ++c)
-            lengths.add (String::fromUTF8 (lengthChoiceName (c)));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::length, 1 }, "Length", lengths, fullLengthChoice));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::lengthMs, 1 }, "Free length",
-                                                           NormalisableRange<float> (5.0f, 10000.0f, 0.01f, 0.3f), 250.0f, ms()));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::release, 1 }, "Release", msRange (5000.0f, 1.0f), 8.0f, ms()));
-        curve (ids::releaseCurve, "Release curve");
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::glide, 1 }, "Glide", msRange (2000.0f), 0.0f, ms()));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::pitchEnv, 1 }, "Pitch envelope",
-                                                           NormalisableRange<float> (-48.0f, 48.0f, 0.01f), 0.0f,
-                                                           AudioParameterFloatAttributes().withLabel ("st")));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::pitchTime, 1 }, "Pitch time", msRange (2000.0f, 1.0f), 40.0f, ms()));
-        curve (ids::pitchCurve, "Pitch curve");
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::mode, 1 }, "Mode", StringArray { "One-shot", "Gate" }, 0));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::voices, 1 }, "Voices", StringArray { "Mono", "Poly" }, 0));
-        layout.add (std::make_unique<AudioParameterInt> (ParameterID { ids::root, 1 }, "Root note", 0, 127, 60,
-                                                         AudioParameterIntAttributes().withStringFromValueFunction (
-                                                             [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3); })));
-        layout.add (std::make_unique<AudioParameterInt> (ParameterID { ids::transpose, 1 }, "Transpose", -48, 48, 0,
-                                                         AudioParameterIntAttributes().withLabel ("st")));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::fine, 1 }, "Fine",
-                                                           NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
-                                                           AudioParameterFloatAttributes().withLabel ("ct")));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::volume, 1 }, "Volume",
-                                                           NormalisableRange<float> (-60.0f, 24.0f, 0.01f, 2.0f), 0.0f,
-                                                           AudioParameterFloatAttributes().withLabel ("dB")));
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::velocity, 1 }, "Velocity",
-                                                           NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, percent()));
+            const String prefix = layer == 0 ? String() : String ("B ");
+            auto pid = [layer] (const char* id) { return ParameterID { paramId (id, layer), 1 }; };
+            auto addFloat = [&] (const char* id, const char* name, NormalisableRange<float> range, float def,
+                                 AudioParameterFloatAttributes attributes = {})
+            {
+                layout.add (std::make_unique<AudioParameterFloat> (pid (id), prefix + name, range, def, attributes));
+            };
+            auto curve = [&] (const char* id, const char* name) { addFloat (id, name, NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f); };
+            const auto db = AudioParameterFloatAttributes().withLabel ("dB");
+            const auto pc = percent();
+
+            addFloat (ids::start, "Start", msRange (2000.0f), 0.0f, ms());
+            addFloat (ids::attack, "Attack", msRange (2000.0f), 0.0f, ms());
+            curve (ids::attackCurve, "Attack curve");
+            addFloat (ids::decay, "Decay", msRange (5000.0f), 0.0f, ms());
+            curve (ids::decayCurve, "Decay curve");
+            addFloat (ids::sustain, "Sustain", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f, pc);
+            StringArray lengths;
+            for (int c = 0; c < numLengthChoices; ++c)
+                lengths.add (String::fromUTF8 (lengthChoiceName (c)));
+            layout.add (std::make_unique<AudioParameterChoice> (pid (ids::length), prefix + "Length", lengths, fullLengthChoice));
+            addFloat (ids::lengthMs, "Free length", NormalisableRange<float> (5.0f, 10000.0f, 0.01f, 0.3f), 250.0f, ms());
+            addFloat (ids::release, "Release", msRange (5000.0f, 1.0f), 8.0f, ms());
+            curve (ids::releaseCurve, "Release curve");
+            addFloat (ids::glide, "Glide", msRange (2000.0f), 0.0f, ms());
+            addFloat (ids::pitchEnv, "Pitch envelope", NormalisableRange<float> (-48.0f, 48.0f, 0.01f), 0.0f,
+                      AudioParameterFloatAttributes().withLabel ("st"));
+            addFloat (ids::pitchTime, "Pitch time", msRange (2000.0f, 1.0f), 40.0f, ms());
+            curve (ids::pitchCurve, "Pitch curve");
+            layout.add (std::make_unique<AudioParameterChoice> (pid (ids::mode), prefix + "Mode", StringArray { "One-shot", "Gate" }, 0));
+            layout.add (std::make_unique<AudioParameterChoice> (pid (ids::voices), prefix + "Voices", StringArray { "Mono", "Poly" }, 0));
+            layout.add (std::make_unique<AudioParameterInt> (pid (ids::root), prefix + "Root note", 0, 127, 60,
+                                                             AudioParameterIntAttributes().withStringFromValueFunction (
+                                                                 [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3); })));
+            layout.add (std::make_unique<AudioParameterInt> (pid (ids::transpose), prefix + "Transpose", -48, 48, 0,
+                                                             AudioParameterIntAttributes().withLabel ("st")));
+            addFloat (ids::fine, "Fine", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("ct"));
+            addFloat (ids::volume, "Volume", NormalisableRange<float> (-60.0f, 24.0f, 0.01f, 2.0f), 0.0f, db);
+            addFloat (ids::velocity, "Velocity", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pc);
+
+            // Filtre : frequences sur une echelle logarithmique ; aux bouts, pas de filtre
+            auto hz = [] (bool lowIsOff)
+            {
+                return AudioParameterFloatAttributes().withStringFromValueFunction ([lowIsOff] (float v, int)
+                {
+                    if (lowIsOff ? v <= Settings::minFilterHz * 1.001f : v >= Settings::maxFilterHz * 0.999f)
+                        return String ("Off");
+                    return v >= 1000.0f ? String (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz" : String (roundToInt (v)) + " Hz";
+                });
+            };
+            addFloat (ids::hpf, "Low cut", frequencyRange(), Settings::minFilterHz, hz (true));
+            addFloat (ids::hpfRes, "Low cut resonance", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
+            addFloat (ids::lpf, "High cut", frequencyRange(), Settings::maxFilterHz, hz (false));
+            addFloat (ids::lpfRes, "High cut resonance", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
+            addFloat (ids::keyTrack, "Key tracking", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pc);
+
+            addFloat (ids::noise, "Noise", NormalisableRange<float> (0.0f, 100.0f, 0.1f, 0.5f), 0.0f, pc);
+            curve (ids::noiseColour, "Noise colour");
+            addFloat (ids::noiseBass, "Noise bass", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, pc);
+            layout.add (std::make_unique<AudioParameterChoice> (pid (ids::noiseRoute), prefix + "Noise routing",
+                                                                StringArray { "Pre filter", "Post filter" }, 0));
+
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::parts), prefix + "Tonal / noise", false));
+            const auto level = NormalisableRange<float> (PartsSettings::muteDb, 12.0f, 0.01f, 2.5f);
+            const auto eq = NormalisableRange<float> (-18.0f, 18.0f, 0.1f);
+            addFloat (ids::tonalLevel, "Tonal level", level, 0.0f, db);
+            addFloat (ids::tonalLow, "Tonal low", eq, 0.0f, db);
+            addFloat (ids::tonalMid, "Tonal mid", eq, 0.0f, db);
+            addFloat (ids::tonalHigh, "Tonal high", eq, 0.0f, db);
+            addFloat (ids::noiseLevel, "Noise part level", level, 0.0f, db);
+            addFloat (ids::noiseLow, "Noise part low", eq, 0.0f, db);
+            addFloat (ids::noiseMid, "Noise part mid", eq, 0.0f, db);
+            addFloat (ids::noiseHigh, "Noise part high", eq, 0.0f, db);
+        }
         return layout;
     }
 
@@ -80,9 +130,10 @@ namespace dovaky::sampler
           apvts (*this, nullptr, "Params", createLayout())
     {
         formats.registerBasicFormats();
-        for (auto& p : positions)
-            p = -1.0;
-        startTimer (200);   // un reglage depose par le script Ableton ?
+        for (auto& layer : layers)
+            for (auto& p : layer.positions)
+                p = -1.0;
+        startTimer (50);   // un reglage depose par le script Ableton ? les parties tonale / bruit a rejouer ?
     }
 
     SamplerProcessor::~SamplerProcessor()
@@ -139,42 +190,44 @@ namespace dovaky::sampler
     SoundQuery SamplerProcessor::currentQuery() const
     {
         SoundQuery q;
-        q.category = category;
-        q.style = style;
-        q.filter = filter;
+        const auto& l = L();
+        q.category = l.category;
+        q.style = l.style;
+        q.filter = l.filter;
         q.loops = false;
-        q.samePack = samePack;
-        q.favouritesOnly = favouritesOnly;
-        q.similarRef = similarRef;
-        q.recentCutoff = recentCutoffFor (recentChoice);
+        q.samePack = l.samePack;
+        q.favouritesOnly = l.favouritesOnly;
+        q.similarRef = l.similarRef;
+        q.recentCutoff = recentCutoffFor (l.recentChoice);
         return q;
     }
 
     juce::Array<juce::File> SamplerProcessor::candidates (bool& restrictedToPack)
     {
-        return soundCandidates (getDatabase(), favourites, currentQuery(), sampleFile, restrictedToPack);
+        return soundCandidates (getDatabase(), favourites, currentQuery(), L().sampleFile, restrictedToPack);
     }
 
-    juce::String SamplerProcessor::getPack() { return packOf (getDatabase(), sampleFile); }
+    juce::String SamplerProcessor::getPack() { return packOf (getDatabase(), L().sampleFile); }
 
     int SamplerProcessor::getLibraryPosition (int& total)
     {
         bool inPack = false;
         const auto list = candidates (inPack);
         total = list.size();
-        return list.indexOf (sampleFile);
+        return list.indexOf (L().sampleFile);
     }
 
     void SamplerProcessor::setCategory (int newCategory)
     {
         if (newCategory < 0 || newCategory >= numCategories || ! isLaneCategory (newCategory) || isLoopOnlyCategory (newCategory))
             return;
-        if (newCategory == category && ! colourFromPatch)
+        auto& l = L();
+        if (newCategory == l.category && ! l.colourFromPatch)
             return;
-        category = newCategory;
-        colourFromPatch = false;
-        similarRef = juce::File();
-        style = styleToKeep (getDatabase(), style, category, false);
+        l.category = newCategory;
+        l.colourFromPatch = false;
+        l.similarRef = juce::File();
+        l.style = styleToKeep (getDatabase(), l.style, l.category, false);
         randomSample();
         changed();
     }
@@ -182,23 +235,25 @@ namespace dovaky::sampler
     bool SamplerProcessor::setSimilar (bool on)
     {
         SampleEntry entry;
-        if (on && (sampleFile == juce::File() || ! getDatabase().getEntry (sampleFile, entry) || entry.features.empty()))
+        auto& l = L();
+        if (on && (l.sampleFile == juce::File() || ! getDatabase().getEntry (l.sampleFile, entry) || entry.features.empty()))
         {
             status = "Similar: this sound is not analysed yet (it must be in the sample library).";
             on = false;
         }
-        similarRef = on ? sampleFile : juce::File();
+        l.similarRef = on ? l.sampleFile : juce::File();
         changed();
         return on;
     }
 
     void SamplerProcessor::toggleFavourite()
     {
-        if (sampleFile == juce::File())
+        const auto& l = L();
+        if (l.sampleFile == juce::File())
             return;
-        const bool now = favourites.toggle (sampleFile, category, false);
+        const bool now = favourites.toggle (l.sampleFile, l.category, false);
         status = (now ? juce::String::fromUTF8 ("\u2605 Kept in favourites: ") : juce::String ("Removed from favourites: "))
-                 + sampleFile.getFileNameWithoutExtension();
+                 + l.sampleFile.getFileNameWithoutExtension();
         updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
         changed();
     }
@@ -213,7 +268,7 @@ namespace dovaky::sampler
             changed();
             return;
         }
-        int index = list.indexOf (sampleFile);
+        int index = list.indexOf (L().sampleFile);
         for (int attempt = 0; attempt < 8; ++attempt)
         {
             index = index < 0 ? (delta >= 0 ? 0 : list.size() - 1)
@@ -233,7 +288,7 @@ namespace dovaky::sampler
             changed();
             return;
         }
-        const int current = list.indexOf (sampleFile);
+        const int current = list.indexOf (L().sampleFile);
         auto weights = randomWeights (getDatabase(), list, currentQuery());
         for (int attempt = 0; attempt < 8; ++attempt)
         {
@@ -253,7 +308,7 @@ namespace dovaky::sampler
             changed();
             return false;
         }
-        if (rootOnC)
+        if (L().rootOnC)
             applyRootOnC();
         changed();
         return true;
@@ -262,41 +317,71 @@ namespace dovaky::sampler
     void SamplerProcessor::updatePitch()
     {
         const auto s = getSample();
-        detectedPitch = s != nullptr ? s->detectedPitch (isBassTuningCategory (category)) : -1.0f;
+        L().detectedPitch = s != nullptr ? s->detectedPitch (isBassTuningCategory (L().category)) : -1.0f;
     }
 
     void SamplerProcessor::applyRootOnC()
     {
+        const float detectedPitch = L().detectedPitch;
         if (detectedPitch < 0.0f)
         {
             status = "On C: the pitch of this sound is unknown (played as it is).";
             return;
         }
         // La note racine joue la hauteur du son : on la decale pour qu'elle joue un C (C3 -> C3).
-        const int rootNote = juce::roundToInt (apvts.getRawParameterValue (ids::root)->load());
+        const int rootNote = juce::roundToInt (apvts.getRawParameterValue (pid (ids::root))->load());
         double t = rootNote - detectedPitch;
         while (t > 48.0) t -= 12.0;
         while (t < -48.0) t += 12.0;
         const int semitones = (int) std::round (t);
-        auto set = [this] (const char* id, float v)
-        {
-            if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
-                param->setValueNotifyingHost (param->convertTo0to1 (v));
-        };
-        set (ids::transpose, (float) semitones);
-        set (ids::fine, (float) std::round ((t - semitones) * 100.0));
+        setParam (ids::transpose, (float) semitones);
+        setParam (ids::fine, (float) std::round ((t - semitones) * 100.0));
+    }
+
+    void SamplerProcessor::setParam (const char* id, float value)
+    {
+        if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (pid (id))))
+            param->setValueNotifyingHost (param->convertTo0to1 (value));
     }
 
     void SamplerProcessor::setRootOnC (bool on)
     {
-        rootOnC = on;
+        L().rootOnC = on;
         if (on)
             applyRootOnC();
         else
             for (auto* id : { ids::transpose, ids::fine })
-                if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (id)))
-                    param->setValueNotifyingHost (param->convertTo0to1 (0.0f));
+                setParam (id, 0.0f);
         changed();
+    }
+
+    void SamplerProcessor::setEditLayer (int layer)
+    {
+        layer = juce::jlimit (0, numLayers - 1, layer);
+        if (layer == editLayer)
+            return;
+        editLayer = layer;
+        if (layer > 0 && ! hasLayerSound (layer))
+        {
+            // Un layer tout neuf : un son du meme type et du meme style que A
+            L().category = layers[0].category;
+            L().style = layers[0].style;
+            randomSample();
+        }
+        changed();
+    }
+
+    juce::Colour SamplerProcessor::getLayerColour (int layer) const
+    {
+        const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
+        return l.colourFromPatch ? l.colour : categoryColour (l.category);
+    }
+
+    bool SamplerProcessor::hasLayerSound (int layer) const
+    {
+        const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
+        const juce::SpinLock::ScopedLockType sl (sampleLock);
+        return l.sample != nullptr || l.sampleFile != juce::File();
     }
 
     bool SamplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -307,13 +392,32 @@ namespace dovaky::sampler
 
     void SamplerProcessor::prepareToPlay (double sampleRate, int)
     {
-        engine.setSampleRate (sampleRate);
-        engine.allNotesOff();
+        for (auto& layer : layers)
+        {
+            layer.engine.setSampleRate (sampleRate);
+            layer.engine.allNotesOff();
+        }
     }
 
-    Settings SamplerProcessor::currentSettings() const
+    PartsSettings SamplerProcessor::partsFor (int layer) const
     {
-        auto value = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
+        auto value = [this, layer] (const char* id) { return apvts.getRawParameterValue (paramId (id, layer))->load(); };
+        PartsSettings p;
+        p.on = value (ids::parts) > 0.5f;
+        p.tonalDb = value (ids::tonalLevel);
+        p.noiseDb = value (ids::noiseLevel);
+        p.tonalEq[0] = value (ids::tonalLow);
+        p.tonalEq[1] = value (ids::tonalMid);
+        p.tonalEq[2] = value (ids::tonalHigh);
+        p.noiseEq[0] = value (ids::noiseLow);
+        p.noiseEq[1] = value (ids::noiseMid);
+        p.noiseEq[2] = value (ids::noiseHigh);
+        return p;
+    }
+
+    Settings SamplerProcessor::settingsFor (int layer) const
+    {
+        auto value = [this, layer] (const char* id) { return apvts.getRawParameterValue (paramId (id, layer))->load(); };
         Settings s;
         const int choice = juce::roundToInt (value (ids::length));
         s.shape.startMs = value (ids::start);
@@ -337,13 +441,77 @@ namespace dovaky::sampler
         s.transpose = (float) juce::roundToInt (value (ids::transpose)) + value (ids::fine) / 100.0f;
         s.volumeDb = value (ids::volume);
         s.velocity = value (ids::velocity) / 100.0f;
+        s.hpfHz = value (ids::hpf);
+        s.hpfResonance = value (ids::hpfRes) / 100.0f;
+        s.lpfHz = value (ids::lpf);
+        s.lpfResonance = value (ids::lpfRes) / 100.0f;
+        s.keyTrack = value (ids::keyTrack) / 100.0f;
+        s.noiseLevel = value (ids::noise) / 100.0f;
+        s.noiseColour = value (ids::noiseColour) / 100.0f;
+        s.noiseBass = value (ids::noiseBass) / 100.0f;
+        s.noisePostFilter = value (ids::noiseRoute) > 0.5f;
         return s;
     }
 
     SampleData::Ptr SamplerProcessor::getSample() const
     {
         const juce::SpinLock::ScopedLockType sl (sampleLock);
-        return sample;
+        return L().sample;
+    }
+
+    SampleData::Ptr SamplerProcessor::getPlayedSample() const
+    {
+        const juce::SpinLock::ScopedLockType sl (sampleLock);
+        return L().played != nullptr ? L().played : L().sample;
+    }
+
+    SeparatedParts SamplerProcessor::getParts() const
+    {
+        return L().partsOf != nullptr && L().partsOf == getSample().get() ? L().parts : SeparatedParts();
+    }
+
+    bool SamplerProcessor::updateParts()
+    {
+        bool any = false;
+        for (int i = 0; i < numLayers; ++i)
+        {
+            auto& l = layers[(size_t) i];
+            SampleData::Ptr source;
+            {
+                const juce::SpinLock::ScopedLockType sl (sampleLock);
+                source = l.sample;
+            }
+            auto wanted = partsFor (i);
+            const bool neutral = wanted == PartsSettings { true } || ! wanted.on || source == nullptr;
+            if (neutral)
+            {
+                // Rien a changer : le son d'origine, exactement
+                if (l.played != nullptr)
+                {
+                    const juce::SpinLock::ScopedLockType sl (sampleLock);
+                    l.played = nullptr;
+                    any = true;
+                }
+                l.renderedParts = {};
+                continue;
+            }
+            if (l.partsOf != source.get())
+            {
+                l.parts = separateParts (*source);
+                l.partsOf = source.get();
+                l.renderedParts = {};
+            }
+            if (l.played != nullptr && wanted == l.renderedParts)
+                continue;
+            auto mixed = mixParts (l.parts, wanted);
+            {
+                const juce::SpinLock::ScopedLockType sl (sampleLock);
+                l.played = mixed;
+            }
+            l.renderedParts = wanted;
+            any = true;
+        }
+        return any;
     }
 
     void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -355,23 +523,51 @@ namespace dovaky::sampler
                 if (auto b = pos->getBpm())
                     bpm = *b;
 
-        const auto s = currentSettings();
-        SampleData::Ptr current;
+        const bool layerOn = isLayerOn();
+        if (layerWasOn && ! layerOn)
+            layers[1].engine.allNotesOff();   // B se tait (sans clic)
+        layerWasOn = layerOn;
+        const int playing = layerOn ? numLayers : 1;
+
+        std::array<Settings, numLayers> s;
+        std::array<SampleData::Ptr, numLayers> current;
         {
             const juce::SpinLock::ScopedTryLockType sl (sampleLock);
-            if (sl.isLocked())
-                current = sample;
+            for (int i = 0; i < numLayers; ++i)
+                if (sl.isLocked())
+                    current[(size_t) i] = layers[(size_t) i].played != nullptr ? layers[(size_t) i].played : layers[(size_t) i].sample;
+        }
+        for (int i = 0; i < numLayers; ++i)
+        {
+            s[(size_t) i] = settingsFor (i);
+            layers[(size_t) i].engine.update (s[(size_t) i]);
         }
         const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
         const double tempo = bpm.load();
         const int numSamples = buffer.getNumSamples();
 
+        auto noteOn = [&] (int note, float velocity)
+        {
+            for (int i = 0; i < playing; ++i)
+                layers[(size_t) i].engine.noteOn (note, velocity, current[(size_t) i], s[(size_t) i], tempo);
+        };
+        auto noteOff = [&] (int note)
+        {
+            for (int i = 0; i < numLayers; ++i)
+                layers[(size_t) i].engine.noteOff (note, s[(size_t) i]);
+        };
+        auto render = [&] (int from, int count)
+        {
+            for (int i = 0; i < numLayers; ++i)
+                layers[(size_t) i].engine.render (buffer, from, count);
+        };
+
         // Ecoute (bouton, clavier de l'interface) : une note tenue 0,4 s
-        if (const int note = previewRequest.exchange (-1); note >= 0 && current != nullptr)
+        if (const int note = previewRequest.exchange (-1); note >= 0)
         {
             if (previewNoteOn >= 0)
-                engine.noteOff (previewNoteOn, s);
-            engine.noteOn (note, 1.0f, current, s, tempo);
+                noteOff (previewNoteOn);
+            noteOn (note, 1.0f);
             previewNoteOn = note;
             previewLeft = (int) (rate * 0.4);
         }
@@ -382,33 +578,37 @@ namespace dovaky::sampler
         {
             const auto m = meta.getMessage();
             const int at = juce::jlimit (0, numSamples, meta.samplePosition);
-            engine.render (buffer, done, at - done);
+            render (done, at - done);
             done = at;
             if (m.isNoteOn())
-                engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), current, s, tempo);
+                noteOn (m.getNoteNumber(), m.getFloatVelocity());
             else if (m.isNoteOff())
-                engine.noteOff (m.getNoteNumber(), s);
+                noteOff (m.getNoteNumber());
             else if (m.isAllNotesOff() || m.isAllSoundOff())
-                engine.allNotesOff();
+                for (auto& layer : layers)
+                    layer.engine.allNotesOff();
         }
-        engine.render (buffer, done, numSamples - done);
+        render (done, numSamples - done);
 
         if (previewNoteOn >= 0 && (previewLeft -= numSamples) <= 0)
         {
-            engine.noteOff (previewNoteOn, s);
+            noteOff (previewNoteOn);
             previewNoteOn = -1;
         }
 
-        std::vector<double> playing;
-        engine.playPositions (playing);
-        for (size_t i = 0; i < positions.size(); ++i)
-            positions[i] = i < playing.size() ? playing[i] : -1.0;
+        std::vector<double> positionsNow;
+        for (auto& layer : layers)
+        {
+            layer.engine.playPositions (positionsNow);
+            for (size_t i = 0; i < layer.positions.size(); ++i)
+                layer.positions[i] = i < positionsNow.size() ? positionsNow[i] : -1.0;
+        }
     }
 
     std::vector<double> SamplerProcessor::playPositions() const
     {
         std::vector<double> out;
-        for (auto& p : positions)
+        for (auto& p : L().positions)
             if (const double v = p.load(); v >= 0.0)
                 out.push_back (v);
         return out;
@@ -419,15 +619,21 @@ namespace dovaky::sampler
     //==============================================================================
     void SamplerProcessor::setSample (SampleData::Ptr s, const juce::File& file, const juce::String& name)
     {
-        encodedAudio = s != nullptr ? encodeAudio (*s) : juce::MemoryBlock();
+        auto& l = L();
+        l.encodedAudio = s != nullptr ? encodeAudio (*s) : juce::MemoryBlock();
         {
             const juce::SpinLock::ScopedLockType sl (sampleLock);
-            sample = s;
+            l.sample = s;
+            l.played = nullptr;   // les parties du nouveau son sont rejouees par le minuteur
         }
-        sampleFile = file;
-        soundName = name;
+        l.parts = {};
+        l.partsOf = nullptr;
+        l.renderedParts = {};
+        l.sampleFile = file;
+        l.soundName = name;
         status = {};
         updatePitch();
+        updateParts();
         updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     }
 
@@ -445,19 +651,31 @@ namespace dovaky::sampler
 
     bool SamplerProcessor::applyPatch (const juce::var& patch)
     {
+        // Le reglage d'une piste de Dovaky Beat : le son A
+        const int edited = editLayer;
+        editLayer = 0;
+        const bool ok = applyPatchToA (patch);
+        editLayer = edited;
+        changed();
+        return ok;
+    }
+
+    bool SamplerProcessor::applyPatchToA (const juce::var& patch)
+    {
+        auto& l = layers[0];
         if (const auto* params = patch.getProperty ("params", juce::var()).getDynamicObject())
             for (const auto& p : params->getProperties())
                 if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (p.name.toString())))
                     param->setValueNotifyingHost (param->convertTo0to1 ((float) (double) p.value));
         if (const auto c = patch.getProperty ("colour", juce::var()); c.isString() && c.toString().isNotEmpty())
         {
-            colour = juce::Colour::fromString (c.toString()).withAlpha (1.0f);
-            colourFromPatch = true;
+            l.colour = juce::Colour::fromString (c.toString()).withAlpha (1.0f);
+            l.colourFromPatch = true;
         }
         else if (c.isInt() || c.isInt64() || c.isDouble())
         {
-            colour = juce::Colour ((juce::uint32) (juce::int64) c).withAlpha (1.0f);
-            colourFromPatch = true;
+            l.colour = juce::Colour ((juce::uint32) (juce::int64) c).withAlpha (1.0f);
+            l.colourFromPatch = true;
         }
 
         // Recherche du son de la piste : on continue a chercher la ou elle en etait
@@ -466,18 +684,18 @@ namespace dovaky::sampler
         {
             if (const int c = categoryFromId (browse.getProperty ("category", "").toString()); c >= 0)
             {
-                category = c;
-                colourFromPatch = false;   // la couleur suit le type (et Settings > Track colours)
+                l.category = c;
+                l.colourFromPatch = false;   // la couleur suit le type (et Settings > Track colours)
             }
-            style = browse.getProperty ("style", "").toString();
-            filter = browse.getProperty ("filter", "").toString();
-            samePack = (bool) browse.getProperty ("samePack", false);
-            favouritesOnly = (bool) browse.getProperty ("favouritesOnly", false);
+            l.style = browse.getProperty ("style", "").toString();
+            l.filter = browse.getProperty ("filter", "").toString();
+            l.samePack = (bool) browse.getProperty ("samePack", false);
+            l.favouritesOnly = (bool) browse.getProperty ("favouritesOnly", false);
             const auto similar = browse.getProperty ("similar", "").toString();
-            similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
-            recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) browse.getProperty ("recent", 0));
+            l.similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
+            l.recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) browse.getProperty ("recent", 0));
             favourites.fromString (browse.getProperty ("favourites", "").toString());
-            rootOnC = (bool) browse.getProperty ("rootOnC", false);   // Transpose arrive deja calee sur C
+            l.rootOnC = (bool) browse.getProperty ("rootOnC", false);   // Transpose arrive deja calee sur C
             // Le sample de la bibliotheque (◀ ▶ et les favoris le retrouvent) plutot que la copie du projet
             if (const juce::File fromLibrary (browse.getProperty ("libraryFile", "").toString()); fromLibrary.existsAsFile())
                 file = fromLibrary;
@@ -487,8 +705,7 @@ namespace dovaky::sampler
             status = "Sample not found: " + file.getFullPathName();
         const auto name = patch.getProperty ("name", "").toString();
         if (name.isNotEmpty() && ok)
-            soundName = name + " - " + file.getFileNameWithoutExtension();
-        changed();
+            l.soundName = name + " - " + file.getFileNameWithoutExtension();
         return ok;
     }
 
@@ -518,61 +735,69 @@ namespace dovaky::sampler
 
     void SamplerProcessor::timerCallback()
     {
-        if (stateRestored || ++claimTicks > 60 || tryClaimPatch())
-            stopTimer();
+        // Les 12 premieres secondes : un reglage depose par le script Ableton ? (toutes les 200 ms)
+        if (! stateRestored && claimTicks <= 240 && (++claimTicks % 4) == 0)
+            tryClaimPatch();
+        if (updateParts())
+            changed();
     }
 
     //==============================================================================
+    void SamplerProcessor::saveLayer (juce::ValueTree& state, const Layer& l) const
+    {
+        state.setProperty ("name", l.soundName, nullptr);
+        state.setProperty ("file", l.sampleFile.getFullPathName(), nullptr);
+        state.setProperty ("colour", (int) l.colour.getARGB(), nullptr);
+        state.setProperty ("patchColour", l.colourFromPatch, nullptr);
+        state.setProperty ("category", juce::String (categoryInfo (l.category).id), nullptr);
+        state.setProperty ("style", l.style, nullptr);
+        state.setProperty ("filter", l.filter, nullptr);
+        state.setProperty ("samePack", l.samePack, nullptr);
+        state.setProperty ("favouritesOnly", l.favouritesOnly, nullptr);
+        state.setProperty ("similar", l.similarRef != juce::File() ? l.similarRef.getFullPathName() : juce::String(), nullptr);
+        state.setProperty ("recent", l.recentChoice, nullptr);
+        state.setProperty ("rootOnC", l.rootOnC, nullptr);
+        if (l.encodedAudio.getSize() > 0)
+            state.setProperty ("audio", l.encodedAudio, nullptr);
+    }
+
     void SamplerProcessor::getStateInformation (juce::MemoryBlock& dest)
     {
         juce::ValueTree state ("DovakySampler");
-        state.setProperty ("version", 1, nullptr);
-        state.setProperty ("name", soundName, nullptr);
-        state.setProperty ("file", sampleFile.getFullPathName(), nullptr);
-        state.setProperty ("colour", (int) colour.getARGB(), nullptr);
-        state.setProperty ("patchColour", colourFromPatch, nullptr);
-        state.setProperty ("category", juce::String (categoryInfo (category).id), nullptr);
-        state.setProperty ("style", style, nullptr);
-        state.setProperty ("filter", filter, nullptr);
-        state.setProperty ("samePack", samePack, nullptr);
-        state.setProperty ("favouritesOnly", favouritesOnly, nullptr);
-        state.setProperty ("similar", similarRef != juce::File() ? similarRef.getFullPathName() : juce::String(), nullptr);
-        state.setProperty ("recent", recentChoice, nullptr);
-        state.setProperty ("rootOnC", rootOnC, nullptr);
+        state.setProperty ("version", 2, nullptr);
+        saveLayer (state, layers[0]);   // le son A a la racine (comme les versions sans layer)
         state.setProperty ("zeroSnap", zeroSnap, nullptr);
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
-        if (encodedAudio.getSize() > 0)
-            state.setProperty ("audio", encodedAudio, nullptr);
+        if (hasLayerSound (1))
+        {
+            juce::ValueTree layerB ("LayerB");
+            saveLayer (layerB, layers[1]);
+            state.appendChild (layerB, nullptr);
+        }
         state.appendChild (apvts.copyState(), nullptr);
         juce::MemoryOutputStream out (dest, false);
         state.writeToStream (out);
     }
 
-    void SamplerProcessor::setStateInformation (const void* data, int sizeInBytes)
+    void SamplerProcessor::loadLayer (const juce::ValueTree& state, int layer)
     {
-        const auto state = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
-        if (! state.hasType ("DovakySampler"))
-            return;
-        stateRestored = true;
-        const auto params = state.getChildWithName (apvts.state.getType());
-        if (params.isValid())
-            apvts.replaceState (params);
-        colour = juce::Colour ((juce::uint32) (int) state.getProperty ("colour", (int) colour.getARGB()));
+        const int edited = editLayer;
+        editLayer = layer;
+        auto& l = L();
+        l.colour = juce::Colour ((juce::uint32) (int) state.getProperty ("colour", (int) l.colour.getARGB()));
         const int savedCategory = categoryFromId (state.getProperty ("category", "").toString());
-        colourFromPatch = savedCategory < 0 || (bool) state.getProperty ("patchColour", false);
+        l.colourFromPatch = savedCategory < 0 || (bool) state.getProperty ("patchColour", false);
         if (savedCategory >= 0)
-            category = savedCategory;
-        style = state.getProperty ("style", "").toString();
-        filter = state.getProperty ("filter", "").toString();
-        samePack = (bool) state.getProperty ("samePack", false);
-        favouritesOnly = (bool) state.getProperty ("favouritesOnly", false);
+            l.category = savedCategory;
+        l.style = state.getProperty ("style", "").toString();
+        l.filter = state.getProperty ("filter", "").toString();
+        l.samePack = (bool) state.getProperty ("samePack", false);
+        l.favouritesOnly = (bool) state.getProperty ("favouritesOnly", false);
         const auto similar = state.getProperty ("similar", "").toString();
-        similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
-        recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) state.getProperty ("recent", 0));
-        rootOnC = (bool) state.getProperty ("rootOnC", false);
-        zeroSnap = (bool) state.getProperty ("zeroSnap", true);
-        favourites.fromString (state.getProperty ("favourites", "").toString());
+        l.similarRef = similar.isNotEmpty() ? juce::File (similar) : juce::File();
+        l.recentChoice = juce::jlimit (0, recentChoiceNames().size() - 1, (int) state.getProperty ("recent", 0));
+        l.rootOnC = (bool) state.getProperty ("rootOnC", false);
         const juce::File file (state.getProperty ("file", "").toString());
         SampleData::Ptr s;
         if (const auto* block = state.getProperty ("audio").getBinaryData())
@@ -584,6 +809,23 @@ namespace dovaky::sampler
         setSample (s, file, state.getProperty ("name", "").toString());
         if (s == nullptr && file != juce::File())
             status = "Sample not found: " + file.getFullPathName();
+        editLayer = edited;
+    }
+
+    void SamplerProcessor::setStateInformation (const void* data, int sizeInBytes)
+    {
+        const auto state = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
+        if (! state.hasType ("DovakySampler"))
+            return;
+        stateRestored = true;
+        const auto params = state.getChildWithName (apvts.state.getType());
+        if (params.isValid())
+            apvts.replaceState (params);
+        zeroSnap = (bool) state.getProperty ("zeroSnap", true);
+        favourites.fromString (state.getProperty ("favourites", "").toString());
+        loadLayer (state, 0);
+        if (const auto layerB = state.getChildWithName ("LayerB"); layerB.isValid())
+            loadLayer (layerB, 1);
         changed();
     }
 

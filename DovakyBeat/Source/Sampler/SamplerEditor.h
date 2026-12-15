@@ -159,13 +159,17 @@ namespace dovaky::sampler
         void timerCallback() override;
         void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshBrowser(); }
         void addKnob (const char* id, const char* name, const char* tooltip);
+        /** Les potards et boutons suivent le son edite (A ou B). */
+        void switchLayer (int layer);
+        void setLayerOn (bool on);
         Knob& knob (const char* id) { return knobs[id]; }
         void setChoice (const char* id, int index);
         void refreshControls();
         void applyColour();
         void openStylePicker();
         void openFilter();
-        void layoutKnobs (juce::Rectangle<int>& row, std::initializer_list<const char*> ids);
+        void layoutKnobs (juce::Rectangle<int>& row, const juce::String& title, std::initializer_list<const char*> ids,
+                          int extraWidth = 0);
 
         SamplerProcessor& processor;
         DovakyLook look;
@@ -189,10 +193,17 @@ namespace dovaky::sampler
         std::map<juce::String, Knob> knobs;
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
+        juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
+        juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, partsOn { "On" };
         juce::MidiKeyboardComponent keyboard;
         std::unique_ptr<juce::FileChooser> chooser;
 
-        std::vector<juce::Rectangle<int>> knobGroups;
+        struct Group
+        {
+            juce::Rectangle<int> area;
+            juce::String title;
+        };
+        std::vector<Group> knobGroups;
         bool dragHover = false;
         juce::Colour shownColour;
 

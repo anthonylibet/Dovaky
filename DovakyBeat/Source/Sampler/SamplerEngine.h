@@ -26,6 +26,61 @@ namespace dovaky::sampler
         float transpose = 0.0f;           // demi-tons (fractionnaires)
         float volumeDb = 0.0f;
         float velocity = 1.0f;            // part du volume qui suit la velocite (1 = toute, comme Dovaky Beat)
+
+        // Filtre : passe-haut puis passe-bas (12 dB / octave, resonance), les frequences suivent la note jouee
+        // (keyTrack 1 : une octave plus haut = frequence doublee, depuis la note racine). Aux bouts : pas de filtre.
+        float hpfHz = minFilterHz, lpfHz = maxFilterHz;
+        float hpfResonance = 0.0f, lpfResonance = 0.0f;   // 0..1
+        float keyTrack = 1.0f;                            // 0..1
+        // Bruit blanc qui suit l'amplitude du son (enveloppe d'origine), avant ou apres le filtre
+        float noiseLevel = 0.0f;          // 0..1 (1 : les cretes du bruit suivent celles du son)
+        float noiseColour = 0.0f;         // -1 sombre .. +1 brillant
+        float noiseBass = 0.5f;           // 0 : l'amplitude suivie ignore les basses (au-dessus de ~250 Hz), 1 : tout le son
+        bool noisePostFilter = false;
+
+        static constexpr float minFilterHz = 20.0f, maxFilterHz = 20000.0f;
+        bool hpfOn() const { return hpfHz > minFilterHz * 1.001f; }
+        bool lpfOn() const { return lpfHz < maxFilterHz * 0.999f; }
+    };
+
+    /** Filtre a variable d'etat (TPT, Zavalishin) : passe-haut ou passe-bas, stereo. */
+    struct StateVariableFilter
+    {
+        float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f, k = 1.414f;
+        float ic1[2] {}, ic2[2] {};
+        bool highPass = false;
+
+        void setup (double cutoffHz, float resonance, double sampleRate, bool isHighPass);
+        void reset() { ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0.0f; }
+        float process (float x, int channel)
+        {
+            float& s1 = ic1[channel];
+            float& s2 = ic2[channel];
+            const float v3 = x - s2;
+            const float v1 = a1 * s1 + a2 * v3;
+            const float v2 = s2 + a2 * s1 + a3 * v3;
+            s1 = 2.0f * v1 - s1;
+            s2 = 2.0f * v2 - s2;
+            return highPass ? x - k * v1 - v2 : v2;
+        }
+    };
+
+    /** Bruit d'une voix : bruit blanc colore, multiplie par l'amplitude suivie du son lu. */
+    struct NoiseLayer
+    {
+        float level = 0.0f, bass = 0.5f;
+        bool postFilter = false;
+        float colourCoef = 0.0f, colourGain = 1.0f;   // filtre a un pole (coef < 0 : passe-haut)
+        bool colourHighPass = false;
+        float bassCoef = 0.0f;                         // passe-haut ~250 Hz du suiveur
+        float attackCoef = 0.0f, releaseCoef = 0.0f;
+        float follow = 0.0f, bassState = 0.0f, bassPrev = 0.0f, colourState = 0.0f;
+        juce::uint32 seed = 0x9e3779b9u;
+
+        void setup (const Settings&, double sampleRate);
+        void reset() { follow = bassState = bassPrev = colourState = 0.0f; }
+        /** Un echantillon de bruit pour ce point du son (signal lu, avant gain et enveloppe). */
+        float next (float signal);
     };
 
     /** Gain d'une rampe montante : p = progression (0 -> 1). Courbe : 0 lineaire, +1 monte vite, -1 demarre doucement. */
@@ -51,6 +106,9 @@ namespace dovaky::sampler
         int pitchLength = 0;
         double glideTarget = 1.0, glideFactor = 1.0;   // glide : increment vise, multiplie a chaque echantillon
         int glideLeft = 0;
+        bool hpfOn = false, lpfOn = false;
+        StateVariableFilter hpf, lpf;
+        NoiseLayer noise;
 
         bool isActive() const { return sample != nullptr; }
         bool isReleasing() const { return releaseLeft >= 0 || chokeLeft >= 0; }
@@ -78,6 +136,8 @@ namespace dovaky::sampler
         void noteOn (int note, float velocity, const SampleData::Ptr& sample, const Settings& s, double bpm);
         void noteOff (int note, const Settings& s);
         void allNotesOff();
+        /** Reglages qui suivent les potards pendant que les notes jouent (filtre, bruit). */
+        void update (const Settings& s);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
         int activeVoices() const;
         /** Position de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
@@ -89,6 +149,10 @@ namespace dovaky::sampler
         /** Prepare une voix pour cette note (aussi pour dessiner l'enveloppe). */
         static void configure (Voice& v, int note, float velocity, const SampleData::Ptr& sample, const Settings& s,
                                double bpm, double outputRate);
+        /** Filtre et bruit d'une voix (frequences suivant sa note). */
+        static void setupTone (Voice& v, const Settings& s, double outputRate);
+        /** Frequence de coupure pour cette note (suivi de note depuis la racine), limitee sous Nyquist. */
+        static double trackedCutoff (float baseHz, int note, const Settings& s, double outputRate);
 
     private:
         std::array<Voice, numVoices> voices;

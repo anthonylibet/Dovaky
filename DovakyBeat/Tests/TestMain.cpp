@@ -3710,6 +3710,296 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError ((double) value (ids::release), 30.0, 2.0 * msPerPixel());
         }
 
+        // Energie (somme des carres) d'une partie d'un canal ; "diff" : de la derivee (les aigus)
+        auto energy = [] (const juce::AudioBuffer<float>& b, int from, int to, bool diff = false, int ch = 0)
+        {
+            double e = 0.0;
+            for (int i = juce::jmax (1, from); i < to; ++i)
+            {
+                const double v = diff ? (double) b.getSample (ch, i) - b.getSample (ch, i - 1) : (double) b.getSample (ch, i);
+                e += v * v;
+            }
+            return e;
+        };
+        auto sine = [] (double hz, int length, float amplitude = 0.5f, double decaySeconds = 0.0)
+        {
+            SampleData::Ptr t = new SampleData();
+            t->sampleRate = 48000.0;
+            t->buffer.setSize (1, length);
+            for (int i = 0; i < length; ++i)
+            {
+                const double env = decaySeconds > 0.0 ? std::exp (-i / 48000.0 / decaySeconds) : 1.0;
+                t->buffer.setSample (0, i, (float) (amplitude * env * std::sin (juce::MathConstants<double>::twoPi * hz * i / 48000.0)));
+            }
+            return t;
+        };
+        auto db = [] (double a, double b) { return 10.0 * std::log10 (juce::jmax (1.0e-30, a) / juce::jmax (1.0e-30, b)); };
+
+        beginTest ("Filtre : passe-haut et passe-bas, ils suivent les notes, aux bouts pas de filtre");
+        {
+            Settings s;
+            expect (! s.hpfOn() && ! s.lpfOn(), "par defaut : pas de filtre");
+            s.keyTrack = 1.0f;
+            expectWithinAbsoluteError (Engine::trackedCutoff (1000.0f, 72, s, 48000.0), 2000.0, 0.01);   // une octave plus haut
+            expectWithinAbsoluteError (Engine::trackedCutoff (1000.0f, 48, s, 48000.0), 500.0, 0.01);
+            s.keyTrack = 0.5f;
+            expectWithinAbsoluteError (Engine::trackedCutoff (1000.0f, 72, s, 48000.0), 1414.21, 0.05);
+            s.keyTrack = 0.0f;
+            expectWithinAbsoluteError (Engine::trackedCutoff (1000.0f, 96, s, 48000.0), 1000.0, 0.01);
+            s.keyTrack = 1.0f;
+            expectWithinAbsoluteError (Engine::trackedCutoff (15000.0f, 96, s, 48000.0), 48000.0 * 0.45, 0.01);   // sous Nyquist
+
+            const int n = 24000;
+            const auto high = sine (6000.0, n), low = sine (100.0, n);
+            const auto dry = play (Settings(), high, n);
+            s = Settings();
+            s.lpfHz = 600.0f;
+            auto out = play (s, high, n);
+            expect (db (energy (out, 4800, n), energy (dry, 4800, n)) < -30.0, "le passe-bas coupe les aigus");
+            out = play (s, low, n);
+            expect (std::abs (db (energy (out, 4800, n), energy (play (Settings(), low, n), 4800, n))) < 0.5, "et laisse passer les graves");
+            s = Settings();
+            s.hpfHz = 1500.0f;
+            out = play (s, low, n);
+            expect (db (energy (out, 4800, n), energy (play (Settings(), low, n), 4800, n)) < -30.0, "le passe-haut coupe les graves");
+
+            // Suivi de note : une note une octave plus haut lit le sample deux fois plus vite, le filtre suit
+            s = Settings();
+            s.lpfHz = 1000.0f;
+            const auto tone1k = sine (1000.0, n);
+            const double atRoot = db (energy (play (s, tone1k, n, -1, 1.0f, 60), 4800, n / 2), energy (play (Settings(), tone1k, n, -1, 1.0f, 60), 4800, n / 2));
+            const double octaveUp = db (energy (play (s, tone1k, n, -1, 1.0f, 72), 4800, n / 2), energy (play (Settings(), tone1k, n, -1, 1.0f, 72), 4800, n / 2));
+            expectWithinAbsoluteError (octaveUp, atRoot, 0.5, "la meme place dans le filtre, une octave plus haut");
+            s.keyTrack = 0.0f;
+            const double fixed = db (energy (play (s, tone1k, n, -1, 1.0f, 72), 4800, n / 2), energy (play (Settings(), tone1k, n, -1, 1.0f, 72), 4800, n / 2));
+            expect (fixed < octaveUp - 6.0, "sans suivi, la note aigue est coupee");
+
+            // Resonance : un pic a la frequence de coupure
+            s = Settings();
+            s.lpfHz = 1000.0f;
+            const double flat = energy (play (s, tone1k, n), 4800, n);
+            s.lpfResonance = 0.8f;
+            expect (db (energy (play (s, tone1k, n), 4800, n), flat) > 12.0, "la resonance accentue la coupure");
+        }
+
+        beginTest ("Bruit : suit l'amplitude du son, part des basses, avant ou apres le filtre");
+        {
+            const int n = 48000;
+            const auto snare = sine (200.0, n, 0.8f, 0.08);   // un son qui decroit
+            Settings s;
+            const auto dry = play (s, snare, n);
+            s.noiseLevel = 1.0f;
+            s.noiseBass = 1.0f;
+            auto wet = play (s, snare, n);
+            juce::AudioBuffer<float> noise (1, n);
+            for (int i = 0; i < n; ++i)
+                noise.setSample (0, i, wet.getSample (0, i) - dry.getSample (0, i));
+            expect (energy (noise, 0, n) > 0.01, "du bruit s'ajoute");
+            // Le bruit decroit comme le son : 80 ms plus tard, environ -8,7 dB
+            const double early = energy (noise, 2400, 4800), later = energy (noise, 2400 + 3840, 4800 + 3840);
+            const double soundEarly = energy (dry, 2400, 4800), soundLater = energy (dry, 2400 + 3840, 4800 + 3840);
+            expectWithinAbsoluteError (db (later, early), db (soundLater, soundEarly), 2.0, "le bruit suit l'enveloppe du son");
+            expect (energy (noise, n - 4800, n) < early * 1.0e-4, "plus de son, plus de bruit");
+            expect (std::abs (db (energy (play (s, snare, n), 0, n), energy (wet, 0, n))) < 0.01, "le meme bruit a chaque note");
+
+            // Basses : un son tout en graves (60 Hz) ne declenche presque pas de bruit si les basses ne comptent pas
+            const auto sub = sine (60.0, n / 2, 0.8f);
+            s = Settings();
+            const auto subDry = play (s, sub, n / 2);
+            s.noiseLevel = 1.0f;
+            auto noiseEnergy = [&] (const Settings& st)
+            {
+                const auto w = play (st, sub, n / 2);
+                double e = 0.0;
+                for (int i = 4800; i < n / 2; ++i)
+                    e += juce::square ((double) w.getSample (0, i) - subDry.getSample (0, i));
+                return e;
+            };
+            s.noiseBass = 1.0f;
+            const double withBass = noiseEnergy (s);
+            s.noiseBass = 0.0f;
+            const double withoutBass = noiseEnergy (s);
+            expect (db (withoutBass, withBass) < -12.0, "sans les basses, le bruit suit seulement le haut du son");
+
+            // Avant le filtre : le passe-bas adoucit aussi le bruit ; apres : non
+            s = Settings();
+            s.noiseLevel = 1.0f;
+            s.lpfHz = 400.0f;
+            const double pre = energy (play (s, snare, n), 0, 9600, true);
+            s.noisePostFilter = true;
+            const double post = energy (play (s, snare, n), 0, 9600, true);
+            expect (db (post, pre) > 10.0, "apres le filtre, le bruit garde ses aigus");
+
+            // Couleur : sombre = moins d'aigus
+            s = Settings();
+            s.noiseLevel = 1.0f;
+            s.noiseColour = -0.8f;
+            const double dark = energy (play (s, snare, n), 0, 9600, true);
+            s.noiseColour = 0.8f;
+            const double bright = energy (play (s, snare, n), 0, 9600, true);
+            expect (db (bright, dark) > 10.0, "la couleur change le timbre du bruit");
+        }
+
+        beginTest ("Parties tonale / bruit : separation, somme exacte, volume et egaliseur");
+        {
+            const int n = 48000;
+            SampleData::Ptr mix = new SampleData();
+            mix->sampleRate = 48000.0;
+            mix->buffer.setSize (2, n);
+            juce::Random rng (7);
+            juce::AudioBuffer<float> tonePart (2, n), noisePart (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                const float t = 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * i / 48000.0)
+                              + 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 1320.0 * i / 48000.0);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float z = 0.15f * (rng.nextFloat() * 2.0f - 1.0f);
+                    tonePart.setSample (ch, i, t);
+                    noisePart.setSample (ch, i, z);
+                    mix->buffer.setSample (ch, i, t + z);
+                }
+            }
+            const auto parts = separateParts (*mix);
+            expect (parts.tonal != nullptr && parts.noise != nullptr);
+            float worst = 0.0f;
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < n; ++i)
+                    worst = juce::jmax (worst, std::abs (parts.tonal->buffer.getSample (ch, i) + parts.noise->buffer.getSample (ch, i)
+                                                         - mix->buffer.getSample (ch, i)));
+            expect (worst < 1.0e-6f, "tonal + bruit = le son exact");
+
+            // La partie tonale ressemble aux sinus, la partie bruit au bruit (loin des bords)
+            juce::AudioBuffer<float> errTonal (1, n), errNoise (1, n);
+            for (int i = 0; i < n; ++i)
+            {
+                errTonal.setSample (0, i, parts.tonal->buffer.getSample (0, i) - tonePart.getSample (0, i));
+                errNoise.setSample (0, i, parts.noise->buffer.getSample (0, i) - noisePart.getSample (0, i));
+            }
+            const double tonalSnr = db (energy (tonePart, 4800, n - 4800), energy (errTonal, 4800, n - 4800));
+            logMessage ("separation : partie tonale a " + juce::String (tonalSnr, 1) + " dB de l'original");
+            expect (tonalSnr > 12.0, "la partie tonale garde les notes");
+            expect (db (energy (parts.noise->buffer, 4800, n - 4800), energy (noisePart, 4800, n - 4800)) < 2.0
+                    && db (energy (parts.noise->buffer, 4800, n - 4800), energy (noisePart, 4800, n - 4800)) > -4.0,
+                    "la partie bruit a le volume du bruit");
+
+            // Mixage : tout a 0 dB = le son ; partie bruit coupee = la partie tonale
+            PartsSettings ps;
+            ps.on = true;
+            auto mixed = mixParts (parts, ps);
+            worst = 0.0f;
+            for (int i = 0; i < n; ++i)
+                worst = juce::jmax (worst, std::abs (mixed->buffer.getSample (0, i) - mix->buffer.getSample (0, i)));
+            expect (worst < 1.0e-5f, "reglages neutres : le son d'origine");
+            ps.noiseDb = PartsSettings::muteDb;
+            mixed = mixParts (parts, ps);
+            worst = 0.0f;
+            for (int i = 0; i < n; ++i)
+                worst = juce::jmax (worst, std::abs (mixed->buffer.getSample (0, i) - parts.tonal->buffer.getSample (0, i)));
+            expect (worst < 1.0e-6f, "bruit coupe : la partie tonale seule");
+            // Egaliseur : +12 dB dans les aigus de la partie bruit
+            ps = PartsSettings();
+            ps.on = true;
+            ps.tonalDb = PartsSettings::muteDb;
+            ps.noiseEq[2] = 12.0f;
+            mixed = mixParts (parts, ps);
+            expect (db (energy (mixed->buffer, 4800, n - 4800, true), energy (parts.noise->buffer, 4800, n - 4800, true)) > 6.0,
+                    "les aigus du bruit montent");
+        }
+
+        beginTest ("Layer : un deuxieme son complet joue par les memes notes");
+        {
+            expectEquals (paramId (ids::start, 0), juce::String ("start"));
+            expectEquals (paramId (ids::start, 1), juce::String ("b_start"));
+            const auto wavB = dir.getChildFile ("Layer_B.wav");
+            {
+                juce::AudioBuffer<float> b (1, 24000);
+                for (int i = 0; i < 24000; ++i)
+                    b.setSample (0, i, 0.4f * (float) std::sin (i * 0.013));
+                writeWav (wavB, b, 48000.0);
+            }
+            auto render = [] (SamplerProcessor& proc)
+            {
+                proc.prepareToPlay (48000.0, 512);
+                {
+                    // La note d'avant s'eteint (3 ms) : on part du silence
+                    juce::AudioBuffer<float> b (2, 512);
+                    juce::MidiBuffer none;
+                    proc.processBlock (b, none);
+                }
+                juce::AudioBuffer<float> all (2, 512 * 20);
+                all.clear();
+                for (int block = 0; block < 20; ++block)
+                {
+                    juce::AudioBuffer<float> b (2, 512);
+                    juce::MidiBuffer midi;
+                    if (block == 0)
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+                    proc.processBlock (b, midi);
+                    for (int ch = 0; ch < 2; ++ch)
+                        all.copyFrom (ch, block * 512, b, ch, 0, 512);
+                }
+                return all;
+            };
+
+            SamplerProcessor p;
+            expect (p.loadSampleFile (wav));
+            expect (! p.hasLayerSound (1) && ! p.isLayerOn());
+            p.setEditLayer (1);
+            expectEquals (p.getEditLayer(), 1);
+            expect (p.loadSampleFile (wavB));
+            expect (p.getSampleFile() == wavB && p.hasLayerSound (1));
+            expectEquals (p.pid (ids::volume), juce::String ("b_volume"));
+            setParam (p, "b_volume", -6.0f);
+            expectWithinAbsoluteError (p.currentSettings().volumeDb, -6.0f, 0.05f);
+            expectWithinAbsoluteError (p.settingsFor (0).volumeDb, 0.0f, 0.05f);
+            p.setEditLayer (0);
+            expect (p.getSampleFile() == wav, "A garde son son");
+
+            const auto onlyA = render (p);
+            setParam (p, ids::layer, 1.0f);
+            expect (p.isLayerOn());
+            const auto both = render (p);
+
+            SamplerProcessor q;   // B tout seul, avec ses reglages
+            expect (q.loadSampleFile (wavB));
+            setParam (q, ids::volume, -6.0f);
+            const auto onlyB = render (q);
+            float worst = 0.0f;
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < both.getNumSamples(); ++i)
+                    worst = juce::jmax (worst, std::abs (both.getSample (ch, i) - onlyA.getSample (ch, i) - onlyB.getSample (ch, i)));
+            expect (worst < 1.0e-5f, "layer allume : A + B");
+
+            // Etat : les deux sons et leurs reglages
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor r;
+            r.setStateInformation (state.getData(), (int) state.getSize());
+            expect (r.isLayerOn() && r.hasLayerSound (1));
+            expect (r.getSample() != nullptr && r.getSample()->buffer.getNumSamples() == 24000);
+            r.setEditLayer (1);
+            expect (r.getSample() != nullptr && r.getSampleFile() == wavB, "le son B revient (audio integre)");
+            expectWithinAbsoluteError (r.currentSettings().volumeDb, -6.0f, 0.05f);
+            const auto restored = render (r);
+            worst = 0.0f;
+            for (int i = 0; i < both.getNumSamples(); ++i)
+                worst = juce::jmax (worst, std::abs (restored.getSample (0, i) - both.getSample (0, i)));
+            expect (worst < 1.0e-4f, "le projet rouvert sonne pareil");
+
+            // Parties tonale / bruit dans le plugin : rejouees a la demande, neutres = le son d'origine
+            r.setEditLayer (0);
+            setParam (r, ids::parts, 1.0f);
+            r.updateParts();
+            expect (r.getPlayedSample() == r.getSample(), "allume mais neutre : le son d'origine");
+            setParam (r, ids::noiseLevel, PartsSettings::muteDb);
+            expect (r.updateParts());
+            expect (r.getPlayedSample() != r.getSample() && r.getParts().tonal != nullptr, "bruit coupe : un son rejoue");
+            expect (! r.updateParts(), "rien de nouveau : pas de nouveau calcul");
+            setParam (r, ids::parts, 0.0f);
+            expect (r.updateParts() && r.getPlayedSample() == r.getSample(), "eteint : le son d'origine");
+        }
+
         dir.deleteRecursively();
     }
 };
@@ -3960,6 +4250,21 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
     browse->setProperty ("rootOnC", true);
     patch->setProperty ("browse", juce::var (browse.get()));
     proc.applyPatch (juce::var (patch.get()));
+    if (! pitchView)
+    {
+        // Filtre, bruit, parties tonale / bruit, et un layer B tire dans la bibliotheque
+        for (auto [id, value] : { std::pair<const char*, float> { sampler::ids::hpf, 35.0f }, { sampler::ids::lpf, 4500.0f },
+                                  { sampler::ids::lpfRes, 30.0f }, { sampler::ids::noise, 12.0f }, { sampler::ids::noiseColour, -30.0f },
+                                  { sampler::ids::noiseBass, 40.0f }, { sampler::ids::parts, 1.0f }, { sampler::ids::tonalLow, 3.0f },
+                                  { sampler::ids::noiseLevel, -8.0f }, { sampler::ids::noiseHigh, -4.0f } })
+            if (auto* param = proc.apvts.getParameter (id))
+                param->setValueNotifyingHost (param->convertTo0to1 (value));
+        proc.updateParts();
+        proc.setEditLayer (1);
+        proc.setEditLayer (0);
+        if (auto* param = proc.apvts.getParameter (sampler::ids::layer))
+            param->setValueNotifyingHost (1.0f);
+    }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)

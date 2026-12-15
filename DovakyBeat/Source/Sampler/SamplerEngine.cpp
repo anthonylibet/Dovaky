@@ -2,6 +2,79 @@
 
 namespace dovaky::sampler
 {
+    void StateVariableFilter::setup (double cutoffHz, float resonance, double sampleRate, bool isHighPass)
+    {
+        const double fc = juce::jlimit (10.0, sampleRate * 0.45, cutoffHz);
+        const double g = std::tan (juce::MathConstants<double>::pi * fc / sampleRate);
+        // Resonance 0 : Q de Butterworth (0,707) ; 1 : Q de 20, sans auto-oscillation
+        const double q = 0.70710678 * std::pow (20.0 / 0.70710678, (double) juce::jlimit (0.0f, 1.0f, resonance));
+        const double kk = 1.0 / q;
+        const double b1 = 1.0 / (1.0 + g * (g + kk));
+        a1 = (float) b1;
+        a2 = (float) (g * b1);
+        a3 = (float) (g * g * b1);
+        k = (float) kk;
+        highPass = isHighPass;
+    }
+
+    void NoiseLayer::setup (const Settings& s, double sampleRate)
+    {
+        const double rate = juce::jmax (1000.0, sampleRate);
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        level = juce::jlimit (0.0f, 4.0f, s.noiseLevel);
+        bass = juce::jlimit (0.0f, 1.0f, s.noiseBass);
+        postFilter = s.noisePostFilter;
+        bassCoef = (float) std::exp (-twoPi * 250.0 / rate);
+        attackCoef = (float) (1.0 - std::exp (-1.0 / (0.001 * rate)));
+        releaseCoef = (float) (1.0 - std::exp (-1.0 / (0.05 * rate)));
+        const float c = juce::jlimit (-1.0f, 1.0f, s.noiseColour);
+        const double nyquist = rate * 0.5;
+        if (std::abs (c) < 0.005f)
+        {
+            colourCoef = 0.0f;
+            colourGain = 1.0f;
+        }
+        else if (c < 0.0f)
+        {
+            // Sombre : passe-bas de 20 kHz a 300 Hz ; on rend une partie du volume perdu
+            const double fc = juce::jmin (nyquist * 0.9, 20000.0 * std::pow (300.0 / 20000.0, (double) -c));
+            colourCoef = (float) (1.0 - std::exp (-twoPi * fc / rate));
+            colourHighPass = false;
+            colourGain = (float) std::pow (nyquist / fc, 0.25);
+        }
+        else
+        {
+            // Brillant : passe-haut de 30 Hz a 6 kHz
+            const double fc = juce::jmin (nyquist * 0.5, 30.0 * std::pow (6000.0 / 30.0, (double) c));
+            colourCoef = (float) (1.0 - std::exp (-twoPi * fc / rate));
+            colourHighPass = true;
+            colourGain = (float) std::sqrt (nyquist / (nyquist - fc));
+        }
+    }
+
+    float NoiseLayer::next (float signal)
+    {
+        // Amplitude suivie : le son lu, sans ses basses si "bass" < 1 (un snare suit son timbre, pas son fut)
+        float x = signal;
+        if (bass < 1.0f)
+        {
+            bassState = bassCoef * (bassState + x - bassPrev);
+            bassPrev = x;
+            x = bass * x + (1.0f - bass) * bassState;
+        }
+        const float a = std::abs (x);
+        follow += (a > follow ? attackCoef : releaseCoef) * (a - follow);
+
+        seed = seed * 1664525u + 1013904223u;
+        float w = (float) (seed >> 8) * (2.0f / 16777216.0f) - 1.0f;
+        if (colourCoef > 0.0f)
+        {
+            colourState += colourCoef * (w - colourState);
+            w = colourHighPass ? w - colourState : colourState;
+        }
+        return w * colourGain * follow * level;
+    }
+
     void Voice::release()
     {
         if (sample == nullptr || releaseLeft >= 0)
@@ -97,6 +170,7 @@ namespace dovaky::sampler
         const float* right = b.getReadPointer (b.getNumChannels() > 1 ? 1 : 0);
         float* outL = out.getWritePointer (0);
         float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
+        const bool withNoise = noise.level > 0.0f;
 
         for (int i = startSample; i < startSample + numSamples; ++i)
         {
@@ -116,8 +190,32 @@ namespace dovaky::sampler
             }
             const int i1 = juce::jmin (i0 + 1, length - 1);
             const float frac = (float) (position - (double) i0);
-            const float l = left[i0] + frac * (left[i1] - left[i0]);
-            const float r = right[i0] + frac * (right[i1] - right[i0]);
+            float l = left[i0] + frac * (left[i1] - left[i0]);
+            float r = right[i0] + frac * (right[i1] - right[i0]);
+            if (withNoise || hpfOn || lpfOn)
+            {
+                const float n = withNoise ? noise.next (0.5f * (l + r)) : 0.0f;
+                if (withNoise && ! noise.postFilter)
+                {
+                    l += n;
+                    r += n;
+                }
+                if (hpfOn)
+                {
+                    l = hpf.process (l, 0);
+                    r = hpf.process (r, 1);
+                }
+                if (lpfOn)
+                {
+                    l = lpf.process (l, 0);
+                    r = lpf.process (r, 1);
+                }
+                if (withNoise && noise.postFilter)
+                {
+                    l += n;
+                    r += n;
+                }
+            }
             const float g = gain * env;
             if (outR != nullptr)
             {
@@ -211,6 +309,35 @@ namespace dovaky::sampler
         v.glideLeft = 0;
         v.glideTarget = v.increment;
         v.glideFactor = 1.0;
+        v.hpf.reset();
+        v.lpf.reset();
+        v.noise.reset();
+        v.noise.seed = 0x9e3779b9u ^ ((juce::uint32) note * 2654435761u);
+        setupTone (v, s, outputRate);
+    }
+
+    double Engine::trackedCutoff (float baseHz, int note, const Settings& s, double outputRate)
+    {
+        const double semitones = (double) (note - s.rootNote) * (double) juce::jlimit (0.0f, 1.0f, s.keyTrack);
+        return juce::jlimit (10.0, outputRate * 0.45, (double) baseHz * std::exp2 (semitones / 12.0));
+    }
+
+    void Engine::setupTone (Voice& v, const Settings& s, double outputRate)
+    {
+        v.hpfOn = s.hpfOn();
+        v.lpfOn = s.lpfOn();
+        if (v.hpfOn)
+            v.hpf.setup (trackedCutoff (s.hpfHz, v.note, s, outputRate), s.hpfResonance, outputRate, true);
+        if (v.lpfOn)
+            v.lpf.setup (trackedCutoff (s.lpfHz, v.note, s, outputRate), s.lpfResonance, outputRate, false);
+        v.noise.setup (s, outputRate);
+    }
+
+    void Engine::update (const Settings& s)
+    {
+        for (auto& v : voices)
+            if (v.isActive())
+                setupTone (v, s, sampleRate);
     }
 
     void Engine::noteOff (int note, const Settings& s)
