@@ -3975,6 +3975,13 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (juce::roundToInt (p.apvts.getRawParameterValue (ids::mode)->load()), 1, "Gate par defaut");
             auto* volume = p.apvts.getParameter (ids::volume);
             expectEquals (volume->getText (0.0f, 8), juce::String ("-inf"));
+            for (auto* id : { ids::tonalLevel, ids::noiseLevel })
+            {
+                auto* level = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (id));
+                expectEquals (level->getNormalisableRange().end, 0.0f, "parties : 0 dB au plus");
+                expectEquals (level->getText (0.0f, 8), juce::String ("-inf"));
+                expectEquals (level->getValue(), 1.0f, "par defaut : 0 dB");
+            }
             Settings st;
             st.volumeDb = Settings::minVolumeDb;
             expectEquals (Engine::gainFor (1.0f, st), 0.0f, "tout en bas : silence");

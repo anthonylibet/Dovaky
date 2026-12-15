@@ -86,6 +86,7 @@ namespace dovaky::sampler
         /** Vue Pitch : la hauteur du sample au fil du temps et l'enveloppe de hauteur (sinon : volume). */
         void setPitchView (bool on);
         bool isPitchView() const { return pitchView; }
+        std::function<void()> onViewChanged;   // Amp <-> Pitch : l'editeur montre les potards de cette enveloppe
         /** Hauteur du sample (calculee une fois par son). */
         const std::vector<PitchPoint>& pitchTrack() const;
 
@@ -191,7 +192,7 @@ namespace dovaky::sampler
         SamplerLook look;
         juce::TooltipWindow tooltips { this, 600 };
 
-        juce::Label title, position, status, lengthLabel;
+        juce::Label title, position, status;
         FileDragLabel soundName;
         juce::ComboBox category, recent;
         StyleBox style;
@@ -204,7 +205,7 @@ namespace dovaky::sampler
                    filterButton { IconButton::Icon::filter, "Word filter" },
                    star { IconButton::Icon::star, "Keep this sound in the favourites" },
                    favouritesButton { IconButton::Icon::favourites, "Favourites only" };
-        juce::TextButton rootOnC { "On C" }, loadButton { juce::String::fromUTF8 ("Load…") };
+        juce::TextButton rootOnC { "On C" };
         EnvelopeView envelope;
         std::map<juce::String, Knob> knobs;
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
@@ -214,16 +215,15 @@ namespace dovaky::sampler
         std::array<juce::TextButton, 3> sectionTabs;
         juce::TextButton keysButton { "Keys" };
         juce::Slider volumeA, volumeB;   // volumes de A et B, toujours sous la main
-        juce::Label volumeALabel, volumeBLabel;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAAttachment, volumeBAttachment;
         IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
         juce::MidiKeyboardComponent keyboard;
-        std::unique_ptr<juce::FileChooser> chooser;
 
         struct Group
         {
             juce::Rectangle<int> area;
             juce::String title;
+            int titleHeight = 14;
         };
         std::vector<Group> knobGroups;
         bool dragHover = false;

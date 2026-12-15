@@ -234,13 +234,14 @@ la note en Gate) lance le **release**.
   proche (à 20 ms près), pour ne pas faire de clic ;
 - la grille des doubles croches suit le tempo ; un clic ailleurs fait écouter la note racine.
 
-Sous la courbe : les durées en un clic (**1/32 … 1 bar, Full, Free**), **One-shot / Gate** (**Gate** par défaut), **Mono / Poly**,
-et de petits potards pour les valeurs exactes : **Start, Attack, Decay, Sustain, Free ms, Release**,
-**Pitch env** (la note commence plus haut ou plus bas et revient à sa hauteur : +12 pour la chute d'une
-808, +24 très court pour le claquant d'un kick), **Pitch time** (sa durée), **Glide** (en Mono : une
+Sous la courbe, un seul bloc **AMP ENVELOPE** réunit tout ce qui façonne la note : **One-shot / Gate**
+(**Gate** par défaut) et **Mono / Poly** en haut, les durées en un clic (**1/32 … 1 bar, Full, Free**), et
+les potards **Start, Attack, Decay, Sustain, Free ms, Release**. En vue **Pitch**, le bloc devient
+**PITCH ENVELOPE** : mêmes durées et modes, avec les potards **Pitch env** (la note commence plus haut ou plus bas et revient à sa hauteur : +12 pour la chute d'une
+808, +24 très court pour le claquant d'un kick), **Pitch time** (sa durée) ; ils n'apparaissent qu'en vue Pitch. À droite, **TUNING** : **Glide** (en Mono : une
 note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans relancer le son, comme
 les « slides » de 808 ; 0 : coupé),
-**Root** (note qui joue le sample à sa hauteur, C3), **Transpose, Fine**, **Volume** (tout en bas : **−inf**, silence), **Velocity** (part du volume
+**Root** (note qui joue le sample à sa hauteur, C3), **Transpose, Fine** ; puis **LEVEL** : **Volume** (tout en bas : **−inf**, silence), **Velocity** (part du volume
 qui suit la vélocité ; 100 % = comme Dovaky Beat). Par défaut : pas de decay, sustain 100 % (le son de la
 piste tel quel).
 
@@ -261,7 +262,7 @@ fermées par défaut ; un nouveau clic referme). Un point **•** sur l'onglet s
   passe dans le filtre, ou s'ajoute après ;
 - **TONAL / NOISE** : **On** sépare le son en deux parties (calculé au moment où on l'allume) : la partie
   **tonale** (les notes, les résonances, la tonalité d'un fût) et la partie **bruit** (souffle, timbre
-  d'une snare, transitoires). Chacune a son volume (**Tonal**, **Noisy**) et son égaliseur
+  d'une snare, transitoires). Chacune a son volume (**Tonal**, **Noisy** : de **−inf** à 0 dB) et son égaliseur
   (**Low** 200 Hz, **Mid** 1,5 kHz, **High** 6 kHz), et un **Solo** pour n'entendre qu'elle. Tout à 0 dB :
   le son d'origine, exactement.
   La forme d'onde montre le son ainsi réglé.
@@ -269,13 +270,13 @@ fermées par défaut ; un nouveau clic referme). Un point **•** sur l'onglet s
 **Layer B.** En haut, **A | B** choisit le son qu'on règle, **Layer B** allume le deuxième son : un
 sampler complet (son propre son pris dans la bibliothèque, enveloppe, durée, mode, filtre, bruit,
 hauteur, glide, volume…) joué par **les mêmes notes** que A. Il est **éteint par défaut** ; la première fois
-qu'on ouvre **B**, il tire un son du même type et du même style que A. Les volumes **A** et **B** sont toujours
-en haut, à régler en direct quel que soit le son affiché.
+qu'on ouvre **B**, il tire un son du même type et du même style que A. Le volume de chaque son est un petit
+potard rond **juste à côté de A et de B**, à régler en direct quel que soit le son affiché.
 
 **Annuler / rétablir** : **↶ ↷** en haut à droite (ou Ctrl/Cmd+Z, Ctrl/Cmd+Maj+Z) : réglages, sons, recherche ;
 un potard tourné = un pas. L'export depuis Dovaky Beat règle le son A.
 
-Glisse un fichier audio sur la fenêtre (ou **Load…**) pour prendre un autre son. **Les sons A et B sont
+Glisse un fichier audio sur la fenêtre pour prendre un autre son. **Les sons A et B sont
 enregistrés dans le projet** (en FLAC) : le set Live reste complet même si le fichier d'origine disparaît.
 
 À l'export, Dovaky Beat règle le sampler pour qu'il **sonne exactement comme la piste** (vérifié par

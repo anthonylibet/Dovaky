@@ -19,6 +19,12 @@ namespace dovaky::sampler
             return String (ms, ms < 10.0 ? 1 : 0) + " ms";
         }
 
+    namespace layout
+    {
+        constexpr int width = 820, margin = 12, row1 = 30, row2 = 28, curveHeight = 205, mainBlock = 136,
+                      sectionBar = 26, panel = 112, keys = 72, gap = 8;
+    }
+
         String curveText (float value)
         {
             const int v = roundToInt (value);
@@ -86,6 +92,8 @@ namespace dovaky::sampler
         pitchButton.setToggleState (on, dontSendNotification);
         hover = Handle::none;
         repaint();
+        if (onViewChanged != nullptr)
+            onViewChanged();
     }
 
     const std::vector<PitchPoint>& EnvelopeView::pitchTrack() const
@@ -1121,25 +1129,9 @@ namespace dovaky::sampler
         rootOnC.onClick = [this] { processor.setRootOnC (rootOnC.getToggleState()); };
         addAndMakeVisible (rootOnC);
 
-        loadButton.setTooltip ("Load a sound from a file");
-        loadButton.onClick = [this]
-        {
-            chooser = std::make_unique<FileChooser> ("Load a sound", processor.getSampleFile(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
-            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-                                  [this] (const FileChooser& fc)
-                                  {
-                                      if (fc.getResult().existsAsFile())
-                                          processor.loadLibrarySample (fc.getResult());
-                                  });
-        };
-        addAndMakeVisible (loadButton);
 
         addAndMakeVisible (envelope);
 
-        lengthLabel.setText ("LENGTH", dontSendNotification);
-        lengthLabel.setFont (FontOptions (10.0f, Font::bold));
-        lengthLabel.setColour (Label::textColourId, colours::textDim);
-        addAndMakeVisible (lengthLabel);
         for (int c = 0; c < numLengthChoices; ++c)
         {
             auto& b = lengthButtons[(size_t) c];
@@ -1236,8 +1228,7 @@ namespace dovaky::sampler
 
         knob (ids::lengthMs).slider.onDragStart = [this] { setChoice (ids::length, freeLengthChoice); };
         knob (ids::start).slider.onDragEnd = [this] { envelope.snapStartToZero(); };
-        for (auto* id : { ids::pitchEnv, ids::pitchTime })
-            knob (id).slider.onDragStart = [this] { envelope.setPitchView (true); };   // on voit ce qu'on regle
+        envelope.onViewChanged = [this] { resized(); repaint(); };   // potards de l'enveloppe affichee (Amp ou Pitch)
 
         tonalSolo.setTooltip ("Hear only the tonal part");
         noiseSolo.setTooltip ("Hear only the noise part");
@@ -1269,26 +1260,18 @@ namespace dovaky::sampler
         addAndMakeVisible (keysButton);
 
         // Volumes de A et B, a regler en direct quel que soit le son edite
-        auto setupVolume = [this] (Slider& sl, Label& label, const String& name, const String& id,
-                                   std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment>& attachment)
+        auto setupVolume = [this] (Slider& sl, const String& id, std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment>& attachment)
         {
-            sl.setSliderStyle (Slider::LinearHorizontal);
-            sl.setTextBoxStyle (Slider::TextBoxRight, false, 46, 18);
-            sl.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-            sl.setColour (Slider::textBoxTextColourId, colours::text);
+            sl.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+            sl.setTextBoxStyle (Slider::NoTextBox, true, 0, 0);
+            sl.setPopupDisplayEnabled (true, true, this);
             sl.setTextValueSuffix (" dB");
-            sl.setTooltip ("Volume of sound " + name);
+            sl.setName ("vol");   // arc depuis le debut (pas depuis le milieu)
             attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, id, sl);
-            label.setText (name, dontSendNotification);
-            label.setFont (FontOptions (10.0f, Font::bold));
-            label.setColour (Label::textColourId, colours::textDim);
-            label.setJustificationType (Justification::centredRight);
-            label.setBorderSize ({});
             addAndMakeVisible (sl);
-            addAndMakeVisible (label);
         };
-        setupVolume (volumeA, volumeALabel, "A", paramId (ids::volume, 0), volumeAAttachment);
-        setupVolume (volumeB, volumeBLabel, "B", paramId (ids::volume, 1), volumeBAttachment);
+        setupVolume (volumeA, paramId (ids::volume, 0), volumeAAttachment);
+        setupVolume (volumeB, paramId (ids::volume, 1), volumeBAttachment);
 
         undoButton.onClick = [this] { undo(); };
         redoButton.onClick = [this] { redo(); };
@@ -1303,7 +1286,7 @@ namespace dovaky::sampler
         // Un sampler tout neuf : un son tire au hasard, comme une piste de Dovaky Beat
         if (processor.getSample() == nullptr && processor.getSampleFile() == File())
             processor.randomSample();
-        setSize (1060, idealHeight());
+        setSize (layout::width, idealHeight());
         applyColour();
         refreshBrowser();
         refreshControls();
@@ -1534,10 +1517,17 @@ namespace dovaky::sampler
         layerB.setColour (TextButton::buttonOnColourId, processor.getLayerColour (1));
         layerOn.setColour (TextButton::buttonOnColourId, processor.getLayerColour (1));
         layerB.setAlpha (processor.isLayerOn() || edited == 1 ? 1.0f : 0.6f);
-        volumeA.setColour (Slider::trackColourId, processor.getLayerColour (0).withAlpha (0.8f));
-        volumeB.setColour (Slider::trackColourId, processor.getLayerColour (1).withAlpha (processor.isLayerOn() ? 0.8f : 0.3f));
+        volumeA.setColour (Slider::rotarySliderFillColourId, processor.getLayerColour (0));
+        volumeB.setColour (Slider::rotarySliderFillColourId, processor.getLayerColour (1));
         volumeB.setAlpha (processor.isLayerOn() ? 1.0f : 0.5f);
-        volumeBLabel.setAlpha (processor.isLayerOn() ? 1.0f : 0.5f);
+        for (int l = 0; l < numLayers; ++l)
+        {
+            auto& sl = l == 0 ? volumeA : volumeB;
+            const auto tip = "Volume of sound " + String (l == 0 ? "A: " : "B: ") + sl.getTextFromValue (sl.getValue())
+                             + (l == 1 && ! processor.isLayerOn() ? String (" (Layer B is off)") : String());
+            if (sl.getTooltip() != tip)
+                sl.setTooltip (tip);
+        }
 
         tonalSolo.setToggleState (parts.tonalSolo, dontSendNotification);
         noiseSolo.setToggleState (parts.noiseSolo, dontSendNotification);
@@ -1576,7 +1566,7 @@ namespace dovaky::sampler
             g.fillRoundedRectangle (group.area.toFloat(), 6.0f);
             g.setColour (colours::textDim);
             g.setFont (FontOptions (10.5f, Font::bold));
-            g.drawText (group.title, group.area.reduced (8, 3).removeFromTop (14), Justification::centredLeft);
+            g.drawText (group.title, group.area.reduced (8, 3).removeFromTop (group.titleHeight), Justification::centredLeft);
         }
     }
 
@@ -1597,6 +1587,7 @@ namespace dovaky::sampler
         knobGroups.push_back ({ group, groupTitle });
         auto inner = group.reduced (4, 4);
         inner.removeFromTop (16);   // titre du groupe
+        inner = inner.withSizeKeepingCentre (inner.getWidth(), jmin (inner.getHeight(), 14 + width + 18));
         for (auto* id : knobIds)
         {
             auto cell = inner.removeFromLeft (width);
@@ -1607,11 +1598,6 @@ namespace dovaky::sampler
         row.removeFromLeft (8);
     }
 
-    namespace layout
-    {
-        constexpr int margin = 12, row1 = 30, row2 = 28, curveHeight = 205, lengths = 26, knobsRow = 88,
-                      sectionBar = 26, panel = 112, keys = 72, gap = 8;
-    }
 
     //==============================================================================
     Font SamplerLook::getTextButtonFont (TextButton&, int buttonHeight)
@@ -1662,7 +1648,7 @@ namespace dovaky::sampler
     int SamplerEditor::idealHeight() const
     {
         using namespace layout;
-        int h = margin + 3 + row1 + 6 + row2 + gap + curveHeight + 6 + lengths + gap + knobsRow + gap + sectionBar + margin;
+        int h = margin + 3 + row1 + 6 + row2 + gap + curveHeight + gap + mainBlock + gap + sectionBar + margin;
         if (processor.getShownSection() >= 0)
             h += gap + panel;
         if (processor.isKeyboardShown())
@@ -1694,82 +1680,103 @@ namespace dovaky::sampler
         auto r = getLocalBounds().reduced (margin);
         r.removeFromTop (3);
 
-        // Ligne 1 : nom du plugin, sons A / B et leurs volumes, son (a glisser), position, annuler / retablir, chargement
+        // Ligne 1 : nom du plugin, sons A / B avec leur volume, son (a glisser), position, annuler / retablir
         auto top = r.removeFromTop (row1);
-        title.setBounds (top.removeFromLeft (150));
-        layerA.setBounds (top.removeFromLeft (28).reduced (0, 3));
-        layerB.setBounds (top.removeFromLeft (28).reduced (0, 3));
+        title.setBounds (top.removeFromLeft (140));
+        layerA.setBounds (top.removeFromLeft (26).reduced (0, 3));
+        volumeA.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
         top.removeFromLeft (6);
-        layerOn.setBounds (top.removeFromLeft (62).reduced (0, 3));
-        top.removeFromLeft (10);
-        volumeALabel.setBounds (top.removeFromLeft (16));
-        volumeA.setBounds (top.removeFromLeft (120).reduced (0, 4));
+        layerB.setBounds (top.removeFromLeft (26).reduced (0, 3));
+        volumeB.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
         top.removeFromLeft (6);
-        volumeBLabel.setBounds (top.removeFromLeft (16));
-        volumeB.setBounds (top.removeFromLeft (120).reduced (0, 4));
+        layerOn.setBounds (top.removeFromLeft (60).reduced (0, 3));
         top.removeFromLeft (14);
-        loadButton.setBounds (top.removeFromRight (76).reduced (0, 3));
-        top.removeFromRight (8);
         redoButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         undoButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         top.removeFromRight (6);
-        position.setBounds (top.removeFromRight (64));
+        position.setBounds (top.removeFromRight (60));
         soundName.setBounds (top);
         r.removeFromTop (6);
 
         // Ligne 2 : choix du son, comme une piste de Dovaky Beat
         auto browse = r.removeFromTop (row2);
-        category.setBounds (browse.removeFromLeft (116));
+        category.setBounds (browse.removeFromLeft (108));
         browse.removeFromLeft (6);
-        style.setBounds (browse.removeFromLeft (164));
-        browse.removeFromLeft (8);
-        for (auto* b : { &prev, &next, &dice, &play })
-            b->setBounds (browse.removeFromLeft (28).withSizeKeepingCentre (26, 26));
-        browse.removeFromLeft (12);
-        for (auto* b : { &samePack, &similar, &filterButton, &star, &favouritesButton })
-            b->setBounds (browse.removeFromLeft (28).withSizeKeepingCentre (26, 26));
-        browse.removeFromLeft (10);
-        recent.setBounds (browse.removeFromLeft (124));
-        browse.removeFromLeft (8);
-        rootOnC.setBounds (browse.removeFromLeft (56).reduced (0, 1));
-        browse.removeFromLeft (10);
-        status.setBounds (browse);
+        rootOnC.setBounds (browse.removeFromRight (52).reduced (0, 1));
+        browse.removeFromRight (8);
+        recent.setBounds (browse.removeFromRight (108));
+        browse.removeFromRight (10);
+        for (auto* b : { &favouritesButton, &star, &filterButton, &similar, &samePack })
+            b->setBounds (browse.removeFromRight (27).withSizeKeepingCentre (26, 26));
+        browse.removeFromRight (10);
+        for (auto* b : { &play, &dice, &next, &prev })
+            b->setBounds (browse.removeFromRight (27).withSizeKeepingCentre (26, 26));
+        browse.removeFromRight (8);
+        style.setBounds (browse);
         r.removeFromTop (gap);
 
         envelope.setBounds (r.removeFromTop (curveHeight));
-        r.removeFromTop (6);
+        r.removeFromTop (gap);
 
-        auto lengthsRow = r.removeFromTop (lengths);
-        lengthLabel.setBounds (lengthsRow.removeFromLeft (54));
-        for (int c = 0; c < numLengthChoices; ++c)
+        // Bloc de l'enveloppe : durees, mode, voix et potards de l'enveloppe affichee (Amp ou Pitch)
+        const bool pitch = envelope.isPitchView();
+        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release })
         {
-            if (c == fullLengthChoice)
-                lengthsRow.removeFromLeft (10);
-            lengthButtons[(size_t) c].setBounds (lengthsRow.removeFromLeft (c >= fullLengthChoice ? 46 : 42).reduced (0, 1));
-            lengthsRow.removeFromLeft (4);
+            knob (id).slider.setVisible (! pitch);
+            knob (id).label.setVisible (! pitch);
         }
-        poly.setBounds (lengthsRow.removeFromRight (54).reduced (0, 1));
-        mono.setBounds (lengthsRow.removeFromRight (54).reduced (0, 1));
-        lengthsRow.removeFromRight (12);
-        gate.setBounds (lengthsRow.removeFromRight (54).reduced (0, 1));
-        oneShot.setBounds (lengthsRow.removeFromRight (72).reduced (0, 1));
+        for (auto* id : { ids::pitchEnv, ids::pitchTime })
+        {
+            knob (id).slider.setVisible (pitch);
+            knob (id).label.setVisible (pitch);
+        }
+        auto main = r.removeFromTop (mainBlock);
+        {
+            auto group = main.removeFromLeft (452);
+            main.removeFromLeft (8);
+            knobGroups.push_back ({ group, pitch ? "PITCH ENVELOPE" : "AMP ENVELOPE", 26 });
+            auto inner = group.reduced (8, 5);
+            auto header = inner.removeFromTop (22);
+            poly.setBounds (header.removeFromRight (46));
+            mono.setBounds (header.removeFromRight (46));
+            header.removeFromRight (8);
+            gate.setBounds (header.removeFromRight (46));
+            oneShot.setBounds (header.removeFromRight (66));
+            inner.removeFromTop (5);
+            auto lengthsRow = inner.removeFromTop (22);
+            for (int c = 0; c < numLengthChoices; ++c)
+            {
+                if (c == fullLengthChoice)
+                    lengthsRow.removeFromLeft (6);
+                lengthButtons[(size_t) c].setBounds (lengthsRow.removeFromLeft (c >= fullLengthChoice ? 42 : 38));
+                lengthsRow.removeFromLeft (3);
+            }
+            inner.removeFromTop (4);
+            const auto ampIds = { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release };
+            const auto pitchIds = { ids::pitchEnv, ids::pitchTime };
+            for (auto* id : pitch ? pitchIds : ampIds)
+            {
+                auto cell = inner.removeFromLeft (72);
+                auto& k = knob (id);
+                k.label.setBounds (cell.removeFromTop (13));
+                k.slider.setBounds (cell);
+            }
+        }
+        const int cell = (main.getWidth() - 8 - 16) / 6;
+        layoutKnobs (main, "TUNING", { ids::root, ids::transpose, ids::fine, ids::glide }, 0, cell);
+        layoutKnobs (main, "LEVEL", { ids::volume, ids::velocity }, 0, cell);
         r.removeFromTop (gap);
 
-        auto knobs1 = r.removeFromTop (knobsRow);
-        layoutKnobs (knobs1, "ENVELOPE", { ids::start, ids::attack, ids::decay, ids::sustain, ids::lengthMs, ids::release });
-        layoutKnobs (knobs1, "PITCH", { ids::pitchEnv, ids::pitchTime, ids::glide });
-        layoutKnobs (knobs1, "TUNING", { ids::root, ids::transpose, ids::fine });
-        layoutKnobs (knobs1, "LEVEL", { ids::volume, ids::velocity });
-        r.removeFromTop (gap);
-
-        // Barre des sections (repliables) et du clavier
+        // Barre des sections (repliables), messages et clavier
         auto bar = r.removeFromTop (sectionBar);
         for (auto& b : sectionTabs)
         {
-            b.setBounds (bar.removeFromLeft (b.getButtonText().length() > 8 ? 132 : 96).reduced (0, 1));
+            b.setBounds (bar.removeFromLeft (b.getButtonText().length() > 8 ? 128 : 92).reduced (0, 1));
             bar.removeFromLeft (6);
         }
-        keysButton.setBounds (bar.removeFromRight (64).reduced (0, 1));
+        keysButton.setBounds (bar.removeFromRight (60).reduced (0, 1));
+        bar.removeFromRight (10);
+        status.setBounds (bar);
 
         // La section ouverte : plus de place, potards plus espaces
         const int shown = processor.getShownSection();
@@ -1797,7 +1804,7 @@ namespace dovaky::sampler
         {
             r.removeFromTop (gap);
             auto panelRow = r.removeFromTop (panel);
-            constexpr int wide = 84, space = 16;
+            constexpr int wide = 80, space = 12;
             if (shown == SamplerProcessor::filterSection)
             {
                 layoutKnobs (panelRow, "LOW CUT", { ids::hpf, ids::hpfRes }, 0, wide);

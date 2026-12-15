@@ -115,13 +115,18 @@ namespace dovaky::sampler
                                                                 StringArray { "Pre filter", "Post filter" }, 0));
 
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::parts), prefix + "Tonal / noise", false));
-            const auto level = NormalisableRange<float> (PartsSettings::muteDb, 12.0f, 0.01f, 2.5f);
+            // Volume de chaque partie : de -inf (tout en bas) a 0 dB
+            const auto level = NormalisableRange<float> (PartsSettings::muteDb, 0.0f, 0.01f, 2.5f);
+            const auto levelText = AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int)
+            {
+                return v <= PartsSettings::muteDb + 0.005f ? String ("-inf") : String (v, 1);
+            });
             const auto eq = NormalisableRange<float> (-18.0f, 18.0f, 0.1f);
-            addFloat (ids::tonalLevel, "Tonal level", level, 0.0f, db);
+            addFloat (ids::tonalLevel, "Tonal level", level, 0.0f, levelText);
             addFloat (ids::tonalLow, "Tonal low", eq, 0.0f, db);
             addFloat (ids::tonalMid, "Tonal mid", eq, 0.0f, db);
             addFloat (ids::tonalHigh, "Tonal high", eq, 0.0f, db);
-            addFloat (ids::noiseLevel, "Noise part level", level, 0.0f, db);
+            addFloat (ids::noiseLevel, "Noise part level", level, 0.0f, levelText);
             addFloat (ids::noiseLow, "Noise part low", eq, 0.0f, db);
             addFloat (ids::noiseMid, "Noise part mid", eq, 0.0f, db);
             addFloat (ids::noiseHigh, "Noise part high", eq, 0.0f, db);
