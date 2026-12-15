@@ -482,7 +482,7 @@ namespace dovaky::sampler
                 source = l.sample;
             }
             auto wanted = partsFor (i);
-            const bool neutral = wanted == PartsSettings { true } || ! wanted.on || source == nullptr;
+            const bool neutral = ! wanted.on || wanted.isNeutral() || source == nullptr;
             if (neutral)
             {
                 // Rien a changer : le son d'origine, exactement

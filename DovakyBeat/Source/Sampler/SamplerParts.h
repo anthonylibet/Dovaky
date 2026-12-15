@@ -24,6 +24,8 @@ namespace dovaky::sampler
         float noiseEq[3] { 0.0f, 0.0f, 0.0f };
 
         static constexpr float muteDb = -60.0f;
+        /** Tout a 0 dB (a l'arrondi pres) : le son d'origine, sans rien calculer. */
+        bool isNeutral() const;
         bool operator== (const PartsSettings& o) const;
         bool operator!= (const PartsSettings& o) const { return ! (*this == o); }
     };

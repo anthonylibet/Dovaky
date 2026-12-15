@@ -89,7 +89,7 @@ namespace dovaky::sampler
             return f;
         }
 
-        bool isZero (float v) { return std::abs (v) < 0.001f; }
+        bool isZero (float v) { return std::abs (v) < 0.01f; }
     }
 
     bool PartsSettings::operator== (const PartsSettings& o) const
@@ -99,6 +99,14 @@ namespace dovaky::sampler
             if (! same (tonalEq[i], o.tonalEq[i]) || ! same (noiseEq[i], o.noiseEq[i]))
                 return false;
         return on == o.on && same (tonalDb, o.tonalDb) && same (noiseDb, o.noiseDb);
+    }
+
+    bool PartsSettings::isNeutral() const
+    {
+        for (int i = 0; i < 3; ++i)
+            if (! isZero (tonalEq[i]) || ! isZero (noiseEq[i]))
+                return false;
+        return std::abs (tonalDb) < 0.01f && std::abs (noiseDb) < 0.01f;
     }
 
     SeparatedParts separateParts (const SampleData& sample)
