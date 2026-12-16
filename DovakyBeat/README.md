@@ -260,8 +260,10 @@ la note en Gate) lance le **release**.
   la **fin** (le note off en Gate ; avec **Maj**, la valeur de note la plus proche) ;
 - tirer un **losange** vers le haut ou le bas courbe la partie où il est (attaque, decay, release) ;
   **double-clic** : droit ;
-- en **Gate**, la fin de la durée **est** le note off (ligne « note off », poignée en haut) : choisir 1/8
-  déplace le note off, et la fin aimantée (Maj, Snap) s'applique à lui ; c'est là que le release commence ;
+- en **Gate**, la fin de la durée **est** le note off : un **point blanc « note off » sur la courbe**, là où
+  le release commence. Choisir 1/8 déplace le note off, et la fin aimantée (Maj, Snap) s'applique à lui.
+  Si la note est relâchée avant la fin du decay, le reste du decay (jamais atteint) est en pointillés
+  jusqu'au point decay / sustain ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **molette** (autour de la souris), **Maj + molette**
   fait défiler, double-clic sur le fond : tout le son. Au plus près, on voit chaque échantillon ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**

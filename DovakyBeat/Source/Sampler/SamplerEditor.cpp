@@ -325,7 +325,9 @@ namespace dovaky::sampler
             case Handle::decayCurve:
                 // Au milieu de la partie entendue du decay (avant le release)
                 return onCurve ((g.attackEnd + juce::jmin (g.decayEnd, g.releaseStart > g.attackEnd ? g.releaseStart : g.decayEnd)) * 0.5);
-            case Handle::end:          return { g.xForHeard (g.end), g.noteOff >= 0.0 ? g.area.getY() + 9.0f : g.area.getBottom() - 9.0f };
+            case Handle::end:
+                // Gate : le note off est un point sur la courbe, la ou le release commence ; One-shot : la ligne de fin
+                return g.noteOff >= 0.0 ? onCurve (juce::jmax (0.0, g.end - 1.0)) : Point<float> (g.xForHeard (g.end), g.area.getBottom() - 9.0f);
             case Handle::noteOff:      return { g.xForHeard (g.noteOff), g.area.getY() + 9.0f };
             case Handle::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
             case Handle::releaseCurve: return onCurve ((g.releaseStart + g.releaseEnd) * 0.5);
@@ -347,14 +349,16 @@ namespace dovaky::sampler
         if (voice.sample == nullptr || ! g.area.expanded (8.0f).contains (p))
             return Handle::none;
         // Les losanges d'abord (petits), puis les points, puis les lignes (debut, fin, note d'exemple)
+        const bool gateMode = g.noteOff >= 0.0;
         const auto points = pitchView ? std::initializer_list<Handle> { Handle::pitchCurve, Handle::pitchAmount, Handle::pitchTime }
                                       : std::initializer_list<Handle> { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve,
-                                                                        Handle::attack, Handle::decay, Handle::release };
+                                                                        Handle::end, Handle::attack, Handle::decay, Handle::release };
         for (auto h : points)
-            if (isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
+            if ((h != Handle::end || gateMode) && isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
                 return h;
         for (auto h : { Handle::start, Handle::end })
-            if (isAvailable (g, h) && std::abs (handlePosition (g, h).x - p.x) <= lineGrab && g.area.expanded (0.0f, 6.0f).contains (p))
+            if ((h != Handle::end || ! gateMode) && isAvailable (g, h)
+                && std::abs (handlePosition (g, h).x - p.x) <= lineGrab && g.area.expanded (0.0f, 6.0f).contains (p))
                 return h;
         return Handle::none;
     }
@@ -1014,6 +1018,24 @@ namespace dovaky::sampler
                     g.fillPath (fill);
                     g.setColour (colours::text.withAlpha (0.92f));
                     g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+
+                    // Note relachee avant la fin du decay : le reste du decay (jamais atteint) en pointilles
+                    // jusqu'au point decay / sustain, qui ne reste pas seul dans le vide
+                    if (geo.releaseStart >= 0.0 && geo.releaseStart < geo.decayEnd)
+                    {
+                        Path rest;
+                        const float x0 = jmax (area.getX(), geo.xForHeard (geo.releaseStart));
+                        const float x1 = jmin (area.getRight(), geo.xForHeard (geo.decayEnd));
+                        rest.startNewSubPath (x0, geo.yFor (jmax (0.0f, voice.shapeGain ((int) geo.heardAt (x0)))));
+                        for (float x = x0 + step; x < x1; x += step)
+                            rest.lineTo (x, geo.yFor (jmax (0.0f, voice.shapeGain ((int) geo.heardAt (x)))));
+                        rest.lineTo (x1, geo.yFor (geo.sustain));
+                        Path dashedRest;
+                        const float dashes[] = { 3.0f, 3.0f };
+                        PathStrokeType (1.2f).createDashedStroke (dashedRest, rest, dashes, 2);
+                        g.setColour (colours::text.withAlpha (0.35f));
+                        g.fillPath (dashedRest);
+                    }
                 }
             }
 
@@ -1035,15 +1057,8 @@ namespace dovaky::sampler
                 g.fillRoundedRectangle (grip, 3.0f);
             };
             vline (Handle::start, accent, false);
-            vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
-            if (gateMode)
-            {
-                // Gate : la fin de la duree est le relachement de la note
-                g.setColour (geo.hasLength ? colours::text : colours::textDim);
-                g.setFont (FontOptions (11.0f));
-                g.drawText ("note off", Rectangle<float> (handlePosition (geo, Handle::end).x + 7.0f, area.getY() + 2.0f, 60.0f, 14.0f),
-                            Justification::centredLeft);
-            }
+            if (! gateMode)
+                vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
 
             if (selecting && std::abs (selectTo - selectFrom) >= 4.0f)
             {
@@ -1057,8 +1072,26 @@ namespace dovaky::sampler
             if (pitchView)
                 paintHandles (g, geo, { Handle::pitchAmount, Handle::pitchTime }, { Handle::pitchCurve });
             else
+            {
                 paintHandles (g, geo, { Handle::attack, Handle::decay, Handle::release },
                               { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve });
+                if (gateMode)
+                {
+                    // Gate : le note off (la fin de la duree), un point blanc sur la courbe
+                    const auto p = handlePosition (geo, Handle::end);
+                    const float r = hover == Handle::end || dragging == Handle::end ? handleRadius + 1.5f : handleRadius;
+                    g.setColour (colours::background);
+                    g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
+                    g.setColour (colours::text);
+                    g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
+                    const auto label = Rectangle<float> (p.x + r + 3.0f, p.y - r - 15.0f, 48.0f, 15.0f);
+                    g.setColour (colours::background.withAlpha (0.85f));
+                    g.fillRoundedRectangle (label, 4.0f);
+                    g.setColour (colours::text);
+                    g.setFont (FontOptions (11.0f));
+                    g.drawText ("note off", label, Justification::centred);
+                }
+            }
 
             // Voix qui jouent
             g.setColour (colours::text);

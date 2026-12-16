@@ -3799,6 +3799,8 @@ struct SamplerTests : public juce::UnitTest
             g = view.computeGeometry();
             expectWithinAbsoluteError (g.noteOff, g.end, 1.0e-9, "note off = fin de la duree");
             expect (! view.isAvailable (g, H::noteOff), "pas de poignee de note off a part");
+            expect (view.handleAt (view.handlePosition (g, H::end)) == H::end, "le note off : un point sur la courbe");
+            expectWithinAbsoluteError (view.handlePosition (g, H::end).y, g.yFor (view.envelopeAt (g, g.end - 1.0)), 0.5f);
             view.dragHandleTo (H::end, { g.xForHeard (0.24 * g.rate), 150.0f }, true);
             expectEquals (juce::roundToInt (value (ids::length)), 3, "Maj : le note off sur la valeur de note");
             g = view.computeGeometry();
