@@ -208,10 +208,9 @@ namespace dovaky::sampler
             g.releaseStart = g.end;
         if (s.gate)
         {
-            // Note d'exemple : tenue 300 ms (ou jusqu'aux 2/3 du son s'il est plus court) ; elle se deplace.
-            const double held = noteOffMs >= 0.0 ? noteOffMs * 0.001 * g.rate : juce::jmin (0.3 * g.rate, g.end * 0.66);
-            g.noteOff = juce::jlimit (0.0, g.end, held);
-            g.releaseStart = g.releaseStart >= 0.0 ? juce::jmin (g.releaseStart, g.noteOff) : g.noteOff;
+            // Gate : la duree est la note (comme une note MIDI de Dovaky Beat) ; le release part de son relachement
+            g.noteOff = g.end;
+            g.releaseStart = g.end;
         }
         if (g.releaseStart >= 0.0)
             g.releaseEnd = g.releaseStart + voice.releaseLength;
@@ -303,7 +302,7 @@ namespace dovaky::sampler
         {
             case Handle::attackCurve:  return wide (0.0, g.attackEnd);
             case Handle::decayCurve:   return wide (g.attackEnd, g.decayEnd) && g.sustain < 0.98f;
-            case Handle::noteOff:      return g.noteOff >= 0.0;
+            case Handle::noteOff:      return false;   // confondu avec la fin (la duree) en Gate
             case Handle::release:      return g.releaseStart >= 0.0;
             case Handle::releaseCurve: return g.releaseStart >= 0.0 && wide (g.releaseStart, g.releaseEnd);
             case Handle::pitchAmount:
@@ -326,7 +325,7 @@ namespace dovaky::sampler
             case Handle::decayCurve:
                 // Au milieu de la partie entendue du decay (avant le release)
                 return onCurve ((g.attackEnd + juce::jmin (g.decayEnd, g.releaseStart > g.attackEnd ? g.releaseStart : g.decayEnd)) * 0.5);
-            case Handle::end:          return { g.xForHeard (g.end), g.area.getBottom() - 9.0f };
+            case Handle::end:          return { g.xForHeard (g.end), g.noteOff >= 0.0 ? g.area.getY() + 9.0f : g.area.getBottom() - 9.0f };
             case Handle::noteOff:      return { g.xForHeard (g.noteOff), g.area.getY() + 9.0f };
             case Handle::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
             case Handle::releaseCurve: return onCurve ((g.releaseStart + g.releaseEnd) * 0.5);
@@ -354,7 +353,7 @@ namespace dovaky::sampler
         for (auto h : points)
             if (isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
                 return h;
-        for (auto h : { Handle::start, Handle::end, Handle::noteOff })
+        for (auto h : { Handle::start, Handle::end })
             if (isAvailable (g, h) && std::abs (handlePosition (g, h).x - p.x) <= lineGrab && g.area.expanded (0.0f, 6.0f).contains (p))
                 return h;
         return Handle::none;
@@ -382,13 +381,8 @@ namespace dovaky::sampler
             case Handle::end:
             {
                 const int choice = roundToInt (param (ids::length));
-                return "Length " + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
+                return (param (ids::mode) > 0.5f ? "Note off " : "Length ") + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
                        + fr ("   (Shift: note values)");
-            }
-            case Handle::noteOff:
-            {
-                const auto g = computeGeometry();
-                return fr ("Example note held ") + msText (g.noteOff / g.rate * 1000.0) + fr (" (display only)");
             }
             case Handle::release: return "Release " + msText (param (ids::release));
             case Handle::pitchAmount:
@@ -469,9 +463,6 @@ namespace dovaky::sampler
                 }
                 break;
             }
-            case Handle::noteOff:
-                noteOffMs = juce::jmax (0.0, heard / g.rate * 1000.0);
-                break;
             case Handle::release:
                 setParam (ids::release, juce::jmax (1.0f, toMs (heard - g.releaseStart)));
                 break;
@@ -551,7 +542,7 @@ namespace dovaky::sampler
         if (h != hover)
         {
             hover = h;
-            setMouseCursor (h == Handle::none ? MouseCursor::PointingHandCursor
+            setMouseCursor (h == Handle::none ? MouseCursor::IBeamCursor
                             : isCurve (h)     ? MouseCursor::UpDownResizeCursor
                             : (h == Handle::decay) ? MouseCursor::DraggingHandCursor
                                                    : MouseCursor::LeftRightResizeCursor);
@@ -573,7 +564,13 @@ namespace dovaky::sampler
         dragging = handleAt (e.position);
         if (dragging == Handle::none)
         {
-            processor.previewNote (processor.currentSettings().rootNote);
+            // Dans le vide : on selectionne une zone (debut -> fin / note off) ; un simple clic ne joue rien
+            const auto g = computeGeometry();
+            if (voice.sample != nullptr && g.area.contains (e.position))
+            {
+                selecting = true;
+                selectFrom = selectTo = e.position.x;
+            }
             return;
         }
         {
@@ -591,8 +588,34 @@ namespace dovaky::sampler
         repaint();
     }
 
+    void EnvelopeView::applySelection (bool noteValues)
+    {
+        const auto g = computeGeometry();
+        if (voice.sample == nullptr)
+            return;
+        const float lo = jlimit (g.area.getX(), g.area.getRight(), jmin (selectFrom, selectTo));
+        const float hi = jlimit (g.area.getX(), g.area.getRight(), jmax (selectFrom, selectTo));
+        setParam (ids::start, (float) (jmax (0.0, snapSource (jmax (0.0, g.sourceAt (lo)))) / g.rate * 1000.0));
+        dragHandleTo (Handle::end, { hi, g.area.getCentreY() }, noteValues);   // relu avec le nouveau debut
+        const auto start = describe (Handle::start);
+        dragText = start + "   " + dragText;
+    }
+
     void EnvelopeView::mouseDrag (const MouseEvent& e)
     {
+        if (selecting)
+        {
+            if (std::abs (e.position.x - selectFrom) < 4.0f)
+                return;
+            if (std::abs (selectTo - selectFrom) < 4.0f)
+                for (auto* id : { ids::start, ids::length, ids::lengthMs })
+                    if (auto* p = processor.apvts.getParameter (processor.pid (id)))
+                        p->beginChangeGesture();
+            selectTo = e.position.x;
+            applySelection (e.mods.isShiftDown());
+            repaint();
+            return;
+        }
         if (dragging == Handle::none)
             return;
         if (auto* id = curveParam (dragging))
@@ -607,6 +630,17 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseUp (const MouseEvent&)
     {
+        if (selecting)
+        {
+            if (std::abs (selectTo - selectFrom) >= 4.0f)
+                for (auto* id : { ids::start, ids::length, ids::lengthMs })
+                    if (auto* p = processor.apvts.getParameter (processor.pid (id)))
+                        p->endChangeGesture();
+            selecting = false;
+            dragText = {};
+            repaint();
+            return;
+        }
         if (dragging == Handle::none)
             return;
         for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
@@ -1004,11 +1038,19 @@ namespace dovaky::sampler
             vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
             if (gateMode)
             {
-                vline (Handle::noteOff, colours::textDim, true);
-                g.setColour (colours::textDim);
+                // Gate : la fin de la duree est le relachement de la note
+                g.setColour (geo.hasLength ? colours::text : colours::textDim);
                 g.setFont (FontOptions (11.0f));
-                g.drawText ("note off", Rectangle<float> (handlePosition (geo, Handle::noteOff).x + 7.0f, area.getY() + 2.0f, 60.0f, 14.0f),
+                g.drawText ("note off", Rectangle<float> (handlePosition (geo, Handle::end).x + 7.0f, area.getY() + 2.0f, 60.0f, 14.0f),
                             Justification::centredLeft);
+            }
+
+            if (selecting && std::abs (selectTo - selectFrom) >= 4.0f)
+            {
+                const auto zone = Rectangle<float>::leftTopRightBottom (jmin (selectFrom, selectTo), area.getY(),
+                                                                         jmax (selectFrom, selectTo), area.getBottom());
+                g.setColour (accent.withAlpha (0.14f));
+                g.fillRect (zone);
             }
 
             // Points et losanges
@@ -1679,23 +1721,9 @@ namespace dovaky::sampler
             g.setColour (Colours::white.withAlpha (down ? 0.2f : 0.1f));
             g.fillEllipse (dot.expanded (3.0f));
         }
-        if (on && used)
-        {
-            g.setColour (colour.withAlpha (0.3f));
-            g.fillEllipse (dot.expanded (2.5f));
-            g.setColour (colour);
-            g.fillEllipse (dot);
-        }
-        else if (on)
-        {
-            g.setColour (colour);
-            g.drawEllipse (dot.reduced (0.75f), 1.5f);
-        }
-        else
-        {
-            g.setColour (colours::cellOffAlt);
-            g.fillEllipse (dot);
-        }
+        // Toujours un rond plein : couleur de la piste si la section est allumee, gris sinon
+        g.setColour (on ? colour : colours::cellOffAlt);
+        g.fillEllipse (dot.expanded (1.0f));
     }
 
     //==============================================================================

@@ -256,9 +256,12 @@ la note en Gate) lance le **release**.
 - tirer **le début** (ligne de gauche), **le sommet de l'attaque**, **le point decay / sustain** (en
   largeur : le decay ; en hauteur : le sustain), **la fin** (ligne de droite : durée libre en ms ;
   avec **Maj**, la valeur de note la plus proche), **la fin du release** (point du bas) ;
+- **glisser dans le vide** sélectionne une **zone** : son bord gauche devient le **début**, son bord droit
+  la **fin** (le note off en Gate ; avec **Maj**, la valeur de note la plus proche) ;
 - tirer un **losange** vers le haut ou le bas courbe la partie où il est (attaque, decay, release) ;
   **double-clic** : droit ;
-- en **Gate**, une note d'exemple (ligne « note off », déplaçable) montre où son relâchement lance le release ;
+- en **Gate**, la fin de la durée **est** le note off (ligne « note off », poignée en haut) : choisir 1/8
+  déplace le note off, et la fin aimantée (Maj, Snap) s'applique à lui ; c'est là que le release commence ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **molette** (autour de la souris), **Maj + molette**
   fait défiler, double-clic sur le fond : tout le son. Au plus près, on voit chaque échantillon ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
@@ -270,7 +273,8 @@ la note en Gate) lance le **release**.
   s'affiche à côté du point, et l'échelle s'agrandit pendant qu'on tire (on voit bien +24 st) ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
-- la grille des doubles croches suit le tempo ; un clic ailleurs fait écouter la note racine.
+- la grille des doubles croches suit le tempo. Un clic sur la forme d'onde ne joue pas le son
+  (▶ en haut pour l'écouter). Pas d'infobulles dans le sampler.
 
 Juste sous la courbe, dans le même bloc, les potards de l'enveloppe : **Start, Attack, Decay, Sustain,
 Release** (vue **Amp**) ; en vue **Pitch** : **Amount** (la note commence plus haut ou plus bas et revient
@@ -286,8 +290,8 @@ Gate** (**Gate** par défaut) et **Mono / Poly**. Pour une durée libre, tire la
 la valeur de note la plus proche).
 
 En bas à gauche, quatre onglets : **FILTER**, **NOISE**, **TONAL / NOISE** et **KEYS** (le clavier). Un onglet
-est toujours ouvert. Les trois premiers ont un **voyant** qui allume ou coupe la section : éteint (point gris),
-allumé sans effet (cercle), allumé et qui change le son (point plein). Les réglages restent quand on coupe.
+est toujours ouvert. Les trois premiers ont un **voyant** (un rond plein) qui allume ou coupe la section :
+gris = coupée, couleur de la piste = allumée. Les réglages restent quand on coupe.
 La fenêtre garde l'onglet ouvert dans le projet.
 
 - **FILTER** : **Low cut** (passe-haut, première icône) et **High cut** (passe-bas, deuxième icône),

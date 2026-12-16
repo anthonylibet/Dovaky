@@ -74,6 +74,8 @@ namespace dovaky::sampler
 
         /** Glisser une poignee jusqu'a un point (aussi pour les tests). */
         void dragHandleTo (Handle, juce::Point<float>, bool snap = false);
+        /** Selectionner une zone (pixels de la vue) : debut et fin / note off (aussi pour les tests). */
+        void selectRange (float fromX, float toX, bool noteValues = false) { selectFrom = fromX; selectTo = toX; applySelection (noteValues); }
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
@@ -120,7 +122,9 @@ namespace dovaky::sampler
         mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir
         mutable std::vector<PitchPoint> track;
         mutable const SampleData* trackedSample = nullptr;
-        double noteOffMs = -1.0;             // mode Gate : note d'exemple (ms ; < 0 : automatique)
+        bool selecting = false;              // glisser dans le vide : une zone = debut et fin (note off en Gate)
+        float selectFrom = 0.0f, selectTo = 0.0f;
+        void applySelection (bool noteValues);
         float curveAtDown = 0.0f;
         juce::String dragText;
         juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" };
@@ -139,8 +143,7 @@ namespace dovaky::sampler
                                float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
     };
 
-    /** Petite diode : allume / coupe une section. Eteinte : coupee ; anneau : allumee mais sans effet (au neutre) ;
-        pleine : allumee et elle change le son. */
+    /** Petite diode : allume / coupe une section. Toujours un rond plein : gris = coupee, couleur de la piste = allumee. */
     class LedButton : public juce::Button
     {
     public:
@@ -218,7 +221,6 @@ namespace dovaky::sampler
 
         SamplerProcessor& processor;
         SamplerLook look;
-        juce::TooltipWindow tooltips { this, 600 };
 
         juce::Label title, position;   // les messages s'affichent dans l'en-tete de la courbe
         FileDragLabel soundName;

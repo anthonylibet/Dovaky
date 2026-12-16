@@ -3794,6 +3794,24 @@ struct SamplerTests : public juce::UnitTest
             expect (g.noteOff >= 0.0 && view.isAvailable (g, H::release));
             view.dragHandleTo (H::release, { g.xForHeard (g.noteOff + 0.03 * g.rate), g.area.getBottom() });
             expectWithinAbsoluteError ((double) value (ids::release), 30.0, 2.0 * msPerPixel());
+
+            // Gate : le note off est la fin de la duree (une seule poignee, la duree le deplace)
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (g.noteOff, g.end, 1.0e-9, "note off = fin de la duree");
+            expect (! view.isAvailable (g, H::noteOff), "pas de poignee de note off a part");
+            view.dragHandleTo (H::end, { g.xForHeard (0.24 * g.rate), 150.0f }, true);
+            expectEquals (juce::roundToInt (value (ids::length)), 3, "Maj : le note off sur la valeur de note");
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (g.noteOff, g.end, 1.0e-9);
+            expectWithinAbsoluteError (g.releaseStart, g.noteOff, 1.0e-9, "le release part du note off");
+
+            // Zone selectionnee : le debut et le note off
+            g = view.computeGeometry();
+            view.selectRange (g.xForSource (0.05 * g.rate), g.xForSource (0.01 * g.rate));
+            expectWithinAbsoluteError ((double) value (ids::start), 10.0, 2.0 * msPerPixel(), "debut = bord gauche");
+            expectEquals (juce::roundToInt (value (ids::length)), freeLengthChoice);
+            g = view.computeGeometry();
+            expectWithinAbsoluteError ((double) g.xForHeard (g.noteOff), (double) g.xForSource (0.05 * g.rate), 2.0, "note off = bord droit");
         }
 
         // Energie (somme des carres) d'une partie d'un canal ; "diff" : de la derivee (les aigus)
@@ -4437,7 +4455,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
                               { sampler::ids::attackCurve, 60.0 }, { sampler::ids::decay, 320.0 }, { sampler::ids::decayCurve, -50.0 },
                               { sampler::ids::sustain, 55.0 }, { sampler::ids::length, 3.0 },
                               { sampler::ids::release, 140.0 }, { sampler::ids::releaseCurve, -40.0 },
-                              { sampler::ids::mode, 0.0 }, { sampler::ids::pitchEnv, pitchView ? 12.0 : 0.0 },
+                              { sampler::ids::mode, 1.0 }, { sampler::ids::pitchEnv, pitchView ? 12.0 : 0.0 },
                               { sampler::ids::pitchTime, 70.0 }, { sampler::ids::pitchCurve, pitchView ? 45.0 : 0.0 }, { sampler::ids::transpose, -5.0 }, { sampler::ids::volume, -2.5 } })
         params->setProperty (id, value);
     juce::DynamicObject::Ptr patch = new juce::DynamicObject();
