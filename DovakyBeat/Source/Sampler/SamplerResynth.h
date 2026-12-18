@@ -2,6 +2,7 @@
 
 #include "../SampleData.h"
 #include <array>
+#include <memory>
 
 namespace dovaky::sampler
 {
@@ -89,9 +90,28 @@ namespace dovaky::sampler
         bool fresh = true;             // premier bloc : les volumes partent tout de suite a leur valeur
         juce::uint32 seed = 0x2545f491u;
 
-        alignas (32) std::array<float, maxHarmonics> zr {}, zi {}, wr {}, wi {}, amp {}, delta {};
-        std::array<float, ResynthModel::numBands> bandGain {}, bandDelta {};
-        std::array<std::array<float, 2>, ResynthModel::numBands> bandState {};
+        // Les tampons des oscillateurs (~12 Ko) sur le tas : 16 voix x 2 sons dans chaque sampler, ils ne tiennent
+        // pas sur la pile d'un thread Windows (1 Mo) quand un sampler y est cree (tests, hotes).
+        struct Buffers
+        {
+            alignas (32) std::array<float, maxHarmonics> zr {}, zi {}, wr {}, wi {}, amp {}, delta {};
+            std::array<float, ResynthModel::numBands> bandGain {}, bandDelta {};
+            std::array<std::array<float, 2>, ResynthModel::numBands> bandState {};
+        };
+        std::unique_ptr<Buffers> buffers = std::make_unique<Buffers>();
+        std::array<float, maxHarmonics>& zr = buffers->zr;
+        std::array<float, maxHarmonics>& zi = buffers->zi;
+        std::array<float, maxHarmonics>& wr = buffers->wr;
+        std::array<float, maxHarmonics>& wi = buffers->wi;
+        std::array<float, maxHarmonics>& amp = buffers->amp;
+        std::array<float, maxHarmonics>& delta = buffers->delta;
+        std::array<float, ResynthModel::numBands>& bandGain = buffers->bandGain;
+        std::array<float, ResynthModel::numBands>& bandDelta = buffers->bandDelta;
+        std::array<std::array<float, 2>, ResynthModel::numBands>& bandState = buffers->bandState;
+
+        ResynthVoice() = default;
+        ResynthVoice (const ResynthVoice&) = delete;
+        ResynthVoice& operator= (const ResynthVoice&) = delete;
 
         bool isActive() const { return model != nullptr; }
         /** Demarre a cette position du sample (les phases de ses harmoniques : le son continue sans saut). */
