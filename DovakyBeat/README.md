@@ -323,8 +323,10 @@ La fenêtre garde l'onglet ouvert dans le projet.
   cuivre…). C'est un **mode** : en bas à droite, **Sample | Resynth**. Le son n'est **analysé qu'au clic
   sur Resynth** (en arrière-plan, environ un quart de seconde par seconde de son ; le bouton affiche
   « Analysing… »). Prendre un autre son (◀ ▶ 🎲, bibliothèque, fichier glissé) repasse en **Sample** :
-  rien n'est calculé tant qu'on ne reclique pas sur Resynth. Un projet rouvert en mode Resynth réanalyse
-  son son à l'ouverture. L'analyse relève : toutes les ~4 ms, sa
+  rien n'est calculé tant qu'on ne reclique pas sur Resynth. **L'analyse est enregistrée dans le projet**
+  (avec le son, compressée : volumes et phases sur 16 bits, quelques centaines de Ko par seconde de son
+  dans le pire cas) : un projet rouvert en mode Resynth est prêt tout de suite, sans rien recalculer.
+  En mode Sample, elle n'est pas enregistrée. L'analyse relève : toutes les ~4 ms, sa
   hauteur, le volume et la phase de **chacune de ses harmoniques** (jusqu'à 511, toutes celles sous
   20 kHz / Nyquist), et le **bruit** qui reste (souffle, grain) sur 24 bandes. Le son est ensuite rejoué
   par des **oscillateurs sinus** (un par harmonique) et un bruit filtré : sans réglage, on retrouve le son

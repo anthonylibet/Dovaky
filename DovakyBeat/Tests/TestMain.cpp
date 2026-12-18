@@ -4489,6 +4489,41 @@ public:
             auto m = analyseResynth (*saw);
             logMessage ("analyse de 2 s : " + juce::String (juce::Time::getMillisecondCounterHiRes() - start, 0) + " ms");
             expect (m != nullptr && m->pitched);
+            {
+                // Enregistre dans le projet : relu a l'identique (a la quantification pres), assez petit
+                start = juce::Time::getMillisecondCounterHiRes();
+                const auto block = encodeResynthModel (*m);
+                const double encodeMs = juce::Time::getMillisecondCounterHiRes() - start;
+                logMessage ("analyse enregistree : " + juce::String ((double) block.getSize() / 1024.0, 0) + " Ko pour 2 s ("
+                            + juce::String (encodeMs, 0) + " ms)");
+                expect (block.getSize() > 0 && block.getSize() < 4u << 20);
+                auto back = decodeResynthModel (block);
+                expect (back != nullptr);
+                if (back != nullptr)
+                {
+                    expectEquals (back->numFrames, m->numFrames);
+                    expectEquals (back->stride, m->stride);
+                    expect (back->harmonics == m->harmonics && back->theta == m->theta && back->noise == m->noise);
+                    double worstDb = 0.0, worstPhase = 0.0;
+                    for (size_t i = 0; i < m->amp.size(); ++i)
+                    {
+                        if (m->amp[i] > 1.0e-6f)
+                        {
+                            worstDb = juce::jmax (worstDb, std::abs (20.0 * std::log10 (back->amp[i] / m->amp[i])));
+                            const double d = std::remainder ((double) back->phase[i] - m->phase[i], juce::MathConstants<double>::twoPi);
+                            worstPhase = juce::jmax (worstPhase, std::abs (d));
+                        }
+                        else
+                        {
+                            expectLessThan (back->amp[i], 2.0e-6f);
+                        }
+                    }
+                    expectLessThan (worstDb, 0.01, "volumes a 0.01 dB pres");
+                    expectLessThan (worstPhase, 1.0e-3, "phases a 0.001 radian pres");
+                }
+                expect (decodeResynthModel (juce::MemoryBlock ("pas un modele", 13)) == nullptr);
+                expect (encodeResynthModel (*m, 1000).getSize() == 0, "trop gros : pas enregistre (reanalyse a l'ouverture)");
+            }
             ResynthVoice v;
             auto held = rs;
             held.freeze = true;
@@ -4530,14 +4565,43 @@ public:
             expect (p.updateResynth (true));
             expect (p.getResynthState() == SamplerProcessor::ResynthState::ready);
             {
-                // Un projet rouvert en mode Resynth : le son est reanalyse (le clic a deja eu lieu)
+                // Un projet rouvert en mode Resynth : l'analyse est dans le projet, rien a recalculer
                 juce::MemoryBlock saved;
                 p.getStateInformation (saved);
-                SamplerProcessor reopened;
-                reopened.setStateInformation (saved.getData(), (int) saved.getSize());
-                expect (reopened.getResynthState() == SamplerProcessor::ResynthState::analysing);
-                expect (reopened.updateResynth (true));
-                expect (reopened.getResynthState() == SamplerProcessor::ResynthState::ready);
+                auto reopened = std::make_unique<SamplerProcessor>();
+                reopened->setStateInformation (saved.getData(), (int) saved.getSize());
+                expect (reopened->getResynthState() == SamplerProcessor::ResynthState::ready, "pret des l'ouverture");
+                expect (! reopened->updateResynth (true), "pas de nouvelle analyse");
+                const auto a = p.getResynthModel(), b = reopened->getResynthModel();
+                expect (a != nullptr && b != nullptr && a->numFrames == b->numFrames && a->f0 == b->f0);
+
+                // En mode Sample, l'analyse n'alourdit pas le projet
+                juce::MemoryBlock light;
+                on->setValueNotifyingHost (0.0f);
+                p.getStateInformation (light);
+                on->setValueNotifyingHost (1.0f);
+                expectLessThan ((double) light.getSize(), (double) saved.getSize());
+                auto plain = std::make_unique<SamplerProcessor>();
+                plain->setStateInformation (light.getData(), (int) light.getSize());
+                expect (plain->getResynthModel() == nullptr);
+
+                // Un modele qui n'est pas celui du son (autre longueur) est ignore : le son est reanalyse
+                auto tree = juce::ValueTree::readFromData (saved.getData(), saved.getSize());
+                ResynthModel wrong;
+                wrong.length = 123;
+                wrong.numFrames = 1;
+                wrong.f0.assign (1, 100.0f);
+                wrong.theta.assign (1, 0.0);
+                wrong.harmonics.assign (1, 0);
+                wrong.amp.assign (1, 0.0f);
+                wrong.phase.assign (1, 0.0f);
+                wrong.noise.assign ((size_t) ResynthModel::numBands, 0.0f);
+                tree.setProperty ("resynth", encodeResynthModel (wrong), nullptr);
+                juce::MemoryOutputStream out;
+                tree.writeToStream (out);
+                auto other = std::make_unique<SamplerProcessor>();
+                other->setStateInformation (out.getData(), (int) out.getDataSize());
+                expect (other->getResynthState() == SamplerProcessor::ResynthState::analysing);
             }
 
             // En arriere-plan (le minuteur prend le modele quand il est pret)

@@ -547,6 +547,7 @@ namespace dovaky::sampler
                     const juce::SpinLock::ScopedLockType sl (sampleLock);
                     l.model = l.analysis->result;
                     l.modelOf = source.get();
+                    l.encodedModel = std::move (l.analysis->encoded);
                     arrived = true;
                 }
                 l.analysis.reset();
@@ -564,6 +565,8 @@ namespace dovaky::sampler
             if (synchronous)
             {
                 job->result = analyseResynth (*source);
+                if (job->result != nullptr)
+                    job->encoded = encodeResynthModel (*job->result);
                 job->done = true;
                 --i;   // repasse sur ce son pour prendre le modele
                 continue;
@@ -571,6 +574,8 @@ namespace dovaky::sampler
             analysisPool.addJob ([job]
             {
                 job->result = analyseResynth (*job->sample, &job->cancel);
+                if (job->result != nullptr && ! job->cancel.load())
+                    job->encoded = encodeResynthModel (*job->result);
                 job->done = true;
             });
         }
@@ -761,6 +766,7 @@ namespace dovaky::sampler
             l.model = nullptr;    // et sa resynthese, analysee par le minuteur si elle est allumee
             l.modelOf = nullptr;
         }
+        l.encodedModel.reset();
         l.parts = {};
         l.partsOf = nullptr;
         l.renderedParts = {};
@@ -988,6 +994,14 @@ namespace dovaky::sampler
         state.setProperty ("rootOnC", l.rootOnC, nullptr);
         if (l.encodedAudio.getSize() > 0)
             state.setProperty ("audio", l.encodedAudio, nullptr);
+        // L'analyse de la resynthese, si elle sert (mode Resynth) : le projet rouvert n'a rien a recalculer
+        const int index = (int) (&l - layers.data());
+        if (apvts.getRawParameterValue (paramId (ids::resynth, index))->load() > 0.5f && l.encodedModel.getSize() > 0)
+        {
+            const juce::SpinLock::ScopedLockType sl (sampleLock);
+            if (l.model != nullptr && l.modelOf == l.sample.get())
+                state.setProperty ("resynth", l.encodedModel, nullptr);
+        }
     }
 
     void SamplerProcessor::getStateInformation (juce::MemoryBlock& dest)
@@ -1037,6 +1051,18 @@ namespace dovaky::sampler
         if (s != nullptr)
             s->file = file;
         setSample (s, file, state.getProperty ("name", "").toString());
+        if (const auto* block = state.getProperty ("resynth").getBinaryData(); block != nullptr && s != nullptr)
+        {
+            // L'analyse enregistree : gardee si elle est bien celle de ce son
+            auto model = decodeResynthModel (*block);
+            if (model != nullptr && model->length == s->buffer.getNumSamples() && std::abs (model->sampleRate - s->sampleRate) < 0.5)
+            {
+                const juce::SpinLock::ScopedLockType sl (sampleLock);
+                l.model = model;
+                l.modelOf = s.get();
+                l.encodedModel = *block;
+            }
+        }
         if (s == nullptr && file != juce::File())
             status = "Sample not found: " + file.getFullPathName();
         editLayer = edited;

@@ -44,6 +44,12 @@ namespace dovaky::sampler
         cancel : arrete l'analyse (resultat nullptr). */
     ResynthModel::Ptr analyseResynth (const SampleData& sample, const std::atomic<bool>* cancel = nullptr);
 
+    /** Le modele en binaire compresse, pour l'enregistrer dans le projet (volumes et phases sur 16 bits,
+        en ecart d'une tranche a l'autre, puis gzip) ; vide si le modele est trop gros (plus de maxBytes). */
+    juce::MemoryBlock encodeResynthModel (const ResynthModel&, size_t maxBytes = 24u << 20);
+    /** Relit un modele enregistre (nullptr si les donnees ne sont pas valides). */
+    ResynthModel::Ptr decodeResynthModel (const juce::MemoryBlock&);
+
     /** Reglages de la resynthese d'un son. */
     struct ResynthSettings
     {

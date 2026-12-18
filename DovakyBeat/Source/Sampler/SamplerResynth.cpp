@@ -684,4 +684,147 @@ namespace dovaky::sampler
         }
         return true;
     }
+
+    //==============================================================================
+    namespace
+    {
+        constexpr juce::uint32 modelMagic = 0x31535244;   // "DRS1"
+        constexpr float ampStepsPerDb = 400.0f, ampFloorDb = -140.0f;   // 1/400 dB, de -140 a +23 dB
+
+        juce::uint16 quantiseAmp (float a)
+        {
+            if (! (a > 0.0f))
+                return 0;
+            const float db = 20.0f * std::log10 (a);
+            return (juce::uint16) juce::jlimit (1, 65535, (int) std::lround ((db - ampFloorDb) * ampStepsPerDb));
+        }
+
+        float unquantiseAmp (juce::uint16 q)
+        {
+            return q == 0 ? 0.0f : std::pow (10.0f, ((float) q / ampStepsPerDb + ampFloorDb) / 20.0f);
+        }
+
+        juce::uint16 quantisePhase (float p)
+        {
+            const double turns = (double) p / juce::MathConstants<double>::twoPi;
+            return (juce::uint16) ((juce::int64) std::llround ((turns - std::floor (turns)) * 65536.0) & 0xffff);
+        }
+
+        float unquantisePhase (juce::uint16 q) { return (float) ((double) q / 65536.0 * juce::MathConstants<double>::twoPi); }
+    }
+
+    juce::MemoryBlock encodeResynthModel (const ResynthModel& m, size_t maxBytes)
+    {
+        juce::MemoryBlock block;
+        {
+            juce::MemoryOutputStream raw (block, false);
+            juce::GZIPCompressorOutputStream out (raw, 6);
+            out.writeInt ((int) modelMagic);
+            out.writeDouble (m.sampleRate);
+            out.writeInt (m.length);
+            out.writeInt (m.hop);
+            out.writeInt (m.numFrames);
+            out.writeInt (m.stride);
+            out.writeBool (m.pitched);
+            out.writeFloat (m.referenceHz);
+            for (float e : m.bandEdges)
+                out.writeFloat (e);
+            std::vector<juce::uint16> lastAmp ((size_t) m.stride, 0), lastPhase ((size_t) m.stride, 0);
+            for (int f = 0; f < m.numFrames; ++f)
+            {
+                out.writeFloat (m.f0[(size_t) f]);
+                out.writeDouble (m.theta[(size_t) f]);
+                out.writeShort ((short) m.harmonics[(size_t) f]);
+                const float* amp = m.ampAt (f);
+                const float* phase = m.phaseAt (f);
+                int count = 0;   // jusqu'a la derniere harmonique presente
+                for (int k = 0; k < m.stride; ++k)
+                    if (amp[k] > 0.0f)
+                        count = k + 1;
+                out.writeShort ((short) count);
+                for (int k = 0; k < count; ++k)
+                {
+                    // En ecart avec la tranche d'avant : les harmoniques stables donnent des petits nombres (gzip)
+                    const auto a = quantiseAmp (amp[k]);
+                    out.writeShort ((short) (juce::uint16) (a - lastAmp[(size_t) k]));
+                    lastAmp[(size_t) k] = a;
+                    if (a != 0)
+                    {
+                        const auto p = quantisePhase (phase[k]);
+                        out.writeShort ((short) (juce::uint16) (p - lastPhase[(size_t) k]));
+                        lastPhase[(size_t) k] = p;
+                    }
+                }
+                for (int k = count; k < m.stride; ++k)
+                    lastAmp[(size_t) k] = 0;
+                const float* noise = m.noiseAt (f);
+                for (int b = 0; b < ResynthModel::numBands; ++b)
+                    out.writeFloat (noise[b]);
+                if (raw.getPosition() > (juce::int64) maxBytes)
+                    return {};
+            }
+            out.flush();
+        }
+        return block.getSize() <= maxBytes ? block : juce::MemoryBlock();
+    }
+
+    ResynthModel::Ptr decodeResynthModel (const juce::MemoryBlock& block)
+    {
+        if (block.getSize() < 16)
+            return nullptr;
+        juce::MemoryInputStream raw (block, false);
+        juce::GZIPDecompressorInputStream in (raw);
+        if ((juce::uint32) in.readInt() != modelMagic)
+            return nullptr;
+        ResynthModel::Ptr m = new ResynthModel();
+        m->sampleRate = in.readDouble();
+        m->length = in.readInt();
+        m->hop = in.readInt();
+        m->numFrames = in.readInt();
+        m->stride = in.readInt();
+        m->pitched = in.readBool();
+        m->referenceHz = in.readFloat();
+        if (! (m->sampleRate > 0.0) || m->length <= 0 || m->hop < 1 || m->numFrames < 1 || m->stride < 1
+            || m->stride > ResynthModel::maxHarmonics || m->numFrames > m->length / m->hop + 2)
+            return nullptr;
+        for (auto& e : m->bandEdges)
+            e = in.readFloat();
+        const auto frames = (size_t) m->numFrames, stride = (size_t) m->stride;
+        m->f0.assign (frames, 0.0f);
+        m->theta.assign (frames, 0.0);
+        m->harmonics.assign (frames, 0);
+        m->amp.assign (frames * stride, 0.0f);
+        m->phase.assign (frames * stride, 0.0f);
+        m->noise.assign (frames * (size_t) ResynthModel::numBands, 0.0f);
+        std::vector<juce::uint16> lastAmp (stride, 0), lastPhase (stride, 0);
+        for (size_t f = 0; f < frames; ++f)
+        {
+            m->f0[f] = in.readFloat();
+            m->theta[f] = in.readDouble();
+            m->harmonics[f] = juce::jlimit (0, m->stride, (int) (juce::uint16) in.readShort());
+            const int count = (int) (juce::uint16) in.readShort();
+            if (count > m->stride || in.isExhausted())
+                return nullptr;
+            float* amp = m->amp.data() + f * stride;
+            float* phase = m->phase.data() + f * stride;
+            for (int k = 0; k < count; ++k)
+            {
+                const auto a = (juce::uint16) (lastAmp[(size_t) k] + (juce::uint16) in.readShort());
+                lastAmp[(size_t) k] = a;
+                amp[k] = unquantiseAmp (a);
+                if (a != 0)
+                {
+                    const auto p = (juce::uint16) (lastPhase[(size_t) k] + (juce::uint16) in.readShort());
+                    lastPhase[(size_t) k] = p;
+                    phase[k] = unquantisePhase (p);
+                }
+            }
+            for (size_t k = (size_t) count; k < stride; ++k)
+                lastAmp[k] = 0;
+            float* noise = m->noise.data() + f * (size_t) ResynthModel::numBands;
+            for (int b = 0; b < ResynthModel::numBands; ++b)
+                noise[b] = in.readFloat();
+        }
+        return m;
+    }
 }

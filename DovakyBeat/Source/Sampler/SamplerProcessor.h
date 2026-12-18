@@ -271,8 +271,10 @@ namespace dovaky::sampler
                 std::atomic<bool> cancel { false }, done { false };
                 SampleData::Ptr sample;
                 ResynthModel::Ptr result;
+                juce::MemoryBlock encoded;   // le modele pour le projet (compresse dans le meme thread)
             };
             ResynthModel::Ptr model;
+            juce::MemoryBlock encodedModel;   // l'analyse enregistree dans le projet (pas de calcul a la reouverture)
             const SampleData* modelOf = nullptr;
             std::shared_ptr<Analysis> analysis;
         };
