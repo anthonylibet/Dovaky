@@ -1,9 +1,13 @@
 #pragma once
 
 #include "../SampleData.h"
+#include <complex>
 
 namespace dovaky::sampler
 {
+    /** FFT complexe en place (taille puissance de 2). inverse : sans la division par n. */
+    void fft (std::vector<std::complex<float>>& a, bool inverse);
+
     /** Partie tonale (les notes, les resonances) et partie bruit (souffle, timbres, transitoires) d'un son.
         La somme des deux redonne exactement le son. */
     struct SeparatedParts

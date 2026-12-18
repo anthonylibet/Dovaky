@@ -65,6 +65,18 @@ namespace dovaky::sampler
         inline constexpr const char* noiseHigh = "nhigh";
         inline constexpr const char* tonalSolo = "tsolo";
         inline constexpr const char* noiseSolo = "nsolo";
+        // Resynthese : harmoniques + bruit, rejoues par des oscillateurs
+        inline constexpr const char* resynth = "rsyn";
+        inline constexpr const char* rsTime = "rstime";        // % : 200 = deux fois plus long
+        inline constexpr const char* rsFormant = "rsform";      // demi-tons
+        inline constexpr const char* rsBright = "rsbright";    // -100 .. +100
+        inline constexpr const char* rsOddEven = "rsodd";      // -100 paires .. +100 impaires
+        inline constexpr const char* rsStabilize = "rsstab";   // %
+        inline constexpr const char* rsTransient = "rstrans";  // ms joues par le sample d'origine
+        inline constexpr const char* rsFreeze = "rsfreeze";
+        inline constexpr const char* rsFreezePos = "rsfpos";   // ms depuis le debut du sample
+        inline constexpr const char* rsHarmonics = "rsharm";   // dB
+        inline constexpr const char* rsNoise = "rsnoise";      // dB
         // Layer : un deuxieme son complet (parametres "b_..."), joue par les memes notes
         inline constexpr const char* layer = "layer";
     }
@@ -179,7 +191,7 @@ namespace dovaky::sampler
         void setZeroSnap (bool on) { zeroSnap = on; changed(); }
         /** Interface : section ouverte sous les potards (-1 aucune, sinon Section) et clavier affiche. */
         /** Onglet affiche sous la courbe (toujours un) : filtre, bruit, parties tonale / bruit ou clavier. */
-        enum Section { filterSection = 0, noiseSection, partsSection, keysSection, numSections };
+        enum Section { filterSection = 0, noiseSection, partsSection, resynthSection, keysSection, numSections };
         int getShownSection() const { return shownSection; }
         void setShownSection (int s) { shownSection = juce::jlimit (0, numSections - 1, s); }
 
@@ -207,6 +219,13 @@ namespace dovaky::sampler
         bool updateParts();
         /** Les parties separees du son edite (nullptr tant qu'elles ne sont pas demandees). */
         SeparatedParts getParts() const;
+        /** Resynthese : analyse le son (en arriere-plan, une fois par son) des qu'elle est allumee.
+            Appele par le minuteur ; synchronous : tout de suite (tests). true si un modele vient d'arriver. */
+        bool updateResynth (bool synchronous = false);
+        enum class ResynthState { off, analysing, ready, noPitch, unavailable };
+        ResynthState getResynthState() const;
+        /** Le modele du son edite (nullptr tant qu'il n'est pas analyse). */
+        ResynthModel::Ptr getResynthModel() const;
         double getBpm() const { return bpm.load(); }
         void previewNote (int note) { previewRequest = note; }
         /** Positions de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
@@ -246,6 +265,16 @@ namespace dovaky::sampler
             int recentChoice = 0;
             float detectedPitch = -1.0f;
             std::array<std::atomic<double>, Engine::numVoices> positions;
+            // Resynthese : le modele du son (sampleLock) et l'analyse en cours
+            struct Analysis
+            {
+                std::atomic<bool> cancel { false }, done { false };
+                SampleData::Ptr sample;
+                ResynthModel::Ptr result;
+            };
+            ResynthModel::Ptr model;
+            const SampleData* modelOf = nullptr;
+            std::shared_ptr<Analysis> analysis;
         };
         Layer& L() { return layers[(size_t) editLayer]; }
         const Layer& L() const { return layers[(size_t) editLayer]; }
@@ -293,6 +322,7 @@ namespace dovaky::sampler
         bool stateRestored = false;
         int claimTicks = 0;
 
+        juce::ThreadPool analysisPool { 1 };
         std::unique_ptr<juce::SharedResourcePointer<SamplerLibrary>> library;
         SampleDatabase* database = nullptr;
         bool zeroSnap = true;

@@ -171,27 +171,63 @@ namespace dovaky::sampler
         float* outL = out.getWritePointer (0);
         float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
         const bool withNoise = noise.level > 0.0f;
+        const double baseSpeed = sample->sampleRate / juce::jmax (1.0, outputRate);   // hauteur d'origine
 
         for (int i = startSample; i < startSample + numSamples; ++i)
         {
+            const int now = elapsed;
+            const bool withModel = resynthModel != nullptr && resynthBank != nullptr;
+            const bool fromModel = withModel && now >= resynthAt;
+            bool fromSample = ! withModel || now < resynthAt + resynthFade;
             const int i0 = (int) position;
-            if (i0 >= length)
+            if (fromSample && i0 >= length)
             {
-                stop();
-                return;
+                if (! fromModel)
+                {
+                    stop();
+                    return;
+                }
+                fromSample = false;
             }
-            const float semis = pitchSemitones (elapsed);
+            const float semis = pitchSemitones (now);
             const double speed = std::abs (semis) > 0.0f ? increment * std::exp2 ((double) semis / 12.0) : increment;
+            float l = 0.0f, r = 0.0f;
+            if (fromSample)
+            {
+                const int i1 = juce::jmin (i0 + 1, length - 1);
+                const float frac = (float) (position - (double) i0);
+                l = left[i0] + frac * (left[i1] - left[i0]);
+                r = right[i0] + frac * (right[i1] - right[i0]);
+            }
+            if (fromModel)
+            {
+                // La resynthese part la ou le sample en est (meme phase : le fondu ne creuse pas le son)
+                if (! resynth.isActive())
+                    resynth.start (resynthModel, *resynthBank, resynthSettings, position, sample->sampleRate, outputRate,
+                                   noise.seed ^ 0x5bd1e995u);
+                float x = 0.0f;
+                if (! resynth.next (x, speed / baseSpeed))
+                {
+                    stop();
+                    return;
+                }
+                if (fromSample)
+                {
+                    const float f = (float) (now - resynthAt + 1) / (float) (resynthFade + 1);
+                    l += f * (x - l);
+                    r += f * (x - r);
+                }
+                else
+                {
+                    l = r = x;
+                }
+            }
             const float env = nextEnvelope();
             if (env < 0.0f)
             {
                 stop();
                 return;
             }
-            const int i1 = juce::jmin (i0 + 1, length - 1);
-            const float frac = (float) (position - (double) i0);
-            float l = left[i0] + frac * (left[i1] - left[i0]);
-            float r = right[i0] + frac * (right[i1] - right[i0]);
             if (withNoise || hpfOn || lpfOn)
             {
                 const float n = withNoise ? noise.next (0.5f * (l + r)) : 0.0f;
@@ -226,7 +262,8 @@ namespace dovaky::sampler
             {
                 outL[i] += 0.5f * (l + r) * g;
             }
-            position += speed;
+            if (fromSample)
+                position += speed;
             if (glideLeft > 0 && --glideLeft == 0)
                 increment = glideTarget;
             else if (glideLeft > 0)
@@ -248,7 +285,8 @@ namespace dovaky::sampler
         return juce::Decibels::decibelsToGain (s.volumeDb, -100.0f) * ((1.0f - sensitivity) + sensitivity * v);
     }
 
-    void Engine::noteOn (int note, float velocity, const SampleData::Ptr& sample, const Settings& s, double bpm)
+    void Engine::noteOn (int note, float velocity, const SampleData::Ptr& sample, const Settings& s, double bpm,
+                         const ResynthModel::Ptr& model)
     {
         if (sample == nullptr || sample->buffer.getNumSamples() == 0)
             return;
@@ -282,15 +320,34 @@ namespace dovaky::sampler
             slot = (current + 1) % numVoices;   // plus de voix libre : la plus ancienne laisse sa place
         current = slot;
 
-        configure (voices[(size_t) slot], note, velocity, sample, s, bpm, sampleRate);
+        configure (voices[(size_t) slot], note, velocity, sample, s, bpm, sampleRate, model);
+        voices[(size_t) slot].resynthBank = &bank;
+    }
+
+    double Engine::resynthStep (const Settings& s, double sourceRate, double outputRate)
+    {
+        return sourceRate / juce::jmax (1.0, outputRate) / juce::jlimit (0.1, 10.0, (double) s.resynth.time);
     }
 
     void Engine::configure (Voice& v, int note, float velocity, const SampleData::Ptr& sample, const Settings& s,
-                            double bpm, double outputRate)
+                            double bpm, double outputRate, const ResynthModel::Ptr& model)
     {
         v.stop();
         const double increment = incrementFor (note, s, sample->sampleRate, outputRate);
-        v.shape = makeVoiceShape (s.shape, bpm, outputRate, sample->sampleRate, sample->buffer.getNumSamples(), increment);
+        const bool resynth = s.resynth.on && model != nullptr && model->length == sample->buffer.getNumSamples();
+        // En resynthese, le son avance au rythme de Time (pas de la hauteur) : sa duree en sortie en depend
+        const double pace = resynth ? resynthStep (s, sample->sampleRate, outputRate) : increment;
+        v.shape = makeVoiceShape (s.shape, bpm, outputRate, sample->sampleRate, sample->buffer.getNumSamples(), pace);
+        if (resynth && s.resynth.freeze && ! s.gate && v.shape.length < 0)
+        {
+            // One-shot sans duree : la note tenue (Freeze) dure autant que le son etire
+            v.shape.length = juce::jmax (1, (int) ((sample->buffer.getNumSamples() - v.shape.start) / pace));
+        }
+        v.outputRate = outputRate;
+        v.resynthModel = resynth ? model : nullptr;
+        v.resynthSettings = s.resynth;
+        v.resynthAt = resynth ? juce::jmax (0, (int) std::round (s.resynth.transientMs * 0.001 * outputRate)) : 0;
+        v.resynthFade = resynth && v.resynthAt > 0 ? juce::jmax (1, (int) std::round (ResynthSettings::crossfadeMs * 0.001 * outputRate)) : 0;
         v.sample = sample;
         v.position = (double) v.shape.start;
         v.increment = juce::jmax (0.01, increment);
@@ -339,7 +396,20 @@ namespace dovaky::sampler
     {
         for (auto& v : voices)
             if (v.isActive())
+            {
                 setupTone (v, s, sampleRate);
+                v.resynthSettings.time = s.resynth.time;   // ce qui suit les potards pendant la note
+                v.resynthSettings.formant = s.resynth.formant;
+                v.resynthSettings.brightness = s.resynth.brightness;
+                v.resynthSettings.oddEven = s.resynth.oddEven;
+                v.resynthSettings.stabilize = s.resynth.stabilize;
+                v.resynthSettings.freeze = s.resynth.freeze;
+                v.resynthSettings.freezeMs = s.resynth.freezeMs;
+                v.resynthSettings.harmonicsDb = s.resynth.harmonicsDb;
+                v.resynthSettings.noiseDb = s.resynth.noiseDb;
+                if (v.resynth.isActive())
+                    v.resynth.setSettings (v.resynthSettings, v.sample->sampleRate);
+            }
     }
 
     void Engine::noteOff (int note, const Settings& s)
@@ -381,7 +451,7 @@ namespace dovaky::sampler
         out.clear();
         for (auto& v : voices)
             if (v.isActive())
-                out.push_back (v.position);
+                out.push_back (v.playPosition());
     }
 
     double nearestZeroCrossing (const SampleData& sample, double position, double maxDistance)

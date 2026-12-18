@@ -13,6 +13,7 @@
 #include "SoundFeatures.h"
 #include "Sampler/SamplerProcessor.h"
 #include "Sampler/SamplerEditor.h"
+#include "Sampler/SamplerResynth.h"
 
 using namespace dovaky;
 
@@ -4218,6 +4219,404 @@ struct SamplerTests : public juce::UnitTest
 
 static SamplerTests samplerTests;
 
+//==============================================================================
+/** Dovaky Sampler : resynthese (harmoniques + bruit) d'un son monophonique. */
+class ResynthTests : public juce::UnitTest
+{
+public:
+    ResynthTests() : juce::UnitTest ("Dovaky Sampler : resynthese") {}
+
+    /** Une 808 de synthese : F1 qui tombe d'une quinte au debut, 20 harmoniques en 1/k, un peu de souffle. */
+    static dovaky::SampleData::Ptr make808 (double rate = 44100.0, double seconds = 1.0, float noise = 0.01f)
+    {
+        dovaky::SampleData::Ptr s = new dovaky::SampleData();
+        s->sampleRate = rate;
+        const int n = (int) (rate * seconds);
+        s->buffer.setSize (1, n);
+        double phase = 0.0;
+        juce::Random rnd (7);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = i / rate;
+            phase += juce::MathConstants<double>::twoPi * hzAt (t) / rate;
+            double v = 0.0;
+            for (int k = 1; k <= 20; ++k)
+                v += std::sin (k * phase) / k;
+            const double env = std::exp (-t * 1.2) * juce::jmin (1.0, t * 300.0);
+            s->buffer.setSample (0, i, (float) (0.4 * v * env + noise * (rnd.nextFloat() * 2.0f - 1.0f)));
+        }
+        return s;
+    }
+    static double hzAt (double t) { return 43.65 * std::exp2 (7.0 / 12.0 * std::exp (-t * 14.0)); }
+
+    static std::vector<float> render (dovaky::sampler::ResynthVoice& v, int count, double ratio = 1.0)
+    {
+        std::vector<float> out ((size_t) count, 0.0f);
+        for (auto& x : out)
+            if (! v.next (x, ratio))
+                break;
+        return out;
+    }
+
+    void runTest() override
+    {
+        using namespace dovaky::sampler;
+        const double rate = 44100.0;
+        auto snd = make808 (rate);
+
+        beginTest ("Analyse : hauteur, harmoniques, bruit");
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        auto model = analyseResynth (*snd);
+        logMessage ("analyse : " + juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0) + " ms");
+        expect (model != nullptr && model->pitched);
+        if (model == nullptr)
+            return;
+        expectWithinAbsoluteError (model->referenceHz, 43.65f, 0.6f, "hauteur de reference : F1");
+        for (double t : { 0.05, 0.2, 0.5, 0.8 })
+        {
+            const int i = (int) std::round (t * rate / model->hop);
+            // Pendant la chute rapide du debut, la hauteur est lue sur deux periodes : un peu moins precise
+            expectWithinAbsoluteError ((double) model->f0[(size_t) i], hzAt (t), hzAt (t) * (t < 0.1 ? 0.015 : 0.004),
+                                       "hauteur a " + juce::String (t));
+            const float* a = model->ampAt (i);
+            const double env = 0.4 * std::exp (-t * 1.2);
+            for (int k : { 1, 2, 5, 12 })
+                expectWithinAbsoluteError ((double) a[k - 1], env / k, env / k * 0.12 + 0.002,
+                                           "harmonique " + juce::String (k) + " a " + juce::String (t));
+        }
+        // Le bruit (blanc, 0.01 crete : ecart type 0.0058) se retrouve dans les bandes
+        {
+            const int i = (int) (0.5 * rate / model->hop);
+            double total = 0.0;
+            for (int b = 0; b < ResynthModel::numBands; ++b)
+                total += (double) model->noiseAt (i)[b] * model->noiseAt (i)[b];
+            expectGreaterThan (std::sqrt (total), 0.002);
+            expectLessThan (std::sqrt (total), 0.02);
+        }
+
+        beginTest ("Resynthese : redonne le son (meme forme d'onde)");
+        ResynthNoiseBank bank;
+        bank.setup (rate);
+        ResynthSettings rs;
+        rs.on = true;
+        rs.transientMs = 0.0;
+        rs.noiseDb = -60.0f;
+        {
+            ResynthVoice v;
+            const int from = (int) (0.15 * rate);
+            v.start (model, bank, rs, from, rate, rate, 1);
+            const auto out = render (v, (int) (0.5 * rate));
+            double err = 0.0, sig = 0.0;
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                const double x = snd->buffer.getSample (0, from + (int) i);
+                err += (out[i] - x) * (out[i] - x);
+                sig += x * x;
+            }
+            logMessage ("ecart de forme d'onde : " + juce::String (10.0 * std::log10 (err / sig), 1) + " dB");
+            expectLessThan (err / sig, 0.1, "a moins de -10 dB du son d'origine");
+        }
+
+        beginTest ("Resynthese : aussi pendant la chute de hauteur du debut");
+        {
+            ResynthVoice v;
+            const int from = (int) (0.02 * rate);
+            v.start (model, bank, rs, from, rate, rate, 1);
+            const auto out = render (v, (int) (0.1 * rate));
+            double err = 0.0, sig = 0.0;
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                const double x = snd->buffer.getSample (0, from + (int) i);
+                err += (out[i] - x) * (out[i] - x);
+                sig += x * x;
+            }
+            logMessage ("ecart pendant la chute : " + juce::String (10.0 * std::log10 (err / sig), 1) + " dB");
+            expectLessThan (err / sig, 0.1);
+        }
+
+        beginTest ("Time : deux fois plus long, a la meme hauteur");
+        {
+            ResynthVoice v;
+            auto twice = rs;
+            twice.time = 2.0f;
+            v.start (model, bank, twice, 0.0, rate, rate, 1);
+            int count = 0;
+            float x;
+            while (v.next (x, 1.0) && count < (int) (5 * rate))
+                ++count;
+            expectWithinAbsoluteError ((double) count, 2.0 * snd->buffer.getNumSamples(), rate * 0.02, "duree doublee");
+            // La hauteur a 1 s (comme 0,5 s du son d'origine)
+            v.start (model, bank, twice, 0.0, rate, rate, 1);
+            auto out = render (v, (int) (1.6 * rate));
+            dovaky::SampleData::Ptr o = new dovaky::SampleData();
+            o->sampleRate = rate;
+            o->buffer.setSize (1, (int) out.size());
+            o->buffer.copyFrom (0, 0, out.data(), (int) out.size());
+            const auto track = trackPitch (*o);
+            float noteAt1 = -1.0f;
+            for (auto& p : track)
+                if (std::abs (p.position - rate) < rate * 0.01 && p.note >= 0.0f)
+                    noteAt1 = p.note;
+            const float expected = (float) (69.0 + 12.0 * std::log2 (hzAt (0.5) / 440.0));
+            expectWithinAbsoluteError (noteAt1, expected, 0.15f, "meme hauteur");
+        }
+
+        beginTest ("Freeze : la tranche tenue aussi longtemps que la note");
+        {
+            ResynthVoice v;
+            auto frozen = rs;
+            frozen.freeze = true;
+            frozen.freezeMs = 300.0;
+            v.start (model, bank, frozen, 0.0, rate, rate, 1);
+            auto out = render (v, (int) (3 * rate));
+            double late = 0.0;
+            for (int i = (int) (2.5 * rate); i < (int) (2.6 * rate); ++i)
+                late += out[(size_t) i] * out[(size_t) i];
+            const double rms = std::sqrt (late / (0.1 * rate));
+            expectGreaterThan (rms, 0.05, "toujours la apres la fin du sample");
+            expectWithinAbsoluteError (v.position, 0.3 * rate, 2.0);
+        }
+
+        beginTest ("Formants : une octave plus haut, le timbre reste en place");
+        {
+            const int i = (int) (0.5 * rate / model->hop);
+            const double src = model->f0[(size_t) i];
+            const int count = model->harmonics[(size_t) i];
+            // Harmonique 1 jouee une octave plus haut = le volume de l'harmonique 2 d'origine
+            expectWithinAbsoluteError (resynthHarmonicGain (*model, model->ampAt (i), count, 1, src * 2.0, src, rs),
+                                       model->ampAt (i)[1], 1.0e-6f);
+            auto shifted = rs;
+            shifted.formant = 12.0f;
+            expectWithinAbsoluteError (resynthHarmonicGain (*model, model->ampAt (i), count, 2, src * 2.0, src, shifted),
+                                       model->ampAt (i)[1], 1.0e-6f, "formants +12 : comme un sampler");
+            auto odd = rs;
+            odd.oddEven = 1.0f;
+            expectEquals (resynthHarmonicGain (*model, model->ampAt (i), count, 2, src, src, odd), 0.0f, "impaires seulement");
+            expectGreaterThan (resynthHarmonicGain (*model, model->ampAt (i), count, 3, src, src, odd), 0.0f);
+        }
+
+        beginTest ("Stabilize : la hauteur ramenee a la reference");
+        expectWithinAbsoluteError (resynthStabilized (*model, 70.0, 1.0f), (double) model->referenceHz, 1.0e-6);
+        expectWithinAbsoluteError (resynthStabilized (*model, 70.0, 0.0f), 70.0, 1.0e-9);
+
+        beginTest ("Sans hauteur (bruit) : seulement les bandes de bruit");
+        {
+            dovaky::SampleData::Ptr hat = new dovaky::SampleData();
+            hat->sampleRate = rate;
+            hat->buffer.setSize (1, (int) (0.3 * rate));
+            juce::Random rnd (3);
+            for (int i = 0; i < hat->buffer.getNumSamples(); ++i)
+                hat->buffer.setSample (0, i, (rnd.nextFloat() * 2.0f - 1.0f) * 0.5f * (float) std::exp (-i / rate * 10.0));
+            auto m = analyseResynth (*hat);
+            expect (m != nullptr && ! m->pitched);
+            ResynthVoice v;
+            auto all = rs;
+            all.noiseDb = 0.0f;
+            v.start (m, bank, all, 0.0, rate, rate, 1);
+            auto out = render (v, (int) (0.05 * rate));
+            double e = 0.0, x = 0.0;
+            for (int i = 0; i < (int) out.size(); ++i)
+            {
+                e += out[(size_t) i] * out[(size_t) i];
+                x += hat->buffer.getSample (0, i) * hat->buffer.getSample (0, i);
+            }
+            const double db = 10.0 * std::log10 (e / x);
+            logMessage ("bruit rejoue : " + juce::String (db, 1) + " dB");
+            expectWithinAbsoluteError (db, 0.0, 2.5, "le meme volume");
+        }
+
+        beginTest ("Moteur : le debut lu dans le sample, puis la resynthese (sans saut)");
+        {
+            Settings s;
+            s.rootNote = 60;
+            s.releaseMs = 5.0;
+            s.resynth.on = true;
+            s.resynth.transientMs = 20.0;
+            auto play = [&] (const Settings& settings, const ResynthModel::Ptr& m)
+            {
+                Engine engine;
+                engine.setSampleRate (rate);
+                engine.noteOn (60, 1.0f, snd, settings, 120.0, m);
+                juce::AudioBuffer<float> out (1, (int) (0.6 * rate));
+                out.clear();
+                engine.render (out, 0, out.getNumSamples());
+                return out;
+            };
+            const auto plain = play (s, nullptr);   // sans modele : le sample tel quel
+            const auto resynth = play (s, model);
+            double err = 0.0, sig = 0.0, firstErr = 0.0, jump = 0.0;
+            for (int i = 0; i < plain.getNumSamples(); ++i)
+            {
+                const double a = plain.getSample (0, i), c = resynth.getSample (0, i);
+                if (i < (int) (0.02 * rate))
+                    firstErr += (a - c) * (a - c);
+                err += (a - c) * (a - c);
+                sig += a * a;
+                if (i > 0)
+                    jump = juce::jmax (jump, std::abs ((double) c - resynth.getSample (0, i - 1)));
+            }
+            expectLessThan (firstErr, 1.0e-12, "les 20 premieres ms : le sample d'origine");
+            logMessage ("moteur, ecart au son d'origine : " + juce::String (10.0 * std::log10 (err / sig), 1) + " dB");
+            expectLessThan (err / sig, 0.05);
+            expectLessThan (jump, 0.1, "pas de clic au passage a la resynthese");
+
+            // Une octave plus haut : deux fois plus aigu, et la meme duree que le sample a sa hauteur (Time 100 %)
+            Engine engine;
+            engine.setSampleRate (rate);
+            engine.noteOn (72, 1.0f, snd, s, 120.0, model);
+            juce::AudioBuffer<float> out (1, (int) (1.2 * rate));
+            out.clear();
+            engine.render (out, 0, out.getNumSamples());
+            int lastSound = 0;
+            for (int i = 0; i < out.getNumSamples(); ++i)
+                if (std::abs (out.getSample (0, i)) > 1.0e-4f)
+                    lastSound = i;
+            expectWithinAbsoluteError ((double) lastSound, rate * 1.0, rate * 0.03, "la meme duree (un sampler : deux fois plus court)");
+        }
+
+        beginTest ("Pire cas : une dent de scie a 44 Hz (environ 500 harmoniques)");
+        {
+            dovaky::SampleData::Ptr saw = new dovaky::SampleData();
+            saw->sampleRate = rate;
+            saw->buffer.setSize (1, (int) (rate * 2.0));
+            double ph = 0.0;
+            for (int i = 0; i < saw->buffer.getNumSamples(); ++i)
+            {
+                ph = std::fmod (ph + 44.0 / rate, 1.0);
+                saw->buffer.setSample (0, i, (float) (0.5 * (2.0 * ph - 1.0)));
+            }
+            auto start = juce::Time::getMillisecondCounterHiRes();
+            auto m = analyseResynth (*saw);
+            logMessage ("analyse de 2 s : " + juce::String (juce::Time::getMillisecondCounterHiRes() - start, 0) + " ms");
+            expect (m != nullptr && m->pitched);
+            ResynthVoice v;
+            auto held = rs;
+            held.freeze = true;
+            held.freezeMs = 500.0;
+            v.start (m, bank, held, 0.0, rate, rate, 1);
+            start = juce::Time::getMillisecondCounterHiRes();
+            float x = 0.0f;
+            for (int i = 0; i < (int) (rate * 4.0); ++i)
+                v.next (x, 1.0);
+            const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+            logMessage ("4 s joues en " + juce::String (ms, 1) + " ms (" + juce::String (ms / 40.0, 2) + " % d'un coeur par voix), "
+                        + juce::String (v.active) + " harmoniques");
+            expectGreaterThan (v.active, 400);
+        }
+
+        beginTest ("Processeur : l'analyse se lance quand on allume Resynth (A et B a part)");
+        {
+            auto dir = juce::File::createTempFile ("dovaky-resynth");
+            dir.createDirectory();
+            const auto wav = dir.getChildFile ("808_F.wav");
+            writeWav (wav, snd->buffer, rate);
+            SamplerProcessor p;
+            expect (p.loadSampleFile (wav));
+            expect (p.getResynthState() == SamplerProcessor::ResynthState::off);
+            auto* on = p.apvts.getParameter (ids::resynth);
+            on->setValueNotifyingHost (1.0f);
+            expect (p.getResynthState() == SamplerProcessor::ResynthState::analysing);
+            expect (p.updateResynth (true));
+            expect (p.getResynthState() == SamplerProcessor::ResynthState::ready);
+            expect (p.getResynthModel() != nullptr && p.getResynthModel()->pitched);
+            expect (p.settingsFor (0).resynth.on && ! p.settingsFor (1).resynth.on, "B garde son propre reglage");
+            expect (! p.updateResynth (true), "deja analyse : rien a refaire");
+
+            // En arriere-plan (le minuteur prend le modele quand il est pret)
+            p.setEditLayer (1);
+            expect (p.loadSampleFile (wav));
+            p.apvts.getParameter ("b_rsyn")->setValueNotifyingHost (1.0f);
+            expect (! p.updateResynth());
+            for (int tries = 0; tries < 400 && p.getResynthState() != SamplerProcessor::ResynthState::ready; ++tries)
+            {
+                juce::Thread::sleep (25);
+                p.updateResynth();
+            }
+            expect (p.getResynthState() == SamplerProcessor::ResynthState::ready, "B analyse en arriere-plan");
+            p.setEditLayer (0);
+
+            // Une note : la resynthese joue
+            p.prepareToPlay (rate, 512);
+            juce::AudioBuffer<float> b (2, 512);
+            double energy = 0.0;
+            for (int block = 0; block < 20; ++block)
+            {
+                juce::MidiBuffer midi;
+                if (block == 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+                b.clear();
+                p.processBlock (b, midi);
+                energy += b.getRMSLevel (0, 0, 512);
+            }
+            expectGreaterThan (energy, 1.0);
+
+            // L'interface : la courbe suit Time, le point Freeze se glisse, la diode allume la resynthese
+            {
+                EnvelopeView view (p);
+                view.setSize (800, 300);
+                using H = EnvelopeView::Handle;
+                auto set = [&p] (const char* id, float v)
+                {
+                    auto* param = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (id));
+                    param->setValueNotifyingHost (param->convertTo0to1 (v));
+                };
+                set (ids::length, (float) fullLengthChoice);
+                set (ids::mode, 0.0f);
+                set (ids::pitchEnv, 12.0f);   // ne change pas le temps de la resynthese
+                auto g = view.computeGeometry();
+                const double normal = g.end;
+                expectWithinAbsoluteError (g.increment, 1.0, 1.0e-9);
+                set (ids::rsTime, 200.0f);
+                g = view.computeGeometry();
+                expectWithinAbsoluteError (g.end / normal, 2.0, 0.02, "Time 200 % : la courbe dure deux fois plus");
+                expectWithinAbsoluteError (g.heardForSource (0.5 * rate), 1.0 * rate, 2.0, "et le son avance deux fois moins vite");
+
+                expect (! view.isAvailable (g, H::freeze), "pas de Freeze : pas de point");
+                set (ids::rsFreeze, 1.0f);
+                g = view.computeGeometry();
+                expect (view.isAvailable (g, H::freeze));
+                expect (view.handleAt (view.handlePosition (g, H::freeze)) == H::freeze);
+                view.dragHandleTo (H::freeze, { g.xForSource (0.3 * rate), g.area.getY() + 9.0f });
+                const double msPerPixel = g.viewLength / g.rate * 1000.0 / g.area.getWidth();
+                expectWithinAbsoluteError ((double) p.apvts.getRawParameterValue (ids::rsFreezePos)->load(), 300.0, 2.0 * msPerPixel);
+                view.setHarmonicsView (true);
+                expect (view.isHarmonicsView() && ! view.isPitchView());
+                juce::Image image (juce::Image::ARGB, 800, 300, true);
+                juce::Graphics gr (image);
+                view.paintEntireComponent (gr, true);   // l'image des harmoniques
+                view.setPitchView (false);
+                expect (! view.isHarmonicsView());
+                set (ids::rsFreeze, 0.0f);
+                set (ids::rsTime, 100.0f);
+                set (ids::pitchEnv, 0.0f);
+            }
+
+            // L'onglet Resynth : garde dans le projet ; un ancien projet (avant cet onglet) rouvre bien le clavier
+            p.setShownSection (SamplerProcessor::resynthSection);
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            expectEquals (q.getShownSection(), (int) SamplerProcessor::resynthSection);
+            auto old = juce::ValueTree::readFromData (state.getData(), state.getSize());
+            expect (old.isValid());
+            if (old.isValid())
+            {
+                old.removeProperty ("uiTab", nullptr);
+                old.setProperty ("uiSection", 3, nullptr);
+                juce::MemoryOutputStream out;
+                old.writeToStream (out);
+                SamplerProcessor r;
+                r.setStateInformation (out.getData(), (int) out.getDataSize());
+                expectEquals (r.getShownSection(), (int) SamplerProcessor::keysSection);
+            }
+            dir.deleteRecursively();
+        }
+    }
+};
+
+static ResynthTests resynthTests;
+
 enum class SnapshotView { main, library, shape, styles, fx, colours, settings, midi, sound, soundLoop };
 
 /** Styles d'une bibliotheque Splice typique (kicks), pour la capture du panneau des styles. */
@@ -4421,8 +4820,9 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
 }
 
 /** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee.
-    --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur). */
-static int snapshotSampler (const juce::File& png, bool pitchView = false)
+    --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur).
+    --snapshot-sampler-resynth : la resynthese (vue Harm, onglet Resynth, Freeze). */
+static int snapshotSampler (const juce::File& png, bool pitchView = false, bool resynthView = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
@@ -4486,10 +4886,23 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
             param->setValueNotifyingHost (1.0f);
         proc.setShownSection (sampler::SamplerProcessor::partsSection);   // une section ouverte (les autres : onglets)
     }
+    if (resynthView)
+    {
+        for (auto [id, value] : { std::pair<const char*, float> { sampler::ids::resynth, 1.0f }, { sampler::ids::rsTime, 150.0f },
+                                  { sampler::ids::rsFormant, 3.0f }, { sampler::ids::rsBright, 25.0f }, { sampler::ids::rsOddEven, 15.0f },
+                                  { sampler::ids::rsStabilize, 40.0f }, { sampler::ids::rsFreeze, 1.0f }, { sampler::ids::rsFreezePos, 450.0f },
+                                  { sampler::ids::rsNoise, -6.0f }, { sampler::ids::mode, 0.0f }, { sampler::ids::length, (float) fullLengthChoice } })
+            if (auto* param = proc.apvts.getParameter (id))
+                param->setValueNotifyingHost (param->convertTo0to1 (value));
+        proc.updateResynth (true);
+        proc.setShownSection (sampler::SamplerProcessor::resynthSection);
+    }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
         ed->getEnvelope().setPitchView (true);
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && resynthView)
+        ed->getEnvelope().setHarmonicsView (true);
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
@@ -4515,8 +4928,8 @@ int main (int argc, char** argv)
         mode = mode.upToLastOccurrenceOf ("-classic", false, false);
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
-        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch")
-            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch");
+        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-resynth")
+            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch", mode == "--snapshot-sampler-resynth");
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape
@@ -4529,7 +4942,19 @@ int main (int argc, char** argv)
 
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runAllTests();
+    if (argc == 3 && juce::String (argv[1]) == "--test")
+    {
+        // Un seul groupe de tests (dont le nom contient le texte donne)
+        juce::Array<juce::UnitTest*> chosen;
+        for (auto* t : juce::UnitTest::getAllTests())
+            if (t->getName().containsIgnoreCase (juce::String (argv[2])))
+                chosen.add (t);
+        runner.runTests (chosen);
+    }
+    else
+    {
+        runner.runAllTests();
+    }
 
     int failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)

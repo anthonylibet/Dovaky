@@ -225,6 +225,8 @@ de Live 12.1, et par le navigateur sur les versions plus anciennes.
 
 ![Dovaky Sampler : vue Pitch](docs/sampler-pitch.png)
 
+![Dovaky Sampler : resynthèse (vue Harm, onglet Resynth)](docs/sampler-resynth.png)
+
 Un **instrument** (VST3 / AU) qui est une piste de Dovaky Beat sous forme de sampler. Dovaky Beat le
 crée à la demande à l'export : avec le bouton **Dovaky Sampler** de la ligne ABLETON (éditeur de forme)
 ou **Settings → Ableton → All tracks: Dovaky Sampler**, chaque piste one-shot ou MIDI arrive dans
@@ -273,6 +275,10 @@ la note en Gate) lance le **release**.
   l'écart en demi-tons, **Maj** : demi-tons entiers), son point d'arrivée (en largeur : la durée) et
   son losange (la courbe). Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, l'écart réglé
   s'affiche à côté du point, et l'échelle s'agrandit pendant qu'on tire (on voit bien +24 st) ;
+- **Harm** (à côté de Pitch) : quand la resynthèse est allumée, ses **harmoniques au fil du temps**
+  (une ligne par harmonique, plus claire quand elle est forte, sur une échelle de fréquences de 30 Hz à
+  16 kHz) et son **bruit** en gris. Avec **Freeze**, une ligne en pointillés « freeze » se tire pour
+  choisir l'instant tenu ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
 - la grille des doubles croches suit le tempo. Un clic sur la forme d'onde ne joue pas le son
@@ -291,8 +297,8 @@ En bas à droite, trois rangées en un clic : les durées (**1/32, 1/16, 1/8, 1/
 Gate** (**Gate** par défaut) et **Mono / Poly**. Pour une durée libre, tire la fin de la courbe (avec **Maj** :
 la valeur de note la plus proche).
 
-En bas à gauche, quatre onglets : **FILTER**, **NOISE**, **TONAL / NOISE** et **KEYS** (le clavier). Un onglet
-est toujours ouvert. Les trois premiers ont un **voyant** (un rond plein) qui allume ou coupe la section :
+En bas à gauche, cinq onglets : **FILTER**, **NOISE**, **TONAL / NOISE**, **RESYNTH** et **KEYS** (le clavier). Un onglet
+est toujours ouvert. Les quatre premiers ont un **voyant** (un rond plein) qui allume ou coupe la section :
 gris = coupée, couleur de la piste = allumée. Les réglages restent quand on coupe.
 La fenêtre garde l'onglet ouvert dans le projet.
 
@@ -311,7 +317,32 @@ La fenêtre garde l'onglet ouvert dans le projet.
   d'une snare, transitoires). Chacune a son volume (**Level** : de **−inf** à 0 dB) et son égaliseur
   (petits faders **Low** 200 Hz, **Mid** 1,5 kHz, **High** 6 kHz ; double-clic : 0 dB), et un **Solo** pour n'entendre qu'elle. Tout à 0 dB :
   le son d'origine, exactement.
-  La forme d'onde montre le son ainsi réglé.
+  La forme d'onde montre le son ainsi réglé ;
+- **RESYNTH** : la **resynthèse** d'un son **monophonique** (une note à la fois : basse, 808, voix, lead,
+  cuivre…). Quand on allume le voyant, le son est **analysé** en arrière-plan (environ un quart de seconde
+  par seconde de son ; « Resynth: analysing… » s'affiche au-dessus de la courbe) : toutes les ~4 ms, sa
+  hauteur, le volume et la phase de **chacune de ses harmoniques** (jusqu'à 511, toutes celles sous
+  20 kHz / Nyquist), et le **bruit** qui reste (souffle, grain) sur 24 bandes. Le son est ensuite rejoué
+  par des **oscillateurs sinus** (un par harmonique) et un bruit filtré : sans réglage, on retrouve le son
+  d'origine (les tests le vérifient : la forme d'onde reconstruite est à −20 / −30 dB de l'original).
+  Les premières ms (**Transient**, 20 ms par défaut) sont jouées par le **sample d'origine** (l'attaque
+  exacte), puis un fondu de 4 ms passe à la resynthèse, partie au même endroit et à la même phase.
+  Les réglages :
+  **Time** (25 à 400 % : la durée du son, **sans changer sa hauteur** ; 200 % = deux fois plus long),
+  **Formant** (±24 demi-tons : déplace le timbre sans changer la note ; à 0, le timbre reste à sa place
+  quelle que soit la note jouée, une 808 jouée deux octaves plus haut ne sonne pas « Mickey »),
+  **Bright** (incline les harmoniques : plus sombre ↔ plus brillant, ±6 dB par octave autour de 1 kHz),
+  **Odd/Even** (vers la gauche : seulement les harmoniques paires, son creux ; vers la droite : seulement
+  les impaires, son carré), **Stabilize** (ramène la hauteur vers la note principale du son : enlève la
+  chute d'une 808 ou le vibrato d'une voix), **Transient**, **Harmonics** et **Noise** (volume de chaque
+  partie, de −inf à +6 dB). **Freeze** (au-dessus de la courbe, à côté de Snap) **tient un instant du son**
+  aussi longtemps que la note : la ligne « freeze » sur la courbe choisit lequel. En One-shot sans durée,
+  le son dure alors autant que le son étiré.
+  Un son sans hauteur (bruit, cymbale) est rejoué par le bruit seul (« no pitch found »).
+  Coût : environ 4 % d'un cœur par note dans le pire cas (une basse très grave, ~450 harmoniques).
+  Pour être exact sur la méthode : chaque harmonique est un oscillateur à rotation complexe (un nombre
+  complexe multiplié à chaque échantillon, calculé par paquets de 8 harmoniques), pas une synthèse par
+  FFT inverse comme annoncé au départ : c'est plus simple, sans artefact de fenêtre, et assez rapide.
 
 **Layer B.** En haut, **A | B** choisit le son qu'on règle, **Layer B** allume le deuxième son : un
 sampler complet (son propre son pris dans la bibliothèque, enveloppe, durée, mode, filtre, bruit,
@@ -397,7 +428,8 @@ Source/
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
   Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix, filtre, bruit), parties tonale / bruit (STFT),
                       plugin (deux sons A / B, paramètres, choix du son, état avec les sons),
-                      interface (enveloppe réglée sur la courbe, forme d'onde haute définition)
+                      interface (enveloppe réglée sur la courbe, forme d'onde haute définition),
+                      resynthèse (SamplerResynth : analyse des harmoniques et du bruit, oscillateurs)
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python

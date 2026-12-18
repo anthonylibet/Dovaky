@@ -134,6 +134,25 @@ namespace dovaky::sampler
             addFloat (ids::noiseHigh, "Noise part high", eq, 0.0f, db);
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::tonalSolo), prefix + "Tonal solo", false));
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::noiseSolo), prefix + "Noise part solo", false));
+
+            // Resynthese
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::resynth), prefix + "Resynth", false));
+            addFloat (ids::rsTime, "Resynth time", NormalisableRange<float> (25.0f, 400.0f,
+                                                       [] (float lo, float hi, float v) { return lo * std::pow (hi / lo, v); },
+                                                       [] (float lo, float hi, float v) { return std::log (v / lo) / std::log (hi / lo); },
+                                                       [] (float lo, float hi, float v) { return juce::jlimit (lo, hi, std::round (v * 10.0f) / 10.0f); }),
+                      100.0f, percent().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)); }));
+            addFloat (ids::rsFormant, "Formant", NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+                      AudioParameterFloatAttributes().withLabel ("st"));
+            addFloat (ids::rsBright, "Brightness", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, pc);
+            addFloat (ids::rsOddEven, "Odd / even", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, pc);
+            addFloat (ids::rsStabilize, "Stabilize", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
+            addFloat (ids::rsTransient, "Transient", NormalisableRange<float> (0.0f, 200.0f, 0.1f, 0.5f), 20.0f, ms());
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::rsFreeze), prefix + "Freeze", false));
+            addFloat (ids::rsFreezePos, "Freeze position", NormalisableRange<float> (0.0f, 60000.0f, 0.01f, 0.3f), 150.0f, ms());
+            const auto partLevel = NormalisableRange<float> (PartsSettings::muteDb, 6.0f, 0.01f, 2.5f);
+            addFloat (ids::rsHarmonics, "Harmonics", partLevel, 0.0f, levelText);
+            addFloat (ids::rsNoise, "Resynth noise", partLevel, 0.0f, levelText);
         }
         return layout;
     }
@@ -152,6 +171,10 @@ namespace dovaky::sampler
     SamplerProcessor::~SamplerProcessor()
     {
         stopTimer();
+        for (auto& l : layers)
+            if (l.analysis != nullptr)
+                l.analysis->cancel = true;
+        analysisPool.removeAllJobs (true, 10000);
         if (auto* lib = getLibrary())
             lib->removeChangeListener (this);
     }
@@ -473,6 +496,18 @@ namespace dovaky::sampler
         }
         if (value (ids::noiseOn) < 0.5f)
             s.noiseLevel = 0.0f;
+        auto& r = s.resynth;
+        r.on = value (ids::resynth) > 0.5f;
+        r.time = value (ids::rsTime) / 100.0f;
+        r.formant = value (ids::rsFormant);
+        r.brightness = value (ids::rsBright) / 100.0f;
+        r.oddEven = value (ids::rsOddEven) / 100.0f;
+        r.stabilize = value (ids::rsStabilize) / 100.0f;
+        r.transientMs = value (ids::rsTransient);
+        r.freeze = value (ids::rsFreeze) > 0.5f;
+        r.freezeMs = value (ids::rsFreezePos);
+        r.harmonicsDb = value (ids::rsHarmonics) <= PartsSettings::muteDb + 0.005f ? -60.0f : value (ids::rsHarmonics);
+        r.noiseDb = value (ids::rsNoise) <= PartsSettings::muteDb + 0.005f ? -60.0f : value (ids::rsNoise);
         return s;
     }
 
@@ -491,6 +526,75 @@ namespace dovaky::sampler
     SeparatedParts SamplerProcessor::getParts() const
     {
         return L().partsOf != nullptr && L().partsOf == getSample().get() ? L().parts : SeparatedParts();
+    }
+
+    bool SamplerProcessor::updateResynth (bool synchronous)
+    {
+        bool arrived = false;
+        for (int i = 0; i < numLayers; ++i)
+        {
+            auto& l = layers[(size_t) i];
+            SampleData::Ptr source;
+            {
+                const juce::SpinLock::ScopedLockType sl (sampleLock);
+                source = l.sample;
+            }
+            // Une analyse finie : son modele, si le son n'a pas change entre-temps
+            if (l.analysis != nullptr && l.analysis->done.load())
+            {
+                if (l.analysis->sample == source)
+                {
+                    const juce::SpinLock::ScopedLockType sl (sampleLock);
+                    l.model = l.analysis->result;
+                    l.modelOf = source.get();
+                    arrived = true;
+                }
+                l.analysis.reset();
+            }
+            const bool wanted = source != nullptr && apvts.getRawParameterValue (paramId (ids::resynth, i))->load() > 0.5f;
+            if (! wanted || l.modelOf == source.get())
+                continue;
+            if (l.analysis != nullptr && l.analysis->sample == source)
+                continue;   // en cours
+            if (l.analysis != nullptr)
+                l.analysis->cancel = true;   // un autre son : l'ancienne analyse ne sert plus
+            auto job = std::make_shared<Layer::Analysis>();
+            job->sample = source;
+            l.analysis = job;
+            if (synchronous)
+            {
+                job->result = analyseResynth (*source);
+                job->done = true;
+                --i;   // repasse sur ce son pour prendre le modele
+                continue;
+            }
+            analysisPool.addJob ([job]
+            {
+                job->result = analyseResynth (*job->sample, &job->cancel);
+                job->done = true;
+            });
+        }
+        return arrived;
+    }
+
+    SamplerProcessor::ResynthState SamplerProcessor::getResynthState() const
+    {
+        const auto& l = L();
+        if (apvts.getRawParameterValue (pid (ids::resynth))->load() < 0.5f)
+            return ResynthState::off;
+        const auto source = getSample();
+        if (source == nullptr || l.modelOf != source.get())
+            return ResynthState::analysing;
+        const juce::SpinLock::ScopedLockType sl (sampleLock);
+        if (l.model == nullptr)
+            return ResynthState::unavailable;
+        return l.model->pitched ? ResynthState::ready : ResynthState::noPitch;
+    }
+
+    ResynthModel::Ptr SamplerProcessor::getResynthModel() const
+    {
+        const juce::SpinLock::ScopedLockType sl (sampleLock);
+        return L().modelOf == L().sample.get() ? L().model : nullptr;
     }
 
     bool SamplerProcessor::updateParts()
@@ -554,11 +658,17 @@ namespace dovaky::sampler
 
         std::array<Settings, numLayers> s;
         std::array<SampleData::Ptr, numLayers> current;
+        std::array<ResynthModel::Ptr, numLayers> models;
         {
             const juce::SpinLock::ScopedTryLockType sl (sampleLock);
             for (int i = 0; i < numLayers; ++i)
                 if (sl.isLocked())
-                    current[(size_t) i] = layers[(size_t) i].played != nullptr ? layers[(size_t) i].played : layers[(size_t) i].sample;
+                {
+                    const auto& l = layers[(size_t) i];
+                    current[(size_t) i] = l.played != nullptr ? l.played : l.sample;
+                    if (l.modelOf == l.sample.get())
+                        models[(size_t) i] = l.model;
+                }
         }
         for (int i = 0; i < numLayers; ++i)
         {
@@ -572,7 +682,7 @@ namespace dovaky::sampler
         auto noteOn = [&] (int note, float velocity)
         {
             for (int i = 0; i < playing; ++i)
-                layers[(size_t) i].engine.noteOn (note, velocity, current[(size_t) i], s[(size_t) i], tempo);
+                layers[(size_t) i].engine.noteOn (note, velocity, current[(size_t) i], s[(size_t) i], tempo, models[(size_t) i]);
         };
         auto noteOff = [&] (int note)
         {
@@ -648,6 +758,8 @@ namespace dovaky::sampler
             const juce::SpinLock::ScopedLockType sl (sampleLock);
             l.sample = s;
             l.played = nullptr;   // les parties du nouveau son sont rejouees par le minuteur
+            l.model = nullptr;    // et sa resynthese, analysee par le minuteur si elle est allumee
+            l.modelOf = nullptr;
         }
         l.parts = {};
         l.partsOf = nullptr;
@@ -764,6 +876,8 @@ namespace dovaky::sampler
             tryClaimPatch();
         if (updateParts())
             changed();
+        if (updateResynth())
+            changed();
         pollHistory (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown());
     }
 
@@ -879,7 +993,7 @@ namespace dovaky::sampler
         state.setProperty ("version", 2, nullptr);
         saveLayer (state, layers[0]);   // le son A a la racine (comme les versions sans layer)
         state.setProperty ("zeroSnap", zeroSnap, nullptr);
-        state.setProperty ("uiSection", shownSection, nullptr);
+        state.setProperty ("uiTab", shownSection, nullptr);   // "uiSection" : avant l'onglet Resynth (le clavier etait le 3)
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
         if (hasLayerSound (1))
@@ -935,7 +1049,13 @@ namespace dovaky::sampler
         if (params.isValid())
             apvts.replaceState (params);
         zeroSnap = (bool) state.getProperty ("zeroSnap", true);
-        shownSection = juce::jlimit (0, numSections - 1, (int) state.getProperty ("uiSection", filterSection));
+        if (state.hasProperty ("uiTab"))
+            shownSection = juce::jlimit (0, numSections - 1, (int) state.getProperty ("uiTab"));
+        else
+        {
+            const int old = (int) state.getProperty ("uiSection", filterSection);
+            shownSection = old >= 3 ? (int) keysSection : juce::jlimit (0, numSections - 1, old);
+        }
         favourites.fromString (state.getProperty ("favourites", "").toString());
         loadLayer (state, 0);
         if (const auto layerB = state.getChildWithName ("LayerB"); layerB.isValid())
