@@ -293,12 +293,13 @@ puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky 
 bas : **−inf**, silence). La note racine est C3. Par défaut : pas de decay, sustain 100 % (le son de la piste
 tel quel).
 
-En bas à droite, trois rangées en un clic : les durées (**1/32, 1/16, 1/8, 1/4, 1/2, Full**), **One-shot /
-Gate** (**Gate** par défaut) et **Mono / Poly**. Pour une durée libre, tire la fin de la courbe (avec **Maj** :
+En bas à droite, quatre rangées en un clic : les durées (**1/32, 1/16, 1/8, 1/4, 1/2, Full**), **One-shot /
+Gate** (**Gate** par défaut), **Mono / Poly** et **Sample / Resynth** (le son joué tel quel, ou sa
+resynthèse : voir RESYNTH plus bas). Pour une durée libre, tire la fin de la courbe (avec **Maj** :
 la valeur de note la plus proche).
 
 En bas à gauche, cinq onglets : **FILTER**, **NOISE**, **TONAL / NOISE**, **RESYNTH** et **KEYS** (le clavier). Un onglet
-est toujours ouvert. Les quatre premiers ont un **voyant** (un rond plein) qui allume ou coupe la section :
+est toujours ouvert. FILTER, NOISE et TONAL / NOISE ont un **voyant** (un rond plein) qui allume ou coupe la section :
 gris = coupée, couleur de la piste = allumée. Les réglages restent quand on coupe.
 La fenêtre garde l'onglet ouvert dans le projet.
 
@@ -319,8 +320,11 @@ La fenêtre garde l'onglet ouvert dans le projet.
   le son d'origine, exactement.
   La forme d'onde montre le son ainsi réglé ;
 - **RESYNTH** : la **resynthèse** d'un son **monophonique** (une note à la fois : basse, 808, voix, lead,
-  cuivre…). Quand on allume le voyant, le son est **analysé** en arrière-plan (environ un quart de seconde
-  par seconde de son ; « Resynth: analysing… » s'affiche au-dessus de la courbe) : toutes les ~4 ms, sa
+  cuivre…). C'est un **mode** : en bas à droite, **Sample | Resynth**. Le son n'est **analysé qu'au clic
+  sur Resynth** (en arrière-plan, environ un quart de seconde par seconde de son ; le bouton affiche
+  « Analysing… »). Prendre un autre son (◀ ▶ 🎲, bibliothèque, fichier glissé) repasse en **Sample** :
+  rien n'est calculé tant qu'on ne reclique pas sur Resynth. Un projet rouvert en mode Resynth réanalyse
+  son son à l'ouverture. L'analyse relève : toutes les ~4 ms, sa
   hauteur, le volume et la phase de **chacune de ses harmoniques** (jusqu'à 511, toutes celles sous
   20 kHz / Nyquist), et le **bruit** qui reste (souffle, grain) sur 24 bandes. Le son est ensuite rejoué
   par des **oscillateurs sinus** (un par harmonique) et un bruit filtré : sans réglage, on retrouve le son

@@ -1425,10 +1425,17 @@ namespace dovaky::sampler
         setupToggle (gate, ids::mode, 1, "The end of the MIDI note starts the release (or the end of the length, if it comes first)");
         setupToggle (mono, ids::voices, 0, "Each note cuts the previous one (like a Dovaky Beat track)");
         setupToggle (poly, ids::voices, 1, "Several notes at once (chords)");
+        setupToggle (sampleMode, ids::resynth, 0, "Plays the sample");
+        setupToggle (resynthMode, ids::resynth, 1, "Resynthesis: analyses this sound (only when you click), then plays it with oscillators");
+        resynthMode.onClick = [this]
+        {
+            setChoice (ids::resynth, 1);
+            showSection (SamplerProcessor::resynthSection);   // ses reglages
+        };
         // Selecteurs facon iOS : un fond clair commun, le choix en couleur
         for (auto& b : lengthButtons)
             b.setColour (TextButton::buttonColourId, Colours::transparentBlack);
-        for (auto* b : { &oneShot, &gate, &mono, &poly })
+        for (auto* b : { &oneShot, &gate, &mono, &poly, &sampleMode, &resynthMode })
             b->setColour (TextButton::buttonColourId, Colours::transparentBlack);
 
         addKnob (ids::start, "Start", "Start of the sound in the sample (ms)");
@@ -1541,7 +1548,8 @@ namespace dovaky::sampler
             auto& led = sectionLeds[(size_t) i];
             led.setTooltip (ledTips[i]);
             led.onClick = [this, i] { toggleSection (i); };
-            addAndMakeVisible (led);
+            addChildComponent (led);
+            led.setVisible (i != SamplerProcessor::resynthSection);   // la resynthese : un mode (Sample | Resynth), pas une diode
         }
 
         // Volumes de A et B, a regler en direct quel que soit le son edite
@@ -1682,7 +1690,7 @@ namespace dovaky::sampler
         shownColour = colour;
         for (auto& [id, k] : knobs)
             k.slider.setColour (Slider::rotarySliderFillColourId, colour);
-        for (auto* b : { &oneShot, &gate, &mono, &poly, &rootOnC, &preFilter, &postFilter, &tonalSolo, &noiseSolo })
+        for (auto* b : { &oneShot, &gate, &mono, &poly, &sampleMode, &resynthMode, &rootOnC, &preFilter, &postFilter, &tonalSolo, &noiseSolo })
             b->setColour (TextButton::buttonOnColourId, colour);
         for (auto& b : lengthButtons)
             b.setColour (TextButton::buttonOnColourId, colour);
@@ -1828,7 +1836,13 @@ namespace dovaky::sampler
         sectionLeds[1].setLed (noiseOn, noiseOn && raw (ids::noise) > 0.0f, colour);
         sectionLeds[2].setLed (parts.on, parts.on, colour);
         const bool resynthOn = raw (ids::resynth) > 0.5f;
-        sectionLeds[3].setLed (resynthOn, resynthOn, colour);
+        sectionLeds[3].setLed (resynthOn, resynthOn, colour);   // cachee : le mode se choisit en bas a droite
+        sampleMode.setToggleState (! resynthOn, dontSendNotification);
+        resynthMode.setToggleState (resynthOn, dontSendNotification);
+        const auto analysing = resynthOn && processor.getResynthState() == SamplerProcessor::ResynthState::analysing;
+        const String resynthText = analysing ? fr ("Analysing…") : String ("Resynth");
+        if (resynthMode.getButtonText() != resynthText)
+            resynthMode.setButtonText (resynthText);
         for (auto* id : { ids::rsTime, ids::rsFormant, ids::rsBright, ids::rsOddEven, ids::rsStabilize, ids::rsTransient, ids::rsHarmonics, ids::rsNoise })
             knob (id).slider.setAlpha (resynthOn ? 1.0f : 0.45f);
         envelope.refreshResynth();
@@ -2115,9 +2129,9 @@ namespace dovaky::sampler
         bottomRow.removeFromRight (gap);
         tabsBlock = bottomRow;
         {
-            constexpr int h = 28, space = 8;
+            constexpr int h = 25, space = 6;
             auto inner = playBlock.reduced (12, 0);
-            inner = inner.withSizeKeepingCentre (inner.getWidth(), 3 * h + 2 * space);
+            inner = inner.withSizeKeepingCentre (inner.getWidth(), 4 * h + 3 * space);
             for (auto& track : playTracks)
             {
                 track = inner.removeFromTop (h);
@@ -2143,6 +2157,9 @@ namespace dovaky::sampler
             auto voices = playTracks[2].reduced (2);
             mono.setBounds (voices.removeFromLeft (voices.getWidth() / 2));
             poly.setBounds (voices);
+            auto sound = playTracks[3].reduced (2);
+            sampleMode.setBounds (sound.removeFromLeft (sound.getWidth() / 2));
+            resynthMode.setBounds (sound);
         }
 
         auto tabs = tabsBlock;
@@ -2152,7 +2169,7 @@ namespace dovaky::sampler
         for (int i = 0; i < (int) sectionTabs.size(); ++i)
         {
             const int left = bar.getX();
-            if (i < (int) sectionLeds.size())
+            if (i < (int) sectionLeds.size() && i != SamplerProcessor::resynthSection)
                 sectionLeds[(size_t) i].setBounds (bar.removeFromLeft (16).withSizeKeepingCentre (16, 16));
             auto& b = sectionTabs[(size_t) i];
             const int textWidth = GlyphArrangement::getStringWidthInt (look.getTextButtonFont (b, 24), b.getButtonText());

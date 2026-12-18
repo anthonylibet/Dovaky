@@ -255,6 +255,7 @@ namespace dovaky::sampler
         std::map<juce::String, Knob> knobs;
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
+        juce::TextButton sampleMode { "Sample" }, resynthMode { "Resynth" };   // Resynth : analyse le son au clic
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
@@ -266,7 +267,7 @@ namespace dovaky::sampler
 
         // Ce que paint() dessine sous les composants (calcule dans resized)
         juce::Rectangle<int> curveBlock, tabsBlock, playBlock, selectedTab, separator, innerSeparator, curveLine, tabLine;
-        std::array<juce::Rectangle<int>, 3> playTracks;          // fonds des trois selecteurs (duree, jeu, voix)
+        std::array<juce::Rectangle<int>, 4> playTracks;          // fonds des quatre selecteurs (duree, jeu, voix, sample / resynthese)
         std::array<juce::Rectangle<int>, 3> filterIcons;         // low cut, high cut, key tracking
         std::array<juce::Rectangle<int>, 2> partTitles;          // "TONAL" et "NOISE" au-dessus de leurs reglages
         bool dragHover = false;

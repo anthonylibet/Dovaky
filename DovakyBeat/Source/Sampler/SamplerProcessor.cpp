@@ -781,6 +781,9 @@ namespace dovaky::sampler
             return false;
         }
         setSample (s, file, file.getFileNameWithoutExtension());
+        // Un autre son : la resynthese ne se relance pas toute seule (l'analyse se fait au clic sur Resynth)
+        if (auto* resynth = apvts.getParameter (pid (ids::resynth)); resynth != nullptr && resynth->getValue() > 0.5f)
+            resynth->setValueNotifyingHost (0.0f);
         return true;
     }
 

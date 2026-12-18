@@ -4522,6 +4522,24 @@ public:
             expect (p.settingsFor (0).resynth.on && ! p.settingsFor (1).resynth.on, "B garde son propre reglage");
             expect (! p.updateResynth (true), "deja analyse : rien a refaire");
 
+            // Un autre son : retour au mode Sample, rien n'est analyse tant qu'on ne clique pas sur Resynth
+            expect (p.loadSampleFile (wav));
+            expect (p.getResynthState() == SamplerProcessor::ResynthState::off);
+            expect (! p.updateResynth (true) && p.getResynthModel() == nullptr, "pas d'analyse sans clic");
+            on->setValueNotifyingHost (1.0f);   // le clic sur Resynth
+            expect (p.updateResynth (true));
+            expect (p.getResynthState() == SamplerProcessor::ResynthState::ready);
+            {
+                // Un projet rouvert en mode Resynth : le son est reanalyse (le clic a deja eu lieu)
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved);
+                SamplerProcessor reopened;
+                reopened.setStateInformation (saved.getData(), (int) saved.getSize());
+                expect (reopened.getResynthState() == SamplerProcessor::ResynthState::analysing);
+                expect (reopened.updateResynth (true));
+                expect (reopened.getResynthState() == SamplerProcessor::ResynthState::ready);
+            }
+
             // En arriere-plan (le minuteur prend le modele quand il est pret)
             p.setEditLayer (1);
             expect (p.loadSampleFile (wav));
