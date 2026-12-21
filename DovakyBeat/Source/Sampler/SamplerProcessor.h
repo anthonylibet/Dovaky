@@ -20,19 +20,21 @@ namespace dovaky::sampler
     namespace ids
     {
         inline constexpr const char* start = "start";
+        // Anciens parametres de l'enveloppe (remplaces par les enveloppes libres) : encore lus dans les reglages
+        // envoyes par Dovaky Beat et dans les anciens projets, convertis en points.
         inline constexpr const char* attack = "attack";
         inline constexpr const char* attackCurve = "acurve";
         inline constexpr const char* decay = "decay";
         inline constexpr const char* decayCurve = "dcurve";
         inline constexpr const char* sustain = "sustain";
+        inline constexpr const char* pitchEnv = "penv";
+        inline constexpr const char* pitchTime = "ptime";
+        inline constexpr const char* pitchCurve = "pcurve";
         inline constexpr const char* length = "len";
         inline constexpr const char* lengthMs = "lenms";
         inline constexpr const char* release = "release";
         inline constexpr const char* releaseCurve = "rcurve";
         inline constexpr const char* glide = "glide";
-        inline constexpr const char* pitchEnv = "penv";
-        inline constexpr const char* pitchTime = "ptime";
-        inline constexpr const char* pitchCurve = "pcurve";
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
         inline constexpr const char* voices = "voices";    // 0 Mono, 1 Poly
         inline constexpr const char* root = "root";
@@ -142,8 +144,17 @@ namespace dovaky::sampler
         SamplerLibrary* getLibrary() { return library != nullptr ? &(library->get()) : nullptr; }
         juce::String getStatus() const { return status; }
 
+        // ---- enveloppes libres du son edite (volume 0..1, hauteur en demi-tons)
+        enum class Env { amp, pitch };
+        Envelope getEnvelope (Env which) const { return envelopeFor (editLayer, which); }
+        Envelope envelopeFor (int layer, Env which) const;
+        /** Remplace l'enveloppe (remise en ordre, valeurs limitees). */
+        void setEnvelope (Env which, const Envelope& e);
+        static constexpr float maxPitchEnv = 48.0f;
+
         /** Reglage envoye par Dovaky Beat (pour le son A) : {"name", "sample", "colour" ("ff9b87ff"), "params": {id: valeur}}.
-            Les valeurs sont celles des parametres (ms, %, index pour Length / Mode / Voices). */
+            Les valeurs sont celles des parametres (ms, %, index pour Length / Mode / Voices) ; "attack" (et les anciens
+            acurve, decay, dcurve, sustain, penv, ptime, pcurve) deviennent les points des enveloppes. */
         bool applyPatch (const juce::var& patch);
         /** Prend le reglage depose par le script (s'il est recent et que ce plugin vient d'etre cree). */
         bool tryClaimPatch (const juce::File& claim = claimFile());
@@ -245,12 +256,14 @@ namespace dovaky::sampler
             juce::File similarRef;
             int recentChoice = 0;
             float detectedPitch = -1.0f;
+            Envelope amp = Envelope::flat (1.0f), pitch = Envelope::flat (0.0f);   // envelopeLock
             std::array<std::atomic<double>, Engine::numVoices> positions;
         };
         Layer& L() { return layers[(size_t) editLayer]; }
         const Layer& L() const { return layers[(size_t) editLayer]; }
         void saveLayer (juce::ValueTree& state, const Layer&) const;
-        void loadLayer (const juce::ValueTree& state, int layer);
+        /** params : les parametres du projet (pour convertir les anciennes enveloppes). */
+        void loadLayer (const juce::ValueTree& state, int layer, const juce::ValueTree& params);
         void setParam (const char* id, float value);
         bool applyPatchToA (const juce::var& patch);
 
@@ -264,6 +277,7 @@ namespace dovaky::sampler
             bool colourFromPatch = false, samePack = false, favouritesOnly = false, rootOnC = false;
             int category = 0, recentChoice = 0;
             float detectedPitch = -1.0f;
+            Envelope amp, pitch;
             bool operator== (const LayerSnapshot&) const;
         };
         struct Snapshot
@@ -284,7 +298,7 @@ namespace dovaky::sampler
         int editLayer = 0;
         bool layerWasOn = false;
         juce::AudioFormatManager formats;
-        mutable juce::SpinLock sampleLock;
+        mutable juce::SpinLock sampleLock, envelopeLock;
         juce::String status;
 
         std::atomic<double> bpm { 120.0 };

@@ -60,11 +60,6 @@ namespace dovaky::sampler
             const auto pc = percent();
 
             addFloat (ids::start, "Start", msRange (2000.0f), 0.0f, ms());
-            addFloat (ids::attack, "Attack", msRange (2000.0f), 0.0f, ms());
-            curve (ids::attackCurve, "Attack curve");
-            addFloat (ids::decay, "Decay", msRange (5000.0f), 0.0f, ms());
-            curve (ids::decayCurve, "Decay curve");
-            addFloat (ids::sustain, "Sustain", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f, pc);
             StringArray lengths;
             for (int c = 0; c < numLengthChoices; ++c)
                 lengths.add (String::fromUTF8 (lengthChoiceName (c)));
@@ -73,10 +68,6 @@ namespace dovaky::sampler
             addFloat (ids::release, "Release", msRange (5000.0f, 1.0f), 8.0f, ms());
             curve (ids::releaseCurve, "Release curve");
             addFloat (ids::glide, "Glide", msRange (2000.0f), 0.0f, ms());
-            addFloat (ids::pitchEnv, "Pitch envelope", NormalisableRange<float> (-48.0f, 48.0f, 0.01f), 0.0f,
-                      AudioParameterFloatAttributes().withLabel ("st"));
-            addFloat (ids::pitchTime, "Pitch time", msRange (2000.0f, 1.0f), 40.0f, ms());
-            curve (ids::pitchCurve, "Pitch curve");
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::mode), prefix + "Mode", StringArray { "One-shot", "Gate" }, 1));
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::voices), prefix + "Voices", StringArray { "Mono", "Poly" }, 0));
             layout.add (std::make_unique<AudioParameterInt> (pid (ids::root), prefix + "Root note", 0, 127, 60,
@@ -436,20 +427,18 @@ namespace dovaky::sampler
         Settings s;
         const int choice = juce::roundToInt (value (ids::length));
         s.shape.startMs = value (ids::start);
-        s.shape.attackMs = value (ids::attack);
+        s.shape.attackMs = 0.0;   // l'attaque est dans l'enveloppe de volume
         s.shape.lengthBeats = lengthChoiceBeats (choice);
         s.shape.lengthMs = choice == freeLengthChoice ? (double) value (ids::lengthMs) : 0.0;
         s.shape.fadePercent = 0.0f;   // pas de fondu : la fin de la duree lance le release
-        s.attackCurve = value (ids::attackCurve) / 100.0f;
-        s.decayMs = value (ids::decay);
-        s.decayCurve = value (ids::decayCurve) / 100.0f;
-        s.sustain = value (ids::sustain) / 100.0f;
+        {
+            const juce::SpinLock::ScopedLockType sl (envelopeLock);
+            s.amp = layers[(size_t) layer].amp;
+            s.pitch = layers[(size_t) layer].pitch;
+        }
         s.releaseMs = value (ids::release);
         s.releaseCurve = value (ids::releaseCurve) / 100.0f;
         s.glideMs = value (ids::glide);
-        s.pitchEnvSemitones = value (ids::pitchEnv);
-        s.pitchEnvMs = value (ids::pitchTime);
-        s.pitchEnvCurve = value (ids::pitchCurve) / 100.0f;
         s.gate = value (ids::mode) > 0.5f;
         s.poly = value (ids::voices) > 0.5f;
         s.rootNote = juce::roundToInt (value (ids::root));
@@ -474,6 +463,44 @@ namespace dovaky::sampler
         if (value (ids::noiseOn) < 0.5f)
             s.noiseLevel = 0.0f;
         return s;
+    }
+
+    namespace
+    {
+        /** Les anciens parametres de l'enveloppe (value : leur valeur, ou def s'ils manquent) en points. */
+        template <typename ValueFn>
+        void legacyEnvelopes (ValueFn value, Envelope& amp, Envelope& pitch)
+        {
+            amp = Envelope::fromAdsr (value (ids::attack, 0.0f), value (ids::attackCurve, 0.0f) / 100.0f, value (ids::decay, 0.0f),
+                                      value (ids::decayCurve, 0.0f) / 100.0f, value (ids::sustain, 100.0f) / 100.0f);
+            pitch = Envelope::fromPitchDrop (value (ids::pitchEnv, 0.0f), value (ids::pitchTime, 40.0f), value (ids::pitchCurve, 0.0f) / 100.0f);
+        }
+
+        void sanitize (Envelope& e, SamplerProcessor::Env which)
+        {
+            if (which == SamplerProcessor::Env::amp)
+                e.sanitize (0.0f, 1.0f);
+            else
+                e.sanitize (-SamplerProcessor::maxPitchEnv, SamplerProcessor::maxPitchEnv);
+        }
+    }
+
+    Envelope SamplerProcessor::envelopeFor (int layer, Env which) const
+    {
+        const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
+        const juce::SpinLock::ScopedLockType sl (envelopeLock);
+        return which == Env::amp ? l.amp : l.pitch;
+    }
+
+    void SamplerProcessor::setEnvelope (Env which, const Envelope& e)
+    {
+        auto copy = e;
+        sanitize (copy, which);
+        {
+            const juce::SpinLock::ScopedLockType sl (envelopeLock);
+            (which == Env::amp ? L().amp : L().pitch) = copy;
+        }
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     }
 
     SampleData::Ptr SamplerProcessor::getSample() const
@@ -687,9 +714,30 @@ namespace dovaky::sampler
     {
         auto& l = layers[0];
         if (const auto* params = patch.getProperty ("params", juce::var()).getDynamicObject())
+        {
             for (const auto& p : params->getProperties())
                 if (auto* param = dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (p.name.toString())))
                     param->setValueNotifyingHost (param->convertTo0to1 ((float) (double) p.value));
+            // L'attaque (et les anciens reglages d'enveloppe) : les points des enveloppes
+            auto value = [params] (const char* id, float def)
+            {
+                return params->hasProperty (id) ? (float) (double) params->getProperty (id) : def;
+            };
+            Envelope amp, pitch;
+            legacyEnvelopes (value, amp, pitch);
+            for (auto* id : { ids::attack, ids::attackCurve, ids::decay, ids::decayCurve, ids::sustain })
+                if (params->hasProperty (id))
+                {
+                    setEnvelope (Env::amp, amp);
+                    break;
+                }
+            for (auto* id : { ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
+                if (params->hasProperty (id))
+                {
+                    setEnvelope (Env::pitch, pitch);
+                    break;
+                }
+        }
         if (const auto c = patch.getProperty ("colour", juce::var()); c.isString() && c.toString().isNotEmpty())
         {
             l.colour = juce::Colour::fromString (c.toString()).withAlpha (1.0f);
@@ -773,7 +821,8 @@ namespace dovaky::sampler
         return sample == o.sample && sampleFile == o.sampleFile && similarRef == o.similarRef
             && soundName == o.soundName && style == o.style && filter == o.filter && colour == o.colour
             && colourFromPatch == o.colourFromPatch && samePack == o.samePack && favouritesOnly == o.favouritesOnly
-            && rootOnC == o.rootOnC && category == o.category && recentChoice == o.recentChoice;
+            && rootOnC == o.rootOnC && category == o.category && recentChoice == o.recentChoice
+            && amp == o.amp && pitch == o.pitch;
     }
 
     SamplerProcessor::Snapshot SamplerProcessor::captureSnapshot()
@@ -802,6 +851,9 @@ namespace dovaky::sampler
             t.category = l.category;
             t.recentChoice = l.recentChoice;
             t.detectedPitch = l.detectedPitch;
+            const juce::SpinLock::ScopedLockType el (envelopeLock);
+            t.amp = l.amp;
+            t.pitch = l.pitch;
         }
         return s;
     }
@@ -830,6 +882,9 @@ namespace dovaky::sampler
             l.category = t.category;
             l.recentChoice = t.recentChoice;
             l.detectedPitch = t.detectedPitch;
+            const juce::SpinLock::ScopedLockType el (envelopeLock);
+            l.amp = t.amp;
+            l.pitch = t.pitch;
         }
         editLayer = edited;
         status = {};
@@ -869,6 +924,11 @@ namespace dovaky::sampler
         state.setProperty ("similar", l.similarRef != juce::File() ? l.similarRef.getFullPathName() : juce::String(), nullptr);
         state.setProperty ("recent", l.recentChoice, nullptr);
         state.setProperty ("rootOnC", l.rootOnC, nullptr);
+        {
+            const juce::SpinLock::ScopedLockType sl (envelopeLock);
+            state.setProperty ("ampEnv", l.amp.toString(), nullptr);
+            state.setProperty ("pitchEnv", l.pitch.toString(), nullptr);
+        }
         if (l.encodedAudio.getSize() > 0)
             state.setProperty ("audio", l.encodedAudio, nullptr);
     }
@@ -893,11 +953,36 @@ namespace dovaky::sampler
         state.writeToStream (out);
     }
 
-    void SamplerProcessor::loadLayer (const juce::ValueTree& state, int layer)
+    void SamplerProcessor::loadLayer (const juce::ValueTree& state, int layer, const juce::ValueTree& params)
     {
         const int edited = editLayer;
         editLayer = layer;
         auto& l = L();
+        {
+            // Enveloppes : celles du projet ; un ancien projet n'a que les anciens parametres (attaque, decay...)
+            auto value = [&] (const char* id, float def)
+            {
+                const auto p = params.getChildWithProperty ("id", paramId (id, layer));
+                return p.isValid() && p.hasProperty ("value") ? (float) p.getProperty ("value") : def;
+            };
+            Envelope amp, pitch;
+            legacyEnvelopes (value, amp, pitch);
+            if (state.isValid())
+            {
+                Envelope::fromString (state.getProperty ("ampEnv", "").toString(), amp);
+                Envelope::fromString (state.getProperty ("pitchEnv", "").toString(), pitch);
+            }
+            sanitize (amp, Env::amp);
+            sanitize (pitch, Env::pitch);
+            const juce::SpinLock::ScopedLockType sl (envelopeLock);
+            l.amp = amp;
+            l.pitch = pitch;
+        }
+        if (! state.isValid())
+        {
+            editLayer = edited;
+            return;
+        }
         l.colour = juce::Colour ((juce::uint32) (int) state.getProperty ("colour", (int) l.colour.getARGB()));
         const int savedCategory = categoryFromId (state.getProperty ("category", "").toString());
         l.colourFromPatch = savedCategory < 0 || (bool) state.getProperty ("patchColour", false);
@@ -937,9 +1022,9 @@ namespace dovaky::sampler
         zeroSnap = (bool) state.getProperty ("zeroSnap", true);
         shownSection = juce::jlimit (0, numSections - 1, (int) state.getProperty ("uiSection", filterSection));
         favourites.fromString (state.getProperty ("favourites", "").toString());
-        loadLayer (state, 0);
-        if (const auto layerB = state.getChildWithName ("LayerB"); layerB.isValid())
-            loadLayer (layerB, 1);
+        loadLayer (state, 0, params);
+        // B sans son : seulement ses enveloppes (anciens parametres "b_..." ou celles par defaut)
+        loadLayer (state.getChildWithName ("LayerB"), 1, params);
         history.reset();   // un autre projet : son historique repart de zero
         changed();
     }

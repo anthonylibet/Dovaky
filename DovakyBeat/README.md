@@ -248,44 +248,57 @@ Le nom du son se glisse dans Ableton (le sample d'origine), comme sur une piste.
 Dovaky Beat reprend la recherche de sa piste (type, style, mots, pack, similaires, favoris) : ◀ ▶ et 🎲
 continuent là où la piste en était.
 
-**Régler l'enveloppe directement sur la courbe.** La forme d'onde (haute définition : vrais minimum /
-maximum et RMS de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce qu'on
-entend, avec l'enveloppe par-dessus. Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de
-la note en Gate) lance le **release**.
+**Dessiner les enveloppes sur la courbe, comme dans ShaperBox.** La forme d'onde (haute définition : vrais
+minimum / maximum et RMS de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce
+qu'on entend, avec l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
+sont **libres** : autant de points que tu veux (jusqu'à 32), chaque segment avec sa courbe, et une boucle.
+Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en Gate) lance le **release**.
 
-- tirer **le début** (ligne de gauche), **le sommet de l'attaque**, **le point decay / sustain** (en
-  largeur : le decay ; en hauteur : le sustain), **la fin** (ligne de droite : durée libre en ms ;
-  avec **Maj**, la valeur de note la plus proche), **la fin du release** (point du bas) ;
+- **double-clic** sur la courbe ou dans le vide : **ajoute un point** ; double-clic sur un point : **l'enlève**
+  (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
+- **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins). Avec **Maj** : sur la
+  grille des doubles croches au tempo (et, en vue Pitch, en demi-tons entiers) ;
+- tirer un **losange** (au milieu de chaque segment) vers le haut ou le bas **courbe le segment** (vers le haut :
+  il se bombe vers le haut, qu'il monte ou qu'il descende) ; **double-clic** : droit ;
+- **Loop** (sous la courbe) : la partie qui va du **point de boucle** au dernier point **se répète** tant que la
+  note joue (zone grisée « loop ↻ ») : gate, sidechain, trémolo, vibrato, wobble… Clic droit sur un point :
+  **Loop from this point**. Sans boucle, après le dernier point la valeur reste (un dernier point à 0 % arrête
+  la note) ;
+- **Shapes ▾** (sous la courbe, ou clic droit → *Shapes*) : des enveloppes toutes faites, calées sur le tempo.
+  Amp : *Flat, Pluck, Swell, Decay 1/4, Gate 1/16, Sidechain 1/4, Trance gate 1/16* ; Pitch : *Flat, 808 drop,
+  Kick punch, Rise +12, Vibrato, Wobble 1/8*. On les retouche ensuite point par point ;
+- **clic droit** : supprimer un point, boucler depuis lui, remettre un segment droit, ajouter un point,
+  Loop, Shapes, *Reset (flat)* ;
+- tirer **le début** (ligne de gauche), **la fin** (ligne de droite : durée libre en ms ; avec **Maj**, la valeur
+  de note la plus proche) et **la fin du release** (point blanc du bas ; son losange courbe le release) ;
 - **glisser dans le vide** sélectionne une **zone** : son bord gauche devient le **début**, son bord droit
   la **fin** (le note off en Gate ; avec **Maj**, la valeur de note la plus proche) ;
-- tirer un **losange** vers le haut ou le bas courbe la partie où il est (attaque, decay, release) ;
-  **double-clic** : droit ;
 - en **Gate**, la fin de la durée **est** le note off : un **point blanc « note off » sur la courbe**, là où
-  le release commence. Choisir 1/8 déplace le note off, et la fin aimantée (Maj, Snap) s'applique à lui.
-  Si la note est relâchée avant la fin du decay, le reste du decay (jamais atteint) est en pointillés
-  jusqu'au point decay / sustain ;
+  le release commence. Si la note est relâchée avant le dernier point, le reste de l'enveloppe (jamais
+  atteint) est en pointillés ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **molette** (autour de la souris), **Maj + molette**
-  fait défiler, double-clic sur le fond : tout le son. Au plus près, on voit chaque échantillon ;
+  fait défiler, **Fit** (en haut, quand on a zoomé) : tout le son. Au plus près, on voit chaque échantillon ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
   hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est
-  bien sur C. On y règle l'**enveloppe de hauteur** (ligne blanche) : son point de départ (en hauteur :
-  l'écart en demi-tons, **Maj** : demi-tons entiers), son point d'arrivée (en largeur : la durée) et
-  son losange (la courbe). Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, l'écart réglé
-  s'affiche à côté du point, et l'échelle s'agrandit pendant qu'on tire (on voit bien +24 st) ;
+  bien sur C. L'**enveloppe de hauteur** (ligne blanche, en demi-tons autour de la note, ±48) se dessine
+  avec les mêmes gestes. Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, et l'échelle s'agrandit
+  pendant qu'on tire (on voit bien +24 st) ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
+- les enveloppes se règlent **pendant que les notes jouent**, s'annulent (Ctrl/Cmd+Z), et sont gardées dans
+  le projet (chaque son, A et B, a les siennes). Un ancien projet (attaque, decay, sustain, enveloppe de
+  hauteur) est converti en points, à l'identique. Dovaky Beat envoie l'attaque de la piste comme les deux
+  premiers points du volume ;
 - la grille des doubles croches suit le tempo. Un clic sur la forme d'onde ne joue pas le son
-  (▶ en haut pour l'écouter). Pas d'infobulles dans le sampler.
+  (▶ en haut pour l'écouter).
 
-Juste sous la courbe, dans le même bloc, les potards de l'enveloppe : **Start, Attack, Decay, Sustain,
-Release** (vue **Amp**) ; en vue **Pitch** : **Amount** (la note commence plus haut ou plus bas et revient
-à sa hauteur : +12 pour la chute d'une 808, +24 très court pour le claquant d'un kick), **Time** (sa durée)
-et **Glide** (en Mono : une note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans
-relancer le son, comme les « slides » de 808 ; 0 : coupé). À droite, toujours visibles : **Transpose, Fine**,
-puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky Beat) et **Volume** (tout en
-bas : **−inf**, silence). La note racine est C3. Par défaut : pas de decay, sustain 100 % (le son de la piste
-tel quel).
+Juste sous la courbe, dans le même bloc : **Start, Release, Loop, Shapes ▾** (vue **Amp**) ; en vue **Pitch** :
+**Glide** (en Mono : une note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans
+relancer le son, comme les « slides » de 808 ; 0 : coupé), **Loop** et **Shapes ▾**. À droite, toujours
+visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky
+Beat) et **Volume** (tout en bas : **−inf**, silence). La note racine est C3. Par défaut : volume plat à 100 %
+et pas d'enveloppe de hauteur (le son de la piste tel quel).
 
 En bas à droite, trois rangées en un clic : les durées (**1/32, 1/16, 1/8, 1/4, 1/2, Full**), **One-shot /
 Gate** (**Gate** par défaut) et **Mono / Poly**. Pour une durée libre, tire la fin de la courbe (avec **Maj** :
@@ -395,9 +408,9 @@ Source/
   ShapePanel          éditeur de forme (vue classique), forme d'onde à poignées et vignette des pistes
   FxPanel             panneau FX : six emplacements (2 risers, 2 downlifters, 2 impacts), style, frise calée sur la grille
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
-  Sampler/            plugin Dovaky Sampler : moteur (enveloppe, voix, filtre, bruit), parties tonale / bruit (STFT),
+  Sampler/            plugin Dovaky Sampler : moteur (enveloppes libres, voix, filtre, bruit), parties tonale / bruit (STFT),
                       plugin (deux sons A / B, paramètres, choix du son, état avec les sons),
-                      interface (enveloppe réglée sur la courbe, forme d'onde haute définition)
+                      interface (enveloppes libres dessinées sur la courbe, forme d'onde haute définition)
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python

@@ -38,16 +38,27 @@ namespace dovaky::sampler
 
         bool isCurve (EnvelopeView::Handle h)
         {
-            using H = EnvelopeView::Handle;
-            return h == H::attackCurve || h == H::decayCurve || h == H::releaseCurve || h == H::pitchCurve;
+            return h.kind == EnvelopeView::Kind::segment || h.kind == EnvelopeView::Kind::releaseCurve;
         }
+
+        String percentText (float v) { return String (roundToInt (v * 100.0f)) + " %"; }
+
+        String semitoneText (float v)
+        {
+            const bool whole = std::abs (v - std::round (v)) < 0.005f;
+            return (v > 0.0f ? "+" : "") + String (v, whole ? 0 : 2) + " st";
+        }
+
+        /** Les parametres que les lignes et le release reglent (un geste chacun pour l'hote). */
+        const std::array<const char*, 5> lineParams { ids::start, ids::length, ids::lengthMs, ids::release, ids::releaseCurve };
     }
 
-    // ---------------------------------------------------------------- forme d'onde + enveloppe
+    // ---------------------------------------------------------------- forme d'onde + enveloppes
 
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
-        setTooltip (fr ("Mouse wheel: zoom  ·  Shift + wheel: scroll  ·  double-click the background: whole sound"));
+        setTooltip (fr ("Double-click: add a point (on a point: remove it)  ·  drag a diamond: curve  ·  right-click: loop, shapes  ·  "
+                        "Shift: tempo grid  ·  wheel: zoom"));
 
         zeroSnap.setTooltip (fr ("Snap: the start and the end land where the wave crosses zero (no click)"));
         zeroSnap.setClickingTogglesState (true);
@@ -59,9 +70,11 @@ namespace dovaky::sampler
             if (zeroSnap.getToggleState())
                 snapStartToZero();
         };
-        ampButton.setTooltip ("Volume envelope");
+        fitButton.setTooltip ("Zoom out: the whole sound");
+        fitButton.onClick = [this] { zoomToFit(); };
+        ampButton.setTooltip (fr ("Volume envelope: draw it with points (double-click), curve its segments, loop it"));
         pitchButton.setTooltip (fr ("Pitch: the pitch of the sample over time (grey), what the root note plays (colour) "
-                                    "and the pitch envelope (white, drag its points)"));
+                                    "and the pitch envelope (white: points like the volume)"));
         for (auto* b : { &ampButton, &pitchButton })
         {
             b->setRadioGroupId (1);
@@ -73,11 +86,12 @@ namespace dovaky::sampler
         pitchButton.onClick = [this] { setPitchView (true); };
         ampButton.setConnectedEdges (Button::ConnectedOnRight);
         pitchButton.setConnectedEdges (Button::ConnectedOnLeft);
-        for (auto* b : { &zeroSnap, &ampButton, &pitchButton })
+        for (auto* b : { &zeroSnap, &ampButton, &pitchButton, &fitButton })
         {
             b->setWantsKeyboardFocus (false);
             addAndMakeVisible (*b);
         }
+        fitButton.setVisible (false);
         refreshButtons();
     }
 
@@ -85,6 +99,8 @@ namespace dovaky::sampler
     {
         auto top = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
         zeroSnap.setBounds (top.removeFromRight (44));
+        top.removeFromRight (6);
+        fitButton.setBounds (top.removeFromRight (34));
         ampButton.setBounds (top.removeFromLeft (44));
         pitchButton.setBounds (top.removeFromLeft (50));
     }
@@ -94,7 +110,7 @@ namespace dovaky::sampler
         pitchView = on;
         ampButton.setToggleState (! on, dontSendNotification);
         pitchButton.setToggleState (on, dontSendNotification);
-        hover = Handle::none;
+        hover = {};
         repaint();
         if (onViewChanged != nullptr)
             onViewChanged();
@@ -116,7 +132,7 @@ namespace dovaky::sampler
         if (warp.size() < 2 || heard <= 0.0)
             return heard;
         if (heard >= warpLength)
-            return warp.back() + (heard - warpLength);
+            return warp.back() + (heard - warpLength) * tailSpeed;
         const double f = heard / warpLength * (double) (warp.size() - 1);
         const auto i = juce::jmin (warp.size() - 2, (size_t) f);
         return warp[i] + (warp[i + 1] - warp[i]) * (f - (double) i);
@@ -127,7 +143,7 @@ namespace dovaky::sampler
         if (warp.size() < 2 || w <= 0.0)
             return w;
         if (w >= warp.back())
-            return warpLength + (w - warp.back());
+            return warpLength + (w - warp.back()) / juce::jmax (1.0e-6, tailSpeed);
         const auto it = std::upper_bound (warp.begin(), warp.end(), w);
         const auto i = (size_t) juce::jmax<std::ptrdiff_t> (0, (it - warp.begin()) - 1);
         const double span = juce::jmax (1.0e-12, warp[juce::jmin (i + 1, warp.size() - 1)] - warp[i]);
@@ -141,6 +157,7 @@ namespace dovaky::sampler
         {
             shownSample = sample.get();
             zoomStart = zoomLength = 0.0;
+            fitButton.setVisible (false);
         }
         zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
         for (auto* b : { &zeroSnap, &ampButton, &pitchButton })
@@ -153,6 +170,16 @@ namespace dovaky::sampler
     {
         if (auto* p = dynamic_cast<RangedAudioParameter*> (processor.apvts.getParameter (processor.pid (id))))
             p->setValueNotifyingHost (p->convertTo0to1 (p->getNormalisableRange().snapToLegalValue (value)));
+    }
+
+    Envelope EnvelopeView::shownEnvelope() const { return processor.getEnvelope (shownKind()); }
+
+    void EnvelopeView::setShown (const Envelope& e)
+    {
+        processor.setEnvelope (shownKind(), e);
+        repaint();
+        if (onEnvelopeChanged != nullptr)
+            onEnvelopeChanged();
     }
 
     void EnvelopeView::configureVoice() const
@@ -182,33 +209,39 @@ namespace dovaky::sampler
         g.rate = sample->sampleRate;
         g.increment = voice.increment;
         g.start = voice.shape.start;
-        g.attackEnd = voice.shape.fadeIn;
-        g.decayEnd = g.attackEnd + voice.decayLength;
-        g.sustain = (voice.decayLength > 0 || voice.sustain < 1.0f) ? voice.sustain : 1.0f;
-        if (voice.pitchLength > 0 && std::abs (voice.pitchAmount) > 1.0e-6f)
+        if (voice.pitchMoves)
         {
-            // Temps "a vitesse normale" sous l'enveloppe de hauteur (somme des vitesses)
-            constexpr int steps = 256;
-            g.warpLength = voice.pitchLength;
-            g.warp.resize (steps + 1);
-            g.warp[0] = 0.0;
-            const double step = g.warpLength / steps;
-            for (int k = 1; k <= steps; ++k)
+            // Temps "a vitesse normale" sous l'enveloppe de hauteur (somme des vitesses), jusqu'a la fin du sample
+            const double needed = juce::jmax (1.0, (frames - g.start) / g.increment);
+            const auto& env = voice.pitch;
+            const double envEnd = env.hasLoop() ? 1.0e18 : juce::jmax (1.0, env.endMs() * voice.samplesPerMs);
+            const double horizon = juce::jmin (envEnd, needed * 16.0 + 1.0);   // -48 st : 16 fois plus lent
+            constexpr int maxSteps = 4096;
+            const double step = juce::jmax (juce::jmax (1.0, g.rate * 0.0005), horizon / maxSteps);
+            auto speed = [&] (double at) { return std::exp2 ((double) voice.pitchSemitones (at) / 12.0); };
+            g.warp.reserve ((size_t) maxSteps + 2);
+            g.warp.push_back (0.0);
+            double heard = 0.0, w = 0.0, a = speed (0.0);
+            while (heard < horizon && w < needed && (int) g.warp.size() <= maxSteps)
             {
-                const double a = std::exp2 (voice.pitchSemitones ((k - 1) * step) / 12.0), b = std::exp2 (voice.pitchSemitones (k * step - 1.0e-9) / 12.0);
-                g.warp[(size_t) k] = g.warp[(size_t) k - 1] + 0.5 * (a + b) * step;
+                const double b = speed (heard + step);
+                w += 0.5 * (a + b) * step;
+                heard += step;
+                a = b;
+                g.warp.push_back (w);
             }
+            g.warpLength = heard;
+            g.tailSpeed = env.hasLoop() ? a : std::exp2 ((double) env.last().value / 12.0);
         }
         const double remaining = juce::jmax (1.0, g.heardForSource (frames));
         g.hasLength = voice.shape.length >= 0;
         g.end = g.hasLength ? (double) voice.shape.length : remaining;
 
-        // Le release part de la fin de la duree, ou (Gate) du relachement de la note s'il vient avant
+        // Le release part de la fin de la duree ; Gate : la duree est la note (comme une note MIDI de Dovaky Beat)
         if (g.hasLength)
             g.releaseStart = g.end;
         if (s.gate)
         {
-            // Gate : la duree est la note (comme une note MIDI de Dovaky Beat) ; le release part de son relachement
             g.noteOff = g.end;
             g.releaseStart = g.end;
         }
@@ -248,10 +281,12 @@ namespace dovaky::sampler
                 base = notes[notes.size() / 2];
             }
             g.basePitch = base >= 0.0f ? base + s.transpose : g.rootNote;
-            for (float n : { g.basePitch, g.basePitch + s.pitchEnvSemitones })
+            lo = juce::jmin (lo, g.basePitch);
+            hi = juce::jmax (hi, g.basePitch);
+            for (int i = 0; i < s.pitch.count; ++i)
             {
-                lo = juce::jmin (lo, n);
-                hi = juce::jmax (hi, n);
+                lo = juce::jmin (lo, g.basePitch + s.pitch[i].value);
+                hi = juce::jmax (hi, g.basePitch + s.pitch[i].value);
             }
             lo -= 2.0f;
             hi += 2.0f;
@@ -293,53 +328,73 @@ namespace dovaky::sampler
         return v;
     }
 
+    float EnvelopeView::yForValue (const Geometry& g, float value) const
+    {
+        return pitchView ? g.yForNote (g.basePitch + value) : g.yFor (value);
+    }
+
+    float EnvelopeView::valueAtY (const Geometry& g, float y) const
+    {
+        if (pitchView)
+            return juce::jlimit (-SamplerProcessor::maxPitchEnv, SamplerProcessor::maxPitchEnv, g.noteAt (y) - g.basePitch);
+        return g.gainAt (y);
+    }
+
     bool EnvelopeView::isAvailable (const Geometry& g, Handle h) const
     {
         if (voice.sample == nullptr)
             return false;
         auto wide = [&] (double from, double to) { return g.xForHeard (to) - g.xForHeard (from) > 18.0f; };
-        switch (h)
+        switch (h.kind)
         {
-            case Handle::attackCurve:  return wide (0.0, g.attackEnd);
-            case Handle::decayCurve:   return wide (g.attackEnd, g.decayEnd) && g.sustain < 0.98f;
-            case Handle::noteOff:      return false;   // confondu avec la fin (la duree) en Gate
-            case Handle::release:      return g.releaseStart >= 0.0;
-            case Handle::releaseCurve: return g.releaseStart >= 0.0 && wide (g.releaseStart, g.releaseEnd);
-            case Handle::pitchAmount:
-            case Handle::pitchTime:    return pitchView;
-            case Handle::pitchCurve:   return pitchView && std::abs (voice.pitchAmount) > 0.05f && wide (0.0, voice.pitchLength);
-            case Handle::none:         return false;
-            default:                   return true;
+            case Kind::start:
+            case Kind::end:          return true;
+            case Kind::release:      return ! pitchView && g.releaseStart >= 0.0;
+            case Kind::releaseCurve: return ! pitchView && g.releaseStart >= 0.0 && wide (g.releaseStart, g.releaseEnd);
+            case Kind::point:        return h.index >= 0 && h.index < shownEnvelope().count;
+            case Kind::segment:
+            {
+                const auto env = shownEnvelope();
+                if (h.index < 0 || h.index + 1 >= env.count)
+                    return false;
+                const auto& a = env[h.index];
+                const auto& b = env[h.index + 1];
+                return std::abs (a.value - b.value) > (pitchView ? 0.05f : 0.01f) && wide (g.heardForMs (a.ms), g.heardForMs (b.ms));
+            }
+            case Kind::none:
+            default:                 return false;
         }
     }
 
     Point<float> EnvelopeView::handlePosition (const Geometry& g, Handle h) const
     {
         auto onCurve = [&] (double heard) { return Point<float> (g.xForHeard (heard), g.yFor (envelopeAt (g, heard))); };
-        switch (h)
+        switch (h.kind)
         {
-            case Handle::start:        return { g.xForSource (g.start), g.area.getBottom() - 9.0f };
-            case Handle::attack:       return onCurve (juce::jmax (0.0, g.attackEnd - 1.0));
-            case Handle::attackCurve:  return onCurve (g.attackEnd * 0.5);
-            case Handle::decay:        return { g.xForHeard (g.decayEnd), g.yFor (g.sustain) };
-            case Handle::decayCurve:
-                // Au milieu de la partie entendue du decay (avant le release)
-                return onCurve ((g.attackEnd + juce::jmin (g.decayEnd, g.releaseStart > g.attackEnd ? g.releaseStart : g.decayEnd)) * 0.5);
-            case Handle::end:
+            case Kind::start:        return { g.xForSource (g.start), g.area.getBottom() - 9.0f };
+            case Kind::end:
                 // Gate : le note off est un point sur la courbe, la ou le release commence ; One-shot : la ligne de fin
-                return g.noteOff >= 0.0 ? onCurve (juce::jmax (0.0, g.end - 1.0)) : Point<float> (g.xForHeard (g.end), g.area.getBottom() - 9.0f);
-            case Handle::noteOff:      return { g.xForHeard (g.noteOff), g.area.getY() + 9.0f };
-            case Handle::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
-            case Handle::releaseCurve: return onCurve ((g.releaseStart + g.releaseEnd) * 0.5);
-            case Handle::pitchAmount:  return { g.xForHeard (0.0), g.yForNote (g.basePitch + voice.pitchAmount) };
-            case Handle::pitchTime:    return { g.xForHeard (voice.pitchLength), g.yForNote (g.basePitch) };
-            case Handle::pitchCurve:
+                return g.noteOff >= 0.0 && ! pitchView ? onCurve (juce::jmax (0.0, g.end - 1.0))
+                                                      : Point<float> (g.xForHeard (g.end), g.area.getBottom() - 9.0f);
+            case Kind::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
+            case Kind::releaseCurve: return onCurve ((g.releaseStart + g.releaseEnd) * 0.5);
+            case Kind::point:
             {
-                const double at = voice.pitchLength * 0.5;
-                return { g.xForHeard (at), g.yForNote (g.basePitch + voice.pitchSemitones (at)) };
+                const auto env = shownEnvelope();
+                if (h.index < 0 || h.index >= env.count)
+                    return {};
+                return { g.xForHeard (g.heardForMs (env[h.index].ms)), yForValue (g, env[h.index].value) };
             }
-            case Handle::none:
-            default:                   return {};
+            case Kind::segment:
+            {
+                const auto env = shownEnvelope();
+                if (h.index < 0 || h.index + 1 >= env.count)
+                    return {};
+                const double mid = g.heardForMs ((env[h.index].ms + env[h.index + 1].ms) * 0.5);
+                return { g.xForHeard (mid), yForValue (g, env.valueAt (mid, g.rate * 0.001)) };
+            }
+            case Kind::none:
+            default:                 return {};
         }
     }
 
@@ -347,58 +402,70 @@ namespace dovaky::sampler
     {
         const auto g = computeGeometry();
         if (voice.sample == nullptr || ! g.area.expanded (8.0f).contains (p))
-            return Handle::none;
-        // Les losanges d'abord (petits), puis les points, puis les lignes (debut, fin, note d'exemple)
-        const bool gateMode = g.noteOff >= 0.0;
-        const auto points = pitchView ? std::initializer_list<Handle> { Handle::pitchCurve, Handle::pitchAmount, Handle::pitchTime }
-                                      : std::initializer_list<Handle> { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve,
-                                                                        Handle::end, Handle::attack, Handle::decay, Handle::release };
-        for (auto h : points)
-            if ((h != Handle::end || gateMode) && isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
-                return h;
-        for (auto h : { Handle::start, Handle::end })
-            if ((h != Handle::end || ! gateMode) && isAvailable (g, h)
-                && std::abs (handlePosition (g, h).x - p.x) <= lineGrab && g.area.expanded (0.0f, 6.0f).contains (p))
-                return h;
-        return Handle::none;
-    }
-
-    const char* EnvelopeView::curveParam (Handle h)
-    {
-        switch (h)
+            return {};
+        // Le plus proche des points et losanges (enveloppe, release, note off), puis les lignes (debut, fin)
+        const auto env = shownEnvelope();
+        const bool gateMode = g.noteOff >= 0.0 && ! pitchView;
+        Handle best;
+        float bestDistance = pointGrab;
+        auto consider = [&] (Handle h)
         {
-            case Handle::attackCurve:  return ids::attackCurve;
-            case Handle::decayCurve:   return ids::decayCurve;
-            case Handle::releaseCurve: return ids::releaseCurve;
-            case Handle::pitchCurve:   return ids::pitchCurve;
-            default:                   return nullptr;
+            if (! isAvailable (g, h))
+                return;
+            const float d = handlePosition (g, h).getDistanceFrom (p);
+            if (d <= bestDistance)
+            {
+                best = h;
+                bestDistance = d;
+            }
+        };
+        for (int i = 0; i < env.count; ++i)
+        {
+            consider (Handle::point (i));
+            consider (Handle::segment (i));
         }
+        consider (handle (Kind::release));
+        consider (handle (Kind::releaseCurve));
+        if (gateMode)
+            consider (handle (Kind::end));
+        if (best.kind != Kind::none)
+            return best;
+        for (auto k : { Kind::start, Kind::end })
+            if ((k != Kind::end || ! gateMode) && std::abs (handlePosition (g, handle (k)).x - p.x) <= lineGrab
+                && g.area.expanded (0.0f, 6.0f).contains (p))
+                return handle (k);
+        return {};
     }
 
     String EnvelopeView::describe (Handle h) const
     {
-        switch (h)
+        switch (h.kind)
         {
-            case Handle::start:   return "Start " + msText (param (ids::start)) + (processor.isZeroSnap() ? fr ("  (snap)") : String());
-            case Handle::attack:  return "Attack " + msText (param (ids::attack));
-            case Handle::decay:   return "Decay " + msText (param (ids::decay)) + fr ("  ·  Sustain ") + String (roundToInt (param (ids::sustain))) + " %";
-            case Handle::end:
+            case Kind::start:   return "Start " + msText (param (ids::start)) + (processor.isZeroSnap() ? fr ("  (snap)") : String());
+            case Kind::end:
             {
                 const int choice = roundToInt (param (ids::length));
                 return (param (ids::mode) > 0.5f ? "Note off " : "Length ") + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
                        + fr ("   (Shift: note values)");
             }
-            case Handle::release: return "Release " + msText (param (ids::release));
-            case Handle::pitchAmount:
+            case Kind::release:      return "Release " + msText (param (ids::release));
+            case Kind::releaseCurve: return "Release curve " + curveText (param (ids::releaseCurve));
+            case Kind::point:
             {
-                const float v = param (ids::pitchEnv);
-                return fr ("Pitch envelope ") + (v > 0.0f ? "+" : "") + String (v, 1) + fr (" st   (Shift: semitones)");
+                const auto env = shownEnvelope();
+                if (h.index < 0 || h.index >= env.count)
+                    return {};
+                const auto& pt = env[h.index];
+                return "Point " + String (h.index + 1) + fr ("  ·  ") + msText (pt.ms) + fr ("  ·  ")
+                       + (pitchView ? semitoneText (pt.value) : percentText (pt.value)) + fr ("   (Shift: grid)");
             }
-            case Handle::pitchTime: return fr ("Pitch envelope time ") + msText (param (ids::pitchTime));
-            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve: case Handle::pitchCurve:
-                return "Curve " + curveText (param (curveParam (h)));
-            case Handle::none:
-            default:              return {};
+            case Kind::segment:
+            {
+                const auto env = shownEnvelope();
+                return h.index >= 0 && h.index < env.count ? "Curve " + curveText (env[h.index].curve * 100.0f) : String();
+            }
+            case Kind::none:
+            default:            return {};
         }
     }
 
@@ -408,6 +475,13 @@ namespace dovaky::sampler
         if (! processor.isZeroSnap() || sample == nullptr)
             return sourcePos;
         return nearestZeroCrossing (*sample, sourcePos, zeroSnapReachMs * 0.001 * sample->sampleRate);
+    }
+
+    double EnvelopeView::snapHeardToGrid (const Geometry& g, double heard) const
+    {
+        // La grille dessinee : les doubles croches au tempo
+        const double sixteenth = 60.0 / jmax (1.0, processor.getBpm()) / 4.0 * g.rate;
+        return jmax (0.0, std::round (heard / sixteenth) * sixteenth);
     }
 
     void EnvelopeView::snapStartToZero()
@@ -434,19 +508,12 @@ namespace dovaky::sampler
             return;
         const double heard = g.heardAt (p.x);
         auto toMs = [&] (double samples) { return (float) (samples / g.rate * 1000.0); };
-        switch (h)
+        switch (h.kind)
         {
-            case Handle::start:
+            case Kind::start:
                 setParam (ids::start, toMs (juce::jmax (0.0, snapSource (juce::jmax (0.0, g.sourceAt (p.x))))));
                 break;
-            case Handle::attack:
-                setParam (ids::attack, toMs (juce::jmax (0.0, heard)));
-                break;
-            case Handle::decay:
-                setParam (ids::decay, toMs (juce::jmax (0.0, heard - g.attackEnd)));
-                setParam (ids::sustain, g.gainAt (p.y) * 100.0f);
-                break;
-            case Handle::end:
+            case Kind::end:
             {
                 if (snap)
                 {
@@ -467,33 +534,241 @@ namespace dovaky::sampler
                 }
                 break;
             }
-            case Handle::release:
+            case Kind::release:
                 setParam (ids::release, juce::jmax (1.0f, toMs (heard - g.releaseStart)));
                 break;
-            case Handle::pitchAmount:
+            case Kind::releaseCurve:
             {
-                float amount = g.noteAt (p.y) - g.basePitch;
-                if (snap)
-                    amount = (float) roundToInt (amount);
-                setParam (ids::pitchEnv, juce::jlimit (-48.0f, 48.0f, amount));
-                break;
-            }
-            case Handle::pitchTime:
-                setParam (ids::pitchTime, juce::jmax (1.0f, toMs (heard)));
-                break;
-            case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve: case Handle::pitchCurve:
-            {
-                // Vers le haut : la courbe se bombe (monte vite / reste haut plus longtemps)
+                // Vers le haut : la courbe se bombe (reste haut plus longtemps)
                 const float centre = handlePosition (g, h).y;
-                setParam (curveParam (h), juce::jlimit (-100.0f, 100.0f, param (curveParam (h)) + (centre - p.y) * 0.9f));
+                setParam (ids::releaseCurve, juce::jlimit (-100.0f, 100.0f, param (ids::releaseCurve) + (centre - p.y) * 0.9f));
                 break;
             }
-            case Handle::none:
+            case Kind::point:
+            {
+                auto env = shownEnvelope();
+                if (h.index < 0 || h.index >= env.count)
+                    break;
+                auto& pt = env[h.index];
+                if (h.index > 0)
+                {
+                    // Le temps reste entre les points voisins ; le premier point reste au debut de la note
+                    const double at = snap ? snapHeardToGrid (g, juce::jmax (0.0, heard)) : juce::jmax (0.0, heard);
+                    const double next = h.index + 1 < env.count ? env[h.index + 1].ms : 600000.0;
+                    pt.ms = juce::jlimit (env[h.index - 1].ms, next, g.msForHeard (at));
+                }
+                float v = valueAtY (g, p.y);
+                if (snap && pitchView)
+                    v = std::round (v);
+                pt.value = v;
+                setShown (env);
+                break;
+            }
+            case Kind::segment:
+            {
+                auto env = shownEnvelope();
+                if (h.index < 0 || h.index + 1 >= env.count)
+                    break;
+                const float centre = handlePosition (g, h).y;
+                env[h.index].curve = juce::jlimit (-1.0f, 1.0f, env[h.index].curve + (centre - p.y) * 0.009f);
+                setShown (env);
+                break;
+            }
+            case Kind::none:
             default:
                 break;
         }
         dragText = describe (h);
         repaint();
+    }
+
+    int EnvelopeView::addPoint (Point<float> p, bool snap)
+    {
+        const auto g = computeGeometry();
+        if (voice.sample == nullptr)
+            return -1;
+        auto env = shownEnvelope();
+        const double heard = juce::jmax (0.0, g.heardAt (p.x));
+        const double at = snap ? snapHeardToGrid (g, heard) : heard;
+        float v = valueAtY (g, p.y);
+        if (snap && pitchView)
+            v = std::round (v);
+        const int index = env.insert (g.msForHeard (at), v);
+        if (index < 0)
+        {
+            dragText = "No more room: " + String (Envelope::maxPoints) + " points at most";
+            repaint();
+            return -1;
+        }
+        setShown (env);
+        dragText = describe (Handle::point (index));
+        return index;
+    }
+
+    void EnvelopeView::removePoint (int index)
+    {
+        auto env = shownEnvelope();
+        if (index <= 0 || index >= env.count)
+            return;
+        env.remove (index);
+        setShown (env);
+    }
+
+    void EnvelopeView::setLoop (int fromPoint)
+    {
+        auto env = shownEnvelope();
+        if (fromPoint < 0 || env.count < 2)
+            env.loop = false;
+        else
+        {
+            env.loop = true;
+            env.loopStart = juce::jlimit (0, env.count - 2, fromPoint);
+        }
+        setShown (env);
+    }
+
+    void EnvelopeView::toggleLoop()
+    {
+        const auto env = shownEnvelope();
+        setLoop (env.loop ? -1 : env.loopStart);
+    }
+
+    bool EnvelopeView::isLooping() const { return shownEnvelope().hasLoop(); }
+
+    juce::StringArray EnvelopeView::shapeNames() const
+    {
+        if (pitchView)
+            return { "Flat", "808 drop", "Kick punch", "Rise +12", "Vibrato", "Wobble 1/8" };
+        return { "Flat", "Pluck", "Swell", "Decay 1/4", "Gate 1/16", "Sidechain 1/4", "Trance gate 1/16" };
+    }
+
+    void EnvelopeView::applyShape (int index)
+    {
+        const double quarter = 60000.0 / jmax (1.0, processor.getBpm()), sixteenth = quarter / 4.0;
+        Envelope e;
+        e.count = 0;
+        auto add = [&e] (double ms, float value, float curve = 0.0f)
+        {
+            if (e.count > 0 && std::abs (e[e.count - 1].ms - ms) < 1.0e-9 && std::abs (e[e.count - 1].value - value) < 1.0e-6f)
+                return;   // le meme point
+            if (e.count < Envelope::maxPoints)
+                e[e.count++] = { ms, value, curve };
+        };
+        auto loopFrom = [&e] (int i) { e.loop = true; e.loopStart = i; };
+        if (pitchView)
+        {
+            switch (index)
+            {
+                case 1:  add (0.0, 12.0f, -0.5f); add (150.0, 0.0f); break;                       // 808 drop
+                case 2:  add (0.0, 24.0f, -0.7f); add (35.0, 0.0f); break;                        // kick punch
+                case 3:  add (0.0, 0.0f, -0.3f); add (1000.0, 12.0f); break;                      // rise
+                case 4:                                                                             // vibrato (apres 250 ms)
+                {
+                    const double period = 170.0;
+                    add (0.0, 0.0f); add (250.0, 0.0f, 0.5f); add (250.0 + period * 0.25, 0.35f, 0.0f);
+                    add (250.0 + period * 0.75, -0.35f, -0.5f); add (250.0 + period, 0.0f);
+                    loopFrom (1);
+                    break;
+                }
+                case 5:                                                                             // wobble
+                    add (0.0, 0.0f, -0.4f); add (quarter * 0.25, -5.0f, 0.4f); add (quarter * 0.5, 0.0f);
+                    loopFrom (0);
+                    break;
+                default: add (0.0, 0.0f); break;
+            }
+        }
+        else
+        {
+            switch (index)
+            {
+                case 1:  add (0.0, 0.0f); add (2.0, 1.0f, -0.7f); add (350.0, 0.0f); break;         // pluck
+                case 2:  add (0.0, 0.0f, -0.4f); add (700.0, 1.0f); break;                         // swell
+                case 3:  add (0.0, 1.0f, -0.3f); add (quarter, 0.0f); break;                       // decay sur une noire
+                case 4:                                                                             // gate : une double sur deux
+                    add (0.0, 0.0f); add (1.5, 1.0f); add (sixteenth - 1.5, 1.0f); add (sixteenth, 0.0f); add (2.0 * sixteenth, 0.0f);
+                    loopFrom (0);
+                    break;
+                case 5:                                                                             // sidechain a la noire
+                    add (0.0, 1.0f); add (3.0, 0.0f, 0.6f); add (quarter * 0.55, 1.0f); add (quarter, 1.0f);
+                    loopFrom (0);
+                    break;
+                case 6:                                                                             // trance gate sur une blanche
+                {
+                    const bool pattern[] = { true, true, false, true, true, false, true, false };
+                    for (int k = 0; k < 8; ++k)
+                        if (pattern[k])
+                        {
+                            const double t = k * sixteenth;
+                            add (t, 0.0f); add (t + 1.5, 1.0f); add (t + sixteenth - 1.5, 1.0f); add (t + sixteenth, 0.0f);
+                        }
+                    add (8.0 * sixteenth, 0.0f);
+                    loopFrom (0);
+                    break;
+                }
+                default: add (0.0, 1.0f); break;
+            }
+        }
+        setShown (e);
+    }
+
+    void EnvelopeView::showShapesMenu (Component* target)
+    {
+        PopupMenu m;
+        const auto names = shapeNames();
+        for (int i = 0; i < names.size(); ++i)
+            m.addItem (i + 1, names[i]);
+        SafePointer<EnvelopeView> self (this);
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (target), [self] (int result)
+        {
+            if (self != nullptr && result > 0)
+                self->applyShape (result - 1);
+        });
+    }
+
+    void EnvelopeView::showMenu (const MouseEvent& e)
+    {
+        const auto h = handleAt (e.position);
+        const auto env = shownEnvelope();
+        const auto at = e.position;
+        PopupMenu m, shapes;
+        if (h.kind == Kind::point)
+        {
+            m.addItem (1, "Delete point", h.index > 0);
+            m.addItem (2, "Loop from this point", h.index < env.count - 1, env.hasLoop() && env.loopStart == h.index);
+        }
+        else if (h.kind == Kind::segment)
+            m.addItem (3, "Straight curve");
+        else
+            m.addItem (4, "Add a point here");
+        m.addSeparator();
+        m.addItem (5, "Loop", env.count >= 2, env.hasLoop());
+        const auto names = shapeNames();
+        for (int i = 0; i < names.size(); ++i)
+            shapes.addItem (100 + i, names[i]);
+        m.addSubMenu ("Shapes", shapes);
+        m.addItem (6, "Reset (flat)");
+        if (isZoomed())
+            m.addItem (7, "Zoom: whole sound");
+        SafePointer<EnvelopeView> self (this);
+        m.showMenuAsync (PopupMenu::Options().withMousePosition(), [self, h, at] (int result)
+        {
+            if (self == nullptr || result <= 0)
+                return;
+            auto copy = self->shownEnvelope();
+            switch (result)
+            {
+                case 1: self->removePoint (h.index); break;
+                case 2: self->setLoop (h.index); break;
+                case 3: if (h.index >= 0 && h.index < copy.count) { copy[h.index].curve = 0.0f; self->setShown (copy); } break;
+                case 4: self->addPoint (at); break;
+                case 5: self->toggleLoop(); break;
+                case 6: self->applyShape (0); break;
+                case 7: self->zoomToFit(); break;
+                default: if (result >= 100) self->applyShape (result - 100); break;
+            }
+            self->dragText = {};
+            self->repaint();
+        });
     }
 
     void EnvelopeView::zoomBy (double factor, float x)
@@ -512,6 +787,7 @@ namespace dovaky::sampler
         }
         const double fraction = (anchor - g.viewStart) / g.viewLength;   // le point sous la souris ne bouge pas
         zoomLength = length;
+        fitButton.setVisible (true);
         zoomStart = juce::jlimit (0.0, juce::jmax (0.0, extent - length), anchor - fraction * length);
         repaint();
     }
@@ -546,27 +822,32 @@ namespace dovaky::sampler
         if (h != hover)
         {
             hover = h;
-            setMouseCursor (h == Handle::none ? MouseCursor::IBeamCursor
-                            : isCurve (h)     ? MouseCursor::UpDownResizeCursor
-                            : (h == Handle::decay) ? MouseCursor::DraggingHandCursor
-                                                   : MouseCursor::LeftRightResizeCursor);
+            setMouseCursor (h.kind == Kind::none ? MouseCursor::IBeamCursor
+                            : isCurve (h)        ? MouseCursor::UpDownResizeCursor
+                            : h.kind == Kind::point ? (h.index == 0 ? MouseCursor::UpDownResizeCursor : MouseCursor::DraggingHandCursor)
+                                                    : MouseCursor::LeftRightResizeCursor);
             repaint();
         }
     }
 
     void EnvelopeView::mouseExit (const MouseEvent&)
     {
-        if (hover != Handle::none)
+        if (hover.kind != Kind::none)
         {
-            hover = Handle::none;
+            hover = {};
             repaint();
         }
     }
 
     void EnvelopeView::mouseDown (const MouseEvent& e)
     {
+        if (e.mods.isPopupMenu())
+        {
+            showMenu (e);
+            return;
+        }
         dragging = handleAt (e.position);
-        if (dragging == Handle::none)
+        if (dragging.kind == Kind::none)
         {
             // Dans le vide : on selectionne une zone (debut -> fin / note off) ; un simple clic ne joue rien
             const auto g = computeGeometry();
@@ -582,10 +863,14 @@ namespace dovaky::sampler
             frozenPitchLow = g.pitchLow;
             frozenPitchHigh = g.pitchHigh;
         }
-        if (auto* id = curveParam (dragging))
-            curveAtDown = param (id);
-        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
+        if (dragging.kind == Kind::segment)
+        {
+            const auto env = shownEnvelope();
+            curveAtDown = dragging.index < env.count ? env[dragging.index].curve : 0.0f;
+        }
+        else if (dragging.kind == Kind::releaseCurve)
+            curveAtDown = param (ids::releaseCurve) / 100.0f;
+        for (auto* id : lineParams)
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->beginChangeGesture();
         dragText = describe (dragging);
@@ -600,8 +885,8 @@ namespace dovaky::sampler
         const float lo = jlimit (g.area.getX(), g.area.getRight(), jmin (selectFrom, selectTo));
         const float hi = jlimit (g.area.getX(), g.area.getRight(), jmax (selectFrom, selectTo));
         setParam (ids::start, (float) (jmax (0.0, snapSource (jmax (0.0, g.sourceAt (lo)))) / g.rate * 1000.0));
-        dragHandleTo (Handle::end, { hi, g.area.getCentreY() }, noteValues);   // relu avec le nouveau debut
-        const auto start = describe (Handle::start);
+        dragHandleTo (handle (Kind::end), { hi, g.area.getCentreY() }, noteValues);   // relu avec le nouveau debut
+        const auto start = describe (handle (Kind::start));
         dragText = start + "   " + dragText;
     }
 
@@ -620,11 +905,24 @@ namespace dovaky::sampler
             repaint();
             return;
         }
-        if (dragging == Handle::none)
+        if (dragging.kind == Kind::none)
             return;
-        if (auto* id = curveParam (dragging))
+        const float curve = jlimit (-1.0f, 1.0f, curveAtDown - (float) e.getDistanceFromDragStartY() * 0.009f);
+        if (dragging.kind == Kind::segment)
         {
-            setParam (id, jlimit (-100.0f, 100.0f, curveAtDown - (float) e.getDistanceFromDragStartY() * 0.9f));
+            auto env = shownEnvelope();
+            if (dragging.index >= 0 && dragging.index < env.count)
+            {
+                env[dragging.index].curve = curve;
+                setShown (env);
+            }
+            dragText = describe (dragging);
+            repaint();
+            return;
+        }
+        if (dragging.kind == Kind::releaseCurve)
+        {
+            setParam (ids::releaseCurve, curve * 100.0f);
             dragText = describe (dragging);
             repaint();
             return;
@@ -645,13 +943,12 @@ namespace dovaky::sampler
             repaint();
             return;
         }
-        if (dragging == Handle::none)
+        if (dragging.kind == Kind::none)
             return;
-        for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
+        for (auto* id : lineParams)
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->endChangeGesture();
-        dragging = Handle::none;
+        dragging = {};
         frozenPitchLow = frozenPitchHigh = 0.0f;
         dragText = {};
         repaint();
@@ -659,15 +956,31 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseDoubleClick (const MouseEvent& e)
     {
+        if (e.mods.isPopupMenu())
+            return;
         const auto h = handleAt (e.position);
-        if (auto* id = curveParam (h))
+        if (h.kind == Kind::segment)
         {
-            setParam (id, 0.0f);   // droite
+            auto env = shownEnvelope();
+            if (h.index < env.count)
+            {
+                env[h.index].curve = 0.0f;   // droit
+                setShown (env);
+            }
+        }
+        else if (h.kind == Kind::releaseCurve)
+        {
+            setParam (ids::releaseCurve, 0.0f);
             repaint();
         }
-        else if (h == Handle::none && isZoomed())
+        else if (h.kind == Kind::point)
         {
-            zoomToFit();
+            removePoint (h.index);
+        }
+        else if (h.kind == Kind::none && computeGeometry().area.contains (e.position))
+        {
+            addPoint (e.position, e.mods.isShiftDown());
+            dragText = {};
         }
     }
 
@@ -796,34 +1109,6 @@ namespace dovaky::sampler
         g.strokePath (heard, PathStrokeType (1.5f));
     }
 
-    void EnvelopeView::paintHandles (Graphics& g, const Geometry& geo, std::initializer_list<Handle> points,
-                                     std::initializer_list<Handle> curves) const
-    {
-        const auto accent = processor.getColour();
-        for (auto h : points)
-            if (isAvailable (geo, h))
-            {
-                const auto p = handlePosition (geo, h);
-                const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
-                g.setColour (colours::background);
-                g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
-                g.setColour (h == Handle::release || h == Handle::pitchTime ? colours::text : accent);
-                g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
-            }
-        for (auto h : curves)
-            if (isAvailable (geo, h))
-            {
-                const auto p = handlePosition (geo, h);
-                const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
-                Path d;
-                d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
-                g.setColour (colours::background);
-                g.fillPath (d);
-                g.setColour (colours::text);
-                g.strokePath (d, PathStrokeType (1.4f));
-            }
-    }
-
     void EnvelopeView::paintPitch (Graphics& g, const Geometry& geo) const
     {
         const auto accent = processor.getColour();
@@ -921,21 +1206,53 @@ namespace dovaky::sampler
             env.lineTo (x, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (x)))));
         g.setColour (colours::text.withAlpha (0.92f));
         g.strokePath (env, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
-        if (std::abs (s.pitchEnvSemitones) > 0.005f)
-        {
-            // L'ecart au depart de l'enveloppe, ecrit a cote de son point
-            const float y = geo.yForNote (geo.basePitch + s.pitchEnvSemitones);
-            g.setColour (colours::text);
-            g.setFont (FontOptions (11.0f, Font::bold));
-            g.drawText ((s.pitchEnvSemitones > 0.0f ? "+" : "") + String (s.pitchEnvSemitones, 2) + " st",
-                        Rectangle<float> (startX + 10.0f, jlimit (area.getY(), area.getBottom() - 14.0f, y - 18.0f), 80.0f, 14.0f),
-                        Justification::centredLeft);
-        }
         if (points.empty() || std::none_of (points.begin(), points.end(), [] (const PitchPoint& p) { return p.note >= 0.0f; }))
         {
             g.setColour (colours::textDim);
             g.setFont (FontOptions (13.0f));
             g.drawText (fr ("No clear pitch in this sound (noise, hit…)"), area.reduced (20.0f).withHeight (24.0f), Justification::centred);
+        }
+    }
+
+    void EnvelopeView::paintDot (Graphics& g, Point<float> p, Colour c, bool big) const
+    {
+        const float r = big ? handleRadius + 1.5f : handleRadius;
+        g.setColour (colours::background);
+        g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
+        g.setColour (c);
+        g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
+    }
+
+    void EnvelopeView::paintEnvelopeHandles (Graphics& g, const Geometry& geo) const
+    {
+        const auto accent = processor.getColour();
+        const auto env = shownEnvelope();
+        auto diamond = [&] (Handle h)
+        {
+            if (! isAvailable (geo, h))
+                return;
+            const auto p = handlePosition (geo, h);
+            const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
+            Path d;
+            d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
+            g.setColour (colours::background);
+            g.fillPath (d);
+            g.setColour (colours::text);
+            g.strokePath (d, PathStrokeType (1.4f));
+        };
+        for (int i = 0; i + 1 < env.count; ++i)
+            diamond (Handle::segment (i));
+        for (int i = 0; i < env.count; ++i)
+        {
+            const auto h = Handle::point (i);
+            paintDot (g, handlePosition (geo, h), accent, hover == h || dragging == h);
+        }
+        if (! pitchView)
+        {
+            diamond (handle (Kind::releaseCurve));
+            const auto release = handle (Kind::release);
+            if (isAvailable (geo, release))
+                paintDot (g, handlePosition (geo, release), colours::text, hover == release || dragging == release);
         }
     }
 
@@ -959,6 +1276,7 @@ namespace dovaky::sampler
         const auto& area = geo.area;
         const float scale = jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
         const bool gateMode = geo.noteOff >= 0.0;
+        const auto env = shownEnvelope();
 
         {
             // Tout ce qui suit la forme d'onde reste dans la zone (zoom)
@@ -977,17 +1295,17 @@ namespace dovaky::sampler
                     g.fillRect (x, area.getY(), 1.0f, area.getHeight());
                 }
 
+            const float startX = geo.xForSource (geo.start);
             {
                 Graphics::ScopedSaveState waveClip (g);
                 g.reduceClipRegion (area.toNearestInt());
-            {
-                // Le son joue : avec les reglages des parties tonale / bruit
-                const auto played = processor.getPlayedSample();
-                paintWave (g, geo, played != nullptr ? *played : *sample, scale);
-            }
+                {
+                    // Le son joue : avec les reglages des parties tonale / bruit
+                    const auto played = processor.getPlayedSample();
+                    paintWave (g, geo, played != nullptr ? *played : *sample, scale);
+                }
 
                 // Avant le debut : en retrait
-                const float startX = geo.xForSource (geo.start);
                 if (startX > area.getX())
                 {
                     g.setColour (colours::panel.withAlpha (0.55f));
@@ -1003,7 +1321,7 @@ namespace dovaky::sampler
                 }
                 else
                 {
-                    // L'enveloppe de volume
+                    // L'enveloppe de volume (avec le release)
                     Path curve;
                     const float from = jmax (startX, area.getX());
                     curve.startNewSubPath (from, startX >= area.getX() ? area.getBottom() : geo.yFor (envelopeAt (geo, geo.heardAt (from))));
@@ -1019,17 +1337,19 @@ namespace dovaky::sampler
                     g.setColour (colours::text.withAlpha (0.92f));
                     g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
 
-                    // Note relachee avant la fin du decay : le reste du decay (jamais atteint) en pointilles
-                    // jusqu'au point decay / sustain, qui ne reste pas seul dans le vide
-                    if (geo.releaseStart >= 0.0 && geo.releaseStart < geo.decayEnd)
+                    // Note relachee avant le dernier point : le reste de l'enveloppe (jamais atteint) en pointilles,
+                    // pour que ses points ne restent pas seuls dans le vide
+                    const double lastHeard = geo.heardForMs (env.endMs());
+                    if (geo.releaseStart >= 0.0 && geo.releaseStart < lastHeard)
                     {
                         Path rest;
                         const float x0 = jmax (area.getX(), geo.xForHeard (geo.releaseStart));
-                        const float x1 = jmin (area.getRight(), geo.xForHeard (geo.decayEnd));
-                        rest.startNewSubPath (x0, geo.yFor (jmax (0.0f, voice.shapeGain ((int) geo.heardAt (x0)))));
+                        const float x1 = jmin (area.getRight(), geo.xForHeard (lastHeard));
+                        auto y = [&] (float x) { return geo.yFor (jmax (0.0f, voice.amp.valueAt (geo.heardAt (x), voice.samplesPerMs))); };
+                        rest.startNewSubPath (x0, y (x0));
                         for (float x = x0 + step; x < x1; x += step)
-                            rest.lineTo (x, geo.yFor (jmax (0.0f, voice.shapeGain ((int) geo.heardAt (x)))));
-                        rest.lineTo (x1, geo.yFor (geo.sustain));
+                            rest.lineTo (x, y (x));
+                        rest.lineTo (x1, geo.yFor (env.last().value));
                         Path dashedRest;
                         const float dashes[] = { 3.0f, 3.0f };
                         PathStrokeType (1.2f).createDashedStroke (dashedRest, rest, dashes, 2);
@@ -1037,11 +1357,26 @@ namespace dovaky::sampler
                         g.fillPath (dashedRest);
                     }
                 }
+                // La boucle de l'enveloppe : la partie qui se repete
+                if (env.hasLoop())
+                {
+                    const float x0 = geo.xForHeard (geo.heardForMs (env[env.loopStart].ms));
+                    const float x1 = geo.xForHeard (geo.heardForMs (env.endMs()));
+                    g.setColour (Colours::white.withAlpha (0.05f));
+                    g.fillRect (Rectangle<float>::leftTopRightBottom (x0, area.getY(), x1, area.getBottom()));
+                    const float dashes[] = { 3.0f, 3.0f };
+                    g.setColour (colours::text.withAlpha (0.45f));
+                    for (float x : { x0, x1 })
+                        g.drawDashedLine (Line<float> (x, area.getY(), x, area.getBottom()), dashes, 2, 1.0f);
+                    g.setFont (FontOptions (10.5f));
+                    g.drawText (fr ("loop ↻"), Rectangle<float> (x0 + 8.0f, area.getY() + 2.0f, 60.0f, 12.0f), Justification::centredLeft);
+                }
             }
 
-            // Lignes : debut, fin, note d'exemple (Gate)
-            auto vline = [&] (Handle h, Colour c, bool dashed)
+            // Lignes : debut, fin (One-shot)
+            auto vline = [&] (Kind k, Colour c, bool dashed)
             {
+                const auto h = handle (k);
                 const float x = handlePosition (geo, h).x;
                 g.setColour (c.withAlpha (hover == h || dragging == h ? 1.0f : 0.75f));
                 if (dashed)
@@ -1056,9 +1391,9 @@ namespace dovaky::sampler
                 auto grip = Rectangle<float> (9.0f, 16.0f).withCentre (handlePosition (geo, h));
                 g.fillRoundedRectangle (grip, 3.0f);
             };
-            vline (Handle::start, accent, false);
-            if (! gateMode)
-                vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
+            vline (Kind::start, accent, false);
+            if (! gateMode || pitchView)
+                vline (Kind::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
 
             if (selecting && std::abs (selectTo - selectFrom) >= 4.0f)
             {
@@ -1069,28 +1404,20 @@ namespace dovaky::sampler
             }
 
             // Points et losanges
-            if (pitchView)
-                paintHandles (g, geo, { Handle::pitchAmount, Handle::pitchTime }, { Handle::pitchCurve });
-            else
+            paintEnvelopeHandles (g, geo);
+            if (gateMode && ! pitchView)
             {
-                paintHandles (g, geo, { Handle::attack, Handle::decay, Handle::release },
-                              { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve });
-                if (gateMode)
-                {
-                    // Gate : le note off (la fin de la duree), un point blanc sur la courbe
-                    const auto p = handlePosition (geo, Handle::end);
-                    const float r = hover == Handle::end || dragging == Handle::end ? handleRadius + 1.5f : handleRadius;
-                    g.setColour (colours::background);
-                    g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
-                    g.setColour (colours::text);
-                    g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
-                    const auto label = Rectangle<float> (p.x + r + 3.0f, p.y - r - 15.0f, 48.0f, 15.0f);
-                    g.setColour (colours::background.withAlpha (0.85f));
-                    g.fillRoundedRectangle (label, 4.0f);
-                    g.setColour (colours::text);
-                    g.setFont (FontOptions (11.0f));
-                    g.drawText ("note off", label, Justification::centred);
-                }
+                // Gate : le note off (la fin de la duree), un point blanc sur la courbe
+                const auto h = handle (Kind::end);
+                const auto p = handlePosition (geo, h);
+                const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
+                paintDot (g, p, colours::text, hover == h || dragging == h);
+                const auto label = Rectangle<float> (p.x + r + 3.0f, p.y - r - 15.0f, 48.0f, 15.0f);
+                g.setColour (colours::background.withAlpha (0.85f));
+                g.fillRoundedRectangle (label, 4.0f);
+                g.setColour (colours::text);
+                g.setFont (FontOptions (11.0f));
+                g.drawText ("note off", label, Justification::centred);
             }
 
             // Voix qui jouent
@@ -1100,13 +1427,16 @@ namespace dovaky::sampler
                     g.fillRect (geo.xForSource (pos) - 0.5f, area.getY(), 1.5f, area.getHeight());
         }
 
-        // Entre AMP / PITCH et Snap : les messages du sampler (et le zoom)
+        // Entre AMP / PITCH et Fit / Snap : les messages du sampler (et le zoom)
         auto header = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
         header.setLeft (pitchButton.getRight() + 12);
-        header.setRight (zeroSnap.getX() - 10);
+        header.setRight ((fitButton.isVisible() ? fitButton.getX() : zeroSnap.getX()) - 10);
         g.setFont (FontOptions (11.5f));
         g.setColour (colours::textDim);
         String info = processor.getStatus();
+        if (info.isEmpty() && hover.kind == Kind::none && dragging.kind == Kind::none)
+            info = env.count <= 1 ? fr ("Double-click the curve to add points  ·  right-click: shapes")
+                                  : String (env.count) + " points" + (env.hasLoop() ? fr ("  ·  loop") : String());
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
         g.drawText (info, header, Justification::centredLeft, true);
@@ -1114,14 +1444,13 @@ namespace dovaky::sampler
         if (dragText.isNotEmpty())
         {
             g.setFont (FontOptions (13.0f, Font::bold));
-            auto box = Rectangle<float> (jmin (area.getWidth() - 20.0f, 360.0f), 22.0f).withCentre ({ area.getCentreX(), area.getY() + 16.0f });
+            auto box = Rectangle<float> (jmin (area.getWidth() - 20.0f, 420.0f), 22.0f).withCentre ({ area.getCentreX(), area.getY() + 16.0f });
             g.setColour (colours::background.withAlpha (0.9f));
             g.fillRoundedRectangle (box, 5.0f);
             g.setColour (colours::text);
             g.drawText (dragText, box, Justification::centred);
         }
     }
-
     // ---------------------------------------------------------------- editeur
 
     SamplerEditor::SamplerEditor (SamplerProcessor& p)
@@ -1218,13 +1547,7 @@ namespace dovaky::sampler
             b->setColour (TextButton::buttonColourId, Colours::transparentBlack);
 
         addKnob (ids::start, "Start", "Start of the sound in the sample (ms)");
-        addKnob (ids::attack, "Attack", "Rise at the start of the note (ms)");
-        addKnob (ids::decay, "Decay", "After the attack: fall to the sustain level (ms)");
-        addKnob (ids::sustain, "Sustain", "Level held after the decay");
         addKnob (ids::release, "Release", "Fade after the end of the length, or of the note in Gate (ms)");
-        addKnob (ids::pitchEnv, "Amount", "Pitch at the start of the note, back to normal over the time (semitones; "
-                                             "e.g. +12 for the drop of an 808, +24 short for the punch of a kick). Edit it in the Pitch view");
-        addKnob (ids::pitchTime, "Time", "Time for the pitch envelope to come back to the note (ms)");
         addKnob (ids::glide, "Glide", "Mono: a note played while the previous one is held slides to its pitch (ms; 0: off)");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
@@ -1278,7 +1601,23 @@ namespace dovaky::sampler
         addAndMakeVisible (layerOn);
 
         knob (ids::start).slider.onDragEnd = [this] { envelope.snapStartToZero(); };
-        envelope.onViewChanged = [this] { resized(); repaint(); };   // potards de l'enveloppe affichee (Amp ou Pitch)
+        envelope.onViewChanged = [this] { refreshControls(); resized(); repaint(); };   // reglages de l'enveloppe affichee (Amp ou Pitch)
+        envelope.onEnvelopeChanged = [this] { refreshControls(); };
+
+        // Sous la courbe : la boucle de l'enveloppe affichee et ses formes toutes faites
+        loopButton.setTooltip (fr ("Loop the envelope while the note plays: from the loop point (right-click a point: "
+                                   "\"Loop from this point\") to the last point"));
+        loopButton.setClickingTogglesState (false);
+        loopButton.setColour (TextButton::textColourOnId, Colours::black);
+        loopButton.onClick = [this] { envelope.toggleLoop(); };
+        shapesButton.setTooltip ("Ready-made envelopes (pluck, gate, sidechain, 808 drop, vibrato...), at the tempo");
+        shapesButton.setButtonText (fr ("Shapes ▾"));
+        shapesButton.onClick = [this] { envelope.showShapesMenu (&shapesButton); };
+        for (auto* b : { &loopButton, &shapesButton })
+        {
+            b->setWantsKeyboardFocus (false);
+            addAndMakeVisible (*b);
+        }
 
         tonalSolo.setTooltip ("Hear only the tonal part");
         noiseSolo.setTooltip ("Hear only the noise part");
@@ -1370,14 +1709,13 @@ namespace dovaky::sampler
         k.slider.setTooltip (String::fromUTF8 (tooltip));
         k.attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, processor.pid (id), k.slider);
         const String key (id);
-        k.slider.setTextValueSuffix (key == ids::start || key == ids::attack || key == ids::decay || key == ids::lengthMs || key == ids::release
-                                     || key == ids::pitchTime || key == ids::glide ? " ms"
-                                     : key == ids::sustain || key == ids::velocity ? " %"
+        k.slider.setTextValueSuffix (key == ids::start || key == ids::lengthMs || key == ids::release || key == ids::glide ? " ms"
+                                     : key == ids::velocity ? " %"
                                      : key == ids::hpfRes || key == ids::lpfRes || key == ids::keyTrack || key == ids::noise || key == ids::noiseBass ? " %"
                                      : key == ids::volume || key == ids::tonalLevel || key == ids::tonalLow || key == ids::tonalMid
                                        || key == ids::tonalHigh || key == ids::noiseLevel || key == ids::noiseLow || key == ids::noiseMid
                                        || key == ids::noiseHigh ? " dB"
-                                     : key == ids::transpose || key == ids::pitchEnv ? " st" : key == ids::fine ? " ct" : "");
+                                     : key == ids::transpose ? " st" : key == ids::fine ? " ct" : "");
         k.label.setText (name, dontSendNotification);
         k.label.setJustificationType (Justification::centred);
         k.label.setFont (FontOptions (10.0f));
@@ -1558,6 +1896,12 @@ namespace dovaky::sampler
         for (int c = 0; c < numLengthChoices; ++c)
             lengthButtons[(size_t) c].setToggleState (c == choice, dontSendNotification);
         knob (ids::glide).slider.setEnabled (! s.poly);   // le glide est pour le Mono
+        {
+            const auto env = envelope.shownEnvelope();
+            loopButton.setToggleState (env.hasLoop(), dontSendNotification);
+            loopButton.setEnabled (env.count >= 2);
+            loopButton.setColour (TextButton::buttonOnColourId, processor.getColour());
+        }
         preFilter.setToggleState (! s.noisePostFilter, dontSendNotification);
         postFilter.setToggleState (s.noisePostFilter, dontSendNotification);
         const auto parts = processor.partsFor (processor.getEditLayer());
@@ -1861,10 +2205,17 @@ namespace dovaky::sampler
         curveLine = { block.getX() + 10, block.getY(), block.getWidth() - 20, 1 };
         auto row = block.reduced (10, 0).withTrimmedTop (5).withTrimmedBottom (3);
         const bool pitch = envelope.isPitchView();
-        const auto ampIds = { ids::start, ids::attack, ids::decay, ids::sustain, ids::release };
-        const auto pitchIds = { ids::pitchEnv, ids::pitchTime, ids::glide };
+        const auto ampIds = { ids::start, ids::release };
+        const auto pitchIds = { ids::glide };
         for (auto* id : pitch ? pitchIds : ampIds)
             placeKnob (id, row.removeFromLeft (cell));
+        {
+            // Boucle et formes de l'enveloppe, a cote de ses potards
+            auto buttons = row.withWidth (jmin (row.getWidth(), 210)).withTrimmedLeft (8).withSizeKeepingCentre (jmin (row.getWidth(), 202), 24);
+            loopButton.setBounds (buttons.removeFromLeft (64));
+            buttons.removeFromLeft (8);
+            shapesButton.setBounds (buttons.removeFromLeft (92));
+        }
         const int split = curveBlock.getRight() - playWidth;
         separator = { split, row.getY() + 6, 1, row.getHeight() - 12 };
         auto right = Rectangle<int> (split + 1, row.getY(), curveBlock.getRight() - 10 - split - 1, row.getHeight());

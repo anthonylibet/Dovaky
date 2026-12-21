@@ -4,22 +4,75 @@
 
 namespace dovaky::sampler
 {
-    /** Reglages d'un son du Dovaky Sampler : debut, attaque, duree (comme une piste de Dovaky Beat), plus ce qu'un
-        vrai instrument ajoute (courbe d'attaque, decay / sustain, release, notes tenues). Pas de fondu : la fin de
-        la duree (ou de la note en Gate) lance le release. */
+    /** Enveloppe libre, facon ShaperBox : des points (temps en ms entendues depuis le debut de la note, valeur),
+        chaque segment avec sa courbe. Apres le dernier point la valeur reste ; en boucle, la partie qui va du point
+        loopStart au dernier point se repete tant que la note joue. Taille fixe : se copie sans allocation (audio). */
+    struct Envelope
+    {
+        static constexpr int maxPoints = 32;
+        struct Point
+        {
+            double ms = 0.0;
+            float value = 0.0f;
+            float curve = 0.0f;   // le segment vers le point suivant : -1 .. +1 (positif : bombe vers le haut)
+            bool operator== (const Point& o) const
+            {
+                return std::abs (ms - o.ms) < 1.0e-9 && std::abs (value - o.value) < 1.0e-7f && std::abs (curve - o.curve) < 1.0e-7f;
+            }
+        };
+        std::array<Point, maxPoints> points {};
+        int count = 1;
+        bool loop = false;
+        int loopStart = 0;
+
+        static Envelope flat (float value);
+        /** L'ancienne enveloppe : attaque (de 0 a 1), decay vers le sustain (courbes -1..1). */
+        static Envelope fromAdsr (double attackMs, float attackCurve, double decayMs, float decayCurve, float sustain);
+        /** L'ancienne enveloppe de hauteur : un ecart au debut qui revient a 0 en tant de ms. */
+        static Envelope fromPitchDrop (float semitones, double ms, float curve);
+
+        const Point& operator[] (int i) const { return points[(size_t) i]; }
+        Point& operator[] (int i) { return points[(size_t) i]; }
+        const Point& last() const { return points[(size_t) (count - 1)]; }
+        double endMs() const { return last().ms; }
+        bool hasLoop() const { return loop && count >= 2 && loopStart < count - 1 && endMs() - points[(size_t) loopStart].ms > 1.0e-6; }
+        /** Toujours la meme valeur (aucun point ne change rien). */
+        bool isFlat() const;
+        bool isFlatAt (float value) const { return isFlat() && std::abs (points[0].value - value) < 1.0e-6f; }
+
+        /** Valeur a ce point de la note ; at et les temps des points en "unites" (samplesPerMs unites par ms) :
+            en echantillons, la montee d'un segment de n echantillons fait (k + 1) / (n + 1) comme l'attaque de Dovaky Beat. */
+        float valueAt (double at, double samplesPerMs) const;
+        float valueAtMs (double ms) const { return valueAt (ms * 1000.0, 1000.0); }
+        /** Fini : sans boucle, apres le dernier point, a une valeur <= 0 (volume : la voix s'arrete). */
+        bool isOverAt (double at, double samplesPerMs) const;
+        /** Valeur d'un segment (0 .. 1 de progression) entre deux valeurs. */
+        static float segmentValue (float from, float to, float curve, float progress);
+
+        /** Remet en ordre : au moins un point, le premier a 0 ms, temps croissants, valeurs dans [lo, hi]. */
+        void sanitize (float lo, float hi);
+        /** Ajoute un point (garde l'ordre) ; son index, -1 s'il n'y a plus de place. */
+        int insert (double ms, float value);
+        void remove (int index);
+
+        juce::String toString() const;
+        /** Texte de toString ; false s'il ne se lit pas (env reste tel quel). */
+        static bool fromString (const juce::String& text, Envelope& env);
+        bool operator== (const Envelope& o) const;
+        bool operator!= (const Envelope& o) const { return ! operator== (o); }
+    };
+
+    /** Reglages d'un son du Dovaky Sampler : debut, duree (comme une piste de Dovaky Beat), enveloppes libres de
+        volume et de hauteur, release, notes tenues. Pas de fondu : la fin de la duree (ou de la note en Gate) lance
+        le release. */
     struct Settings
     {
-        ShapeSettings shape;              // debut, attaque, duree (tempo ou ms) ; son fondu n'est pas utilise
-        float attackCurve = curveLinear;  // -1 (demarre doucement) .. +1 (monte tout de suite)
-        double decayMs = 0.0;             // apres l'attaque : descente vers le sustain
-        float decayCurve = curveLinear;
-        float sustain = 1.0f;             // 0..1
+        ShapeSettings shape;              // debut, duree (tempo ou ms) ; son attaque et son fondu ne sont pas utilises
+        Envelope amp = Envelope::flat (1.0f);     // volume 0..1 (l'attaque, le decay... sont ses points)
+        Envelope pitch = Envelope::flat (0.0f);   // ecart de hauteur (demi-tons)
         double releaseMs = 8.0;           // apres la fin de la duree, ou le relachement de la note en Gate
         float releaseCurve = curveLinear;
         double glideMs = 0.0;             // Mono : une note jouee avant la fin de la precedente glisse vers sa hauteur (0 : non)
-        float pitchEnvSemitones = 0.0f;   // enveloppe de hauteur : ecart au debut de la note (demi-tons), revient a 0
-        double pitchEnvMs = 40.0;         // ... en tant de ms
-        float pitchEnvCurve = curveLinear;
         bool gate = false;                // la fin de la note coupe le son (sinon One-shot : le son joue sa forme)
         bool poly = false;                // plusieurs notes a la fois (sinon chaque note coupe la precedente)
         int rootNote = 60;                // note qui joue le sample a sa hauteur d'origine (avant Transpose)
@@ -84,9 +137,6 @@ namespace dovaky::sampler
         float next (float signal);
     };
 
-    /** Gain d'une rampe montante : p = progression (0 -> 1). Courbe : 0 lineaire, +1 monte vite, -1 demarre doucement. */
-    inline float riseGain (float curve, float p) { return fadeCurveGain (curve, p); }
-
     /** Une voix : lit le sample a une vitesse donnee, enveloppe complete. */
     struct Voice
     {
@@ -95,16 +145,14 @@ namespace dovaky::sampler
         float gain = 1.0f;
         int note = -1;
         int elapsed = 0;
-        VoiceShape shape;                 // debut, duree (sa fin lance le release), attaque (fadeIn)
-        float attackCurve = 0.0f;
-        int decayLength = 0;
-        float decayCurve = 0.0f, sustain = 1.0f;
+        VoiceShape shape;                 // debut, duree (sa fin lance le release)
+        Envelope amp, pitch;              // suivent les reglages pendant que la note joue
+        double samplesPerMs = 44.1;       // echantillons de sortie par ms
+        bool pitchMoves = false;          // l'enveloppe de hauteur change quelque chose
         int releaseLength = 0, releaseLeft = -1;
         float releaseCurve = 0.0f;
         int chokeLength = 0, chokeLeft = -1;   // coupure rapide (note suivante en mono, meme note rejouee)
         bool held = false;                     // la touche est encore enfoncee
-        float pitchAmount = 0.0f, pitchCurve = 0.0f;   // enveloppe de hauteur (demi-tons au debut, courbe)
-        int pitchLength = 0;
         double glideTarget = 1.0, glideFactor = 1.0;   // glide : increment vise, multiplie a chaque echantillon
         int glideLeft = 0;
         bool hpfOn = false, lpfOn = false;
@@ -118,7 +166,7 @@ namespace dovaky::sampler
         void choke (int numSamples);
         /** Gain de l'enveloppe a ce point de la voix (sans le gain de la note) ; avance d'un echantillon. */
         float nextEnvelope();
-        /** Enveloppe sans relachement : attaque, decay / sustain. < 0 : le son est fini. */
+        /** Enveloppe de volume sans relachement. < 0 : le son est fini. */
         float shapeGain (int at) const;
         /** Ecart de hauteur de l'enveloppe (demi-tons) a ce point de la voix (echantillons de sortie). */
         float pitchSemitones (double at) const;
@@ -137,7 +185,7 @@ namespace dovaky::sampler
         void noteOn (int note, float velocity, const SampleData::Ptr& sample, const Settings& s, double bpm);
         void noteOff (int note, const Settings& s);
         void allNotesOff();
-        /** Reglages qui suivent les potards pendant que les notes jouent (filtre, bruit). */
+        /** Reglages qui suivent les potards pendant que les notes jouent (filtre, bruit, enveloppes). */
         void update (const Settings& s);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
         int activeVoices() const;
@@ -150,7 +198,7 @@ namespace dovaky::sampler
         /** Prepare une voix pour cette note (aussi pour dessiner l'enveloppe). */
         static void configure (Voice& v, int note, float velocity, const SampleData::Ptr& sample, const Settings& s,
                                double bpm, double outputRate);
-        /** Filtre et bruit d'une voix (frequences suivant sa note). */
+        /** Filtre, bruit et enveloppes d'une voix (frequences suivant sa note). */
         static void setupTone (Voice& v, const Settings& s, double outputRate);
         /** Frequence de coupure pour cette note (suivi de note depuis la racine), limitee sous Nyquist. */
         static double trackedCutoff (float baseHz, int note, const Settings& s, double outputRate);

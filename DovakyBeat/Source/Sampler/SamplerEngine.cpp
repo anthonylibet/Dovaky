@@ -2,6 +2,201 @@
 
 namespace dovaky::sampler
 {
+    // ---------------------------------------------------------------- enveloppe libre
+
+    Envelope Envelope::flat (float value)
+    {
+        Envelope e;
+        e.points[0] = { 0.0, value, 0.0f };
+        e.count = 1;
+        return e;
+    }
+
+    Envelope Envelope::fromAdsr (double attackMs, float attackCurve, double decayMs, float decayCurve, float sustain)
+    {
+        Envelope e;
+        e.count = 0;
+        sustain = juce::jlimit (0.0f, 1.0f, sustain);
+        attackMs = juce::jmax (0.0, attackMs);
+        if (attackMs > 0.0)
+            e.points[(size_t) e.count++] = { 0.0, 0.0f, juce::jlimit (-1.0f, 1.0f, attackCurve) };
+        e.points[(size_t) e.count++] = { attackMs, 1.0f, juce::jlimit (-1.0f, 1.0f, decayCurve) };
+        if (sustain < 1.0f)
+            e.points[(size_t) e.count++] = { attackMs + juce::jmax (0.0, decayMs), sustain, 0.0f };
+        e.points[(size_t) e.count - 1].curve = 0.0f;
+        return e;
+    }
+
+    Envelope Envelope::fromPitchDrop (float semitones, double ms, float curve)
+    {
+        if (std::abs (semitones) < 1.0e-6f || ms <= 0.0)
+            return flat (0.0f);
+        // Une montee (ecart negatif) a la courbe inverse : la meme forme que l'ancienne enveloppe
+        Envelope e;
+        e.points[0] = { 0.0, semitones, juce::jlimit (-1.0f, 1.0f, semitones > 0.0f ? curve : -curve) };
+        e.points[1] = { ms, 0.0f, 0.0f };
+        e.count = 2;
+        return e;
+    }
+
+    bool Envelope::isFlat() const
+    {
+        for (int i = 1; i < count; ++i)
+            if (std::abs (points[(size_t) i].value - points[0].value) > 1.0e-6f)
+                return false;
+        return true;
+    }
+
+    float Envelope::segmentValue (float from, float to, float curve, float progress)
+    {
+        // Courbe positive : le segment se bombe vers le haut, qu'il monte ou qu'il descende
+        if (to >= from)
+            return from + (to - from) * fadeCurveGain (curve, progress);
+        return to + (from - to) * fadeCurveGain (curve, 1.0f - progress);
+    }
+
+    float Envelope::valueAt (double at, double samplesPerMs) const
+    {
+        if (count <= 1)
+            return points[0].value;
+        auto time = [&] (int i) { return std::round (points[(size_t) i].ms * samplesPerMs); };
+        double x = at;
+        const double end = time (count - 1);
+        if (hasLoop())
+        {
+            const double from = time (loopStart);
+            if (end > from && x >= end)
+                x = from + std::fmod (x - from, end - from);
+        }
+        if (x >= end)
+            return last().value;
+        for (int i = 0; i + 1 < count; ++i)
+        {
+            const double t0 = time (i), t1 = time (i + 1);
+            if (x >= t1)
+                continue;
+            const double length = t1 - t0;
+            if (length <= 0.0)
+                continue;
+            const float p = (float) juce::jlimit (0.0, 1.0, (x - t0 + 1.0) / (length + 1.0));
+            const auto& a = points[(size_t) i];
+            return segmentValue (a.value, points[(size_t) i + 1].value, a.curve, p);
+        }
+        return last().value;
+    }
+
+    bool Envelope::isOverAt (double at, double samplesPerMs) const
+    {
+        return ! hasLoop() && last().value <= 0.0f && at >= std::round (endMs() * samplesPerMs);
+    }
+
+    void Envelope::sanitize (float lo, float hi)
+    {
+        count = juce::jlimit (1, maxPoints, count);
+        double previous = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            auto& p = points[(size_t) i];
+            if (! std::isfinite (p.ms)) p.ms = previous;
+            if (! std::isfinite (p.value)) p.value = lo;
+            if (! std::isfinite (p.curve)) p.curve = 0.0f;
+            p.ms = i == 0 ? 0.0 : juce::jlimit (previous, 600000.0, p.ms);
+            p.value = juce::jlimit (lo, hi, p.value);
+            p.curve = juce::jlimit (-1.0f, 1.0f, p.curve);
+            previous = p.ms;
+        }
+        points[(size_t) count - 1].curve = 0.0f;
+        for (int i = count; i < maxPoints; ++i)
+            points[(size_t) i] = {};
+        loopStart = juce::jlimit (0, juce::jmax (0, count - 2), loopStart);
+        if (count < 2)
+            loop = false;
+    }
+
+    int Envelope::insert (double ms, float value)
+    {
+        if (count >= maxPoints)
+            return -1;
+        ms = juce::jmax (0.0, ms);
+        int index = 1;
+        while (index < count && points[(size_t) index].ms <= ms)
+            ++index;
+        for (int i = count; i > index; --i)
+            points[(size_t) i] = points[(size_t) i - 1];
+        points[(size_t) index] = { ms, value, index < count ? points[(size_t) index - 1].curve : 0.0f };
+        ++count;
+        if (loopStart >= index)
+            ++loopStart;
+        return index;
+    }
+
+    void Envelope::remove (int index)
+    {
+        if (index <= 0 || index >= count)
+            return;   // le premier point reste (le debut de la note)
+        for (int i = index; i + 1 < count; ++i)
+            points[(size_t) i] = points[(size_t) i + 1];
+        --count;
+        points[(size_t) count] = {};
+        points[(size_t) count - 1].curve = index < count ? points[(size_t) count - 1].curve : 0.0f;
+        if (loopStart >= index && loopStart > 0)
+            --loopStart;
+        loopStart = juce::jlimit (0, juce::jmax (0, count - 2), loopStart);
+        if (count < 2)
+            loop = false;
+    }
+
+    juce::String Envelope::toString() const
+    {
+        // "boucle debut;ms valeur courbe;..."
+        juce::StringArray parts;
+        parts.add (juce::String (loop ? 1 : 0) + " " + juce::String (loopStart));
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& p = points[(size_t) i];
+            parts.add (juce::String (p.ms, 6) + " " + juce::String ((double) p.value, 7) + " " + juce::String ((double) p.curve, 7));
+        }
+        return parts.joinIntoString (";");
+    }
+
+    bool Envelope::fromString (const juce::String& text, Envelope& env)
+    {
+        const auto parts = juce::StringArray::fromTokens (text, ";", "");
+        if (parts.size() < 2)
+            return false;
+        Envelope e;
+        const auto head = juce::StringArray::fromTokens (parts[0], " ", "");
+        e.loop = head[0].getIntValue() != 0;
+        e.loopStart = head[1].getIntValue();
+        e.count = 0;
+        for (int i = 1; i < parts.size() && e.count < maxPoints; ++i)
+        {
+            const auto v = juce::StringArray::fromTokens (parts[i], " ", "");
+            if (v.size() < 3)
+                return false;
+            e.points[(size_t) e.count++] = { v[0].getDoubleValue(), v[1].getFloatValue(), v[2].getFloatValue() };
+        }
+        if (e.count == 0)
+            return false;
+        env = e;
+        return true;
+    }
+
+    bool Envelope::operator== (const Envelope& o) const
+    {
+        if (count != o.count || loop != o.loop || loopStart != o.loopStart)
+            return false;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& a = points[(size_t) i];
+            const auto& b = o.points[(size_t) i];
+            if (std::abs (a.ms - b.ms) > 1.0e-5 || std::abs (a.value - b.value) > 1.0e-6f || std::abs (a.curve - b.curve) > 1.0e-6f)
+                return false;
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------- voix
     void StateVariableFilter::setup (double cutoffHz, float resonance, double sampleRate, bool isHighPass)
     {
         const double fc = juce::jlimit (10.0, sampleRate * 0.45, cutoffHz);
@@ -95,29 +290,14 @@ namespace dovaky::sampler
     float Voice::shapeGain (int at) const
     {
         // La fin de la duree ne coupe pas ici : elle lance le release (nextEnvelope).
-        float g = 1.0f;
-        if (at < shape.fadeIn)
-        {
-            g *= riseGain (attackCurve, (float) (at + 1) / (float) (shape.fadeIn + 1));
-        }
-        else if (decayLength > 0 || sustain < 1.0f)
-        {
-            const int d = at - shape.fadeIn;
-            if (d < decayLength)
-                g *= sustain + (1.0f - sustain) * fadeCurveGain (decayCurve, 1.0f - (float) d / (float) decayLength);
-            else if (sustain <= 0.0f)
-                return -1.0f;   // plus rien a entendre
-            else
-                g *= sustain;
-        }
-        return g;
+        if (amp.isOverAt (at, samplesPerMs))
+            return -1.0f;   // plus rien a entendre
+        return amp.valueAt (at, samplesPerMs);
     }
 
     float Voice::pitchSemitones (double at) const
     {
-        if (pitchLength <= 0 || at >= pitchLength || std::abs (pitchAmount) < 1.0e-6f)
-            return 0.0f;
-        return pitchAmount * fadeCurveGain (pitchCurve, 1.0f - (float) (juce::jmax (0.0, at) / pitchLength));
+        return pitchMoves ? pitch.valueAt (juce::jmax (0.0, at), samplesPerMs) : 0.0f;
     }
 
     void Voice::glideTo (double newIncrement, int numSamples)
@@ -297,17 +477,14 @@ namespace dovaky::sampler
         v.gain = gainFor (velocity, s);
         v.note = note;
         v.elapsed = 0;
-        v.attackCurve = s.attackCurve;
-        v.decayLength = juce::jmax (0, (int) std::round (s.decayMs * 0.001 * outputRate));
-        v.decayCurve = s.decayCurve;
-        v.sustain = juce::jlimit (0.0f, 1.0f, s.sustain);
+        v.samplesPerMs = outputRate * 0.001;
+        v.amp = s.amp;
+        v.pitch = s.pitch;
+        v.pitchMoves = ! s.pitch.isFlatAt (0.0f);
         v.releaseLength = juce::jmax (1, (int) std::round (s.releaseMs * 0.001 * outputRate));
         v.releaseCurve = s.releaseCurve;
         v.releaseLeft = v.chokeLeft = -1;
         v.held = true;
-        v.pitchAmount = s.pitchEnvSemitones;
-        v.pitchCurve = s.pitchEnvCurve;
-        v.pitchLength = juce::jmax (0, (int) std::round (s.pitchEnvMs * 0.001 * outputRate));
         v.glideLeft = 0;
         v.glideTarget = v.increment;
         v.glideFactor = 1.0;
@@ -337,9 +514,15 @@ namespace dovaky::sampler
 
     void Engine::update (const Settings& s)
     {
+        const bool pitchMoves = ! s.pitch.isFlatAt (0.0f);
         for (auto& v : voices)
             if (v.isActive())
+            {
                 setupTone (v, s, sampleRate);
+                v.amp = s.amp;   // les enveloppes se reglent pendant que la note joue
+                v.pitch = s.pitch;
+                v.pitchMoves = pitchMoves;
+            }
     }
 
     void Engine::noteOff (int note, const Settings& s)

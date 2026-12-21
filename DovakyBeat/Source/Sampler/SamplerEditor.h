@@ -6,18 +6,29 @@
 
 namespace dovaky::sampler
 {
-    /** Forme d'onde haute definition du son et son enveloppe, qu'on regle directement sur la courbe :
-        debut, attaque, decay / sustain, fin (duree) puis release, et en mode Gate le relachement d'une note d'exemple.
-        Les losanges se tirent vers le haut / le bas pour courber chaque segment (double-clic : droit).
-        Molette : zoom (autour de la souris) ; Maj + molette : defiler ; la vue ne zoome jamais toute seule.
+    /** Forme d'onde haute definition du son et ses enveloppes libres (facon ShaperBox), qu'on dessine sur la courbe :
+        double-clic : ajouter un point (sur un point : l'enlever) ; tirer un point ; tirer un losange vers le haut / le
+        bas pour courber son segment (double-clic : droit) ; clic droit : menu (boucle, formes toutes faites...).
+        Maj : sur la grille du tempo (et en demi-tons en vue Pitch). Debut, fin (duree) et release restent des lignes /
+        points a part. Molette : zoom (autour de la souris) ; Maj + molette : defiler ; Fit : tout le son.
         Snap : debut et fin sur un passage a zero. */
     class EnvelopeView : public juce::Component, public juce::SettableTooltipClient
     {
     public:
         explicit EnvelopeView (SamplerProcessor& p);
 
-        enum class Handle { none, start, attack, attackCurve, decay, decayCurve, end, noteOff, release, releaseCurve,
-                            pitchAmount, pitchTime, pitchCurve };
+        /** Ce qu'on attrape : une ligne (debut, fin), le release, ou un point / un segment (losange) de l'enveloppe. */
+        enum class Kind { none, start, end, release, releaseCurve, point, segment };
+        struct Handle
+        {
+            Kind kind = Kind::none;
+            int index = -1;   // point, ou segment (du point index au suivant)
+            bool operator== (const Handle& o) const { return kind == o.kind && index == o.index; }
+            bool operator!= (const Handle& o) const { return ! operator== (o); }
+            static Handle point (int i) { return { Kind::point, i }; }
+            static Handle segment (int i) { return { Kind::segment, i }; }
+        };
+        static Handle handle (Kind k) { return { k, -1 }; }
 
         /** Ce qui est dessine : la note racine jouee depuis le debut du son. Temps "entendu" = echantillons
             apres le debut, a la vitesse de la note ; positions "source" = echantillons du sample. */
@@ -29,16 +40,14 @@ namespace dovaky::sampler
             double rate = 44100.0;       // frequence du sample (le temps entendu est compte a cette frequence)
             double increment = 1.0;      // echantillons source par echantillon entendu
             double start = 0.0;          // debut du son (source)
-            double attackEnd = 0.0, decayEnd = 0.0;   // entendu
             double end = 0.0;            // fin de la duree (entendu), ou fin du sample
             bool hasLength = false;      // duree reglee (sinon le son va jusqu'au bout du sample)
             double noteOff = -1.0;       // mode Gate : relachement de la note d'exemple (entendu)
             double releaseStart = -1.0, releaseEnd = -1.0;   // le release (entendu) : fin de la duree ou de la note
-            float sustain = 1.0f;
-            // Enveloppe de hauteur : le debut du son est lu plus vite / plus lentement. warp[k] = temps "a vitesse
-            // normale" ecoule apres k pas de warpLength / (taille - 1) echantillons entendus.
+            // Enveloppe de hauteur : le son est lu plus vite / plus lentement. warp[k] = temps "a vitesse normale"
+            // ecoule apres k pas de warpLength / (taille - 1) echantillons entendus ; ensuite, a la vitesse tailSpeed.
             std::vector<double> warp;
-            double warpLength = 0.0;
+            double warpLength = 0.0, tailSpeed = 1.0;
             // Vue Pitch : notes MIDI affichees, hauteur de base entendue (sans l'enveloppe) et note racine
             float pitchLow = 36.0f, pitchHigh = 60.0f, basePitch = 48.0f, rootNote = 60.0f;
 
@@ -50,6 +59,8 @@ namespace dovaky::sampler
             float xForHeard (double heard) const { return xForSource (sourceForHeard (heard)); }
             double sourceAt (float x) const { return viewStart + (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * viewLength; }
             double heardAt (float x) const { return heardForSource (sourceAt (x)); }
+            double heardForMs (double ms) const { return ms * rate * 0.001; }
+            double msForHeard (double heard) const { return heard / rate * 1000.0; }
             float yFor (float gain) const { return area.getBottom() - gain * area.getHeight(); }
             float gainAt (float y) const { return juce::jlimit (0.0f, 1.0f, (area.getBottom() - y) / juce::jmax (1.0f, area.getHeight())); }
             float yForNote (float note) const { return area.getBottom() - (note - pitchLow) / juce::jmax (0.01f, pitchHigh - pitchLow) * area.getHeight(); }
@@ -58,6 +69,9 @@ namespace dovaky::sampler
         Geometry computeGeometry() const;
         /** Gain de l'enveloppe "entendu" echantillons apres le debut (release compris). */
         float envelopeAt (const Geometry&, double heard) const;
+        /** Valeur de l'enveloppe affichee (volume 0..1, ou ecart de hauteur) en y, et inversement. */
+        float yForValue (const Geometry&, float value) const;
+        float valueAtY (const Geometry&, float y) const;
         juce::Point<float> handlePosition (const Geometry&, Handle) const;
         Handle handleAt (juce::Point<float>) const;
         bool isAvailable (const Geometry&, Handle) const;
@@ -72,14 +86,29 @@ namespace dovaky::sampler
         void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
-        /** Glisser une poignee jusqu'a un point (aussi pour les tests). */
+        /** Glisser une poignee jusqu'a un point (aussi pour les tests) ; snap : Maj. */
         void dragHandleTo (Handle, juce::Point<float>, bool snap = false);
+        /** Ajouter un point de l'enveloppe affichee la (pixels de la vue) ; son index, -1 si impossible. */
+        int addPoint (juce::Point<float>, bool snap = false);
+        void removePoint (int index);
+        /** Boucle de l'enveloppe affichee : de ce point au dernier (-1 : la couper). */
+        void setLoop (int fromPoint);
+        void toggleLoop();
+        bool isLooping() const;
+        /** Formes toutes faites de l'enveloppe affichee (noms, puis l'une d'elles au tempo). */
+        juce::StringArray shapeNames() const;
+        void applyShape (int index);
+        void showShapesMenu (juce::Component* target);
+        /** L'enveloppe affichee (volume ou hauteur) du son edite. */
+        Envelope shownEnvelope() const;
+        SamplerProcessor::Env shownKind() const { return pitchView ? SamplerProcessor::Env::pitch : SamplerProcessor::Env::amp; }
+
         /** Selectionner une zone (pixels de la vue) : debut et fin / note off (aussi pour les tests). */
         void selectRange (float fromX, float toX, bool noteValues = false) { selectFrom = fromX; selectTo = toX; applySelection (noteValues); }
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
-        void zoomToFit() { zoomStart = zoomLength = 0.0; repaint(); }
+        void zoomToFit() { zoomStart = zoomLength = 0.0; fitButton.setVisible (false); repaint(); }
         bool isZoomed() const { return zoomLength > 0.0; }
         /** Le debut sur le passage a zero le plus proche (quand l'aimant s'allume). */
         void snapStartToZero();
@@ -88,7 +117,8 @@ namespace dovaky::sampler
         /** Vue Pitch : la hauteur du sample au fil du temps et l'enveloppe de hauteur (sinon : volume). */
         void setPitchView (bool on);
         bool isPitchView() const { return pitchView; }
-        std::function<void()> onViewChanged;   // Amp <-> Pitch : l'editeur montre les potards de cette enveloppe
+        std::function<void()> onViewChanged;      // Amp <-> Pitch : l'editeur montre les reglages de cette enveloppe
+        std::function<void()> onEnvelopeChanged;  // la boucle a pu changer (bouton Loop de l'editeur)
         /** Hauteur du sample (calculee une fois par son). */
         const std::vector<PitchPoint>& pitchTrack() const;
 
@@ -105,17 +135,20 @@ namespace dovaky::sampler
         void updatePeaks (const SampleData&, double from, double length, int columns) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
-        void paintHandles (juce::Graphics&, const Geometry&, std::initializer_list<Handle> points, std::initializer_list<Handle> curves) const;
+        void paintEnvelopeHandles (juce::Graphics&, const Geometry&) const;
+        void paintDot (juce::Graphics&, juce::Point<float>, juce::Colour, bool big) const;
         void setParam (const char* id, float value);
         float param (const char* id) const;
         juce::String describe (Handle) const;
-        static const char* curveParam (Handle);
         double snapSource (double sourcePos) const;
+        double snapHeardToGrid (const Geometry&, double heard) const;
+        void setShown (const Envelope&);
+        void showMenu (const juce::MouseEvent&);
 
         SamplerProcessor& processor;
         mutable Voice voice;                 // la note racine, configuree comme le moteur
         mutable Peaks peaks;
-        Handle hover = Handle::none, dragging = Handle::none;
+        Handle hover, dragging;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
         bool pitchView = false;
@@ -127,7 +160,7 @@ namespace dovaky::sampler
         void applySelection (bool noteValues);
         float curveAtDown = 0.0f;
         juce::String dragText;
-        juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" };
+        juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
     };
 
     /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages).
@@ -241,6 +274,7 @@ namespace dovaky::sampler
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
+        juce::TextButton loopButton { "Loop" }, shapesButton { "Shapes" };   // sous la courbe : boucle et formes de l'enveloppe
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
         std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)
