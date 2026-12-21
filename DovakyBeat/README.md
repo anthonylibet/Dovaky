@@ -331,14 +331,23 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
   zoomant sur l'attaque. Calcul : transformée de Hilbert du son (une fois par son), puis x·cos − H(x)·sin à
   chaque réglage ; les 1,5 premières ms passent en douceur du son d'origine au son tourné (pas de clic à
   l'attaque). À 0°, le son d'origine, exactement.
-- **Align** cale le son édité **en phase** avec ce que Wave montre (B / A ou SC), comme le Learn de Neutron :
-  il cherche **ensemble** le décalage (−50 à +50 ms) et la rotation (au dixième de degré) où les deux se
-  ressemblent le plus sur les 150 premières ms (corrélation normalisée, la rotation modélisée comme elle est
-  jouée), et les met dans **Offset** et **Phase**. Sur un son tenu (une basse sans attaque), plusieurs
-  couples décalage + rotation se valent : Align prend le plus petit. Pour SC, joue d'abord une note avec le
-  sidechain qui arrive. **Rien d'affiché à côté** (ni B ni SC) : Align tourne seulement la phase pour rendre la
-  forme d'onde **la plus symétrique** (crêtes plus basses pour la même énergie, plus de marge), et ne touche pas
-  à Offset.
+- **Align** cale le son édité **en phase** avec ce que Wave montre, comme le Learn de Neutron : il cherche
+  **ensemble** le décalage (−50 à +50 ms) et la rotation (au dixième de degré) où les deux se ressemblent le plus
+  sur les 150 premières ms (corrélation normalisée, la rotation modélisée comme elle est jouée), et les met dans
+  **Offset** et **Phase**. La Phase trouvée est absolue : cliquer encore donne le même réglage.
+  - **B / A** : tout de suite (le sampler joue lui-même l'autre son, rien à écouter).
+  - **SC** : comme Neutron, Align **écoute** pendant 4 secondes (le bouton affiche **Listen** et une barre
+    avance ; un clic l'arrête) : joue des notes avec le sidechain qui arrive. Chaque note compte, avec ce que le
+    sidechain jouait jusqu'à 50 ms **avant** elle (un son qui arrive en avance se cale aussi) ; Align cale sur
+    **toutes les notes à la fois** (un charley, une basse qui passent sur une note ne le trompent pas). Aucune
+    note après 12 s : rien ne change, l'info-bulle du bouton dit pourquoi.
+  - **Rien d'affiché à côté** (ni B ni SC) : Align tourne seulement la phase pour rendre la forme d'onde **la plus
+    symétrique** (crêtes plus basses pour la même énergie, plus de marge), et ne touche pas à Offset.
+  - Sur un son tenu (une basse sans attaque), plusieurs couples décalage + rotation se valent : Align prend le
+    plus petit.
+- La **diode** à droite d'Align allume / coupe **Offset et Phase** (bypass) : on entend le son sans eux (ni
+  décalage, ni rotation, ni latence), les réglages sont gardés ; pour comparer avant / après Align. Coupés, leurs
+  potards sont grisés. Un nouvel Align les rallume.
 
 À droite, toujours
 visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky

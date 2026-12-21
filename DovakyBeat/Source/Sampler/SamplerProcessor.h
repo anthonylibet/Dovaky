@@ -44,6 +44,8 @@ namespace dovaky::sampler
         inline constexpr const char* offset = "offset";
         // Rotation de phase du son (degres, -180..180) : la forme d'onde change, le spectre d'amplitude reste
         inline constexpr const char* phase = "phase";
+        // Offset et Phase coupes (le reglage d'Align garde, pour comparer)
+        inline constexpr const char* alignBypass = "abypass";
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
         inline constexpr const char* voices = "voices";    // 0 Mono, 1 Poly
         inline constexpr const char* root = "root";
@@ -244,8 +246,19 @@ namespace dovaky::sampler
             echantillons (binsPerSecond tranches par seconde) ; false si aucune note n'a encore ete enregistree. */
         bool readSidechain (std::vector<float>& mins, std::vector<float>& maxs, double& binsPerSecond) const;
         static constexpr int sidechainBinSamples = 32, sidechainBins = 1 << 17;
-        /** Les premiers echantillons du sidechain depuis la derniere note (mono, a rate), pour caler la phase. */
-        bool readSidechainSamples (std::vector<float>& samples, double& rate) const;
+        /** Le sidechain autour de la derniere note (mono, a rate) : preRoll echantillons avant la note, puis la suite.
+            note : son numero (change a chaque note). false : pas encore de note, ou une note arrivee pendant la lecture. */
+        struct SidechainTake
+        {
+            std::vector<float> samples;
+            int preRoll = 0;
+            double rate = 0.0;
+            int note = -1;
+        };
+        bool readSidechainTake (SidechainTake& take) const;
+        /** Numero de la derniere note vue par le sidechain (-1 : aucune). */
+        int sidechainNoteCount() const { return sidechainNotes.load (std::memory_order_acquire); }
+        static constexpr int sidechainPreRollSamples = 1 << 14;   // jusqu'a 50 ms avant la note, meme a 192 kHz
         static constexpr int sidechainRawSamples = 1 << 18;   // plus d'une seconde, meme a 192 kHz
 
         // ---- decalage des sons (Offset) : un son en avance fait annoncer une latence a l'hote, qui la compense
@@ -255,6 +268,11 @@ namespace dovaky::sampler
         float offsetMs (int layer) const;
         /** Rotation de phase du son (degres). */
         float phaseDegrees (int layer) const;
+        /** Offset et Phase coupes pour ce son (bypass) : on entend le son sans eux. */
+        bool isAlignBypassed (int layer) const;
+        /** Ce qu'on entend : 0 si coupes. */
+        float heardOffsetMs (int layer) const { return isAlignBypassed (layer) ? 0.0f : offsetMs (layer); }
+        float heardPhaseDegrees (int layer) const { return isAlignBypassed (layer) ? 0.0f : phaseDegrees (layer); }
         /** Positions de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
         std::vector<double> playPositions() const;
 
@@ -367,6 +385,10 @@ namespace dovaky::sampler
         juce::AudioBuffer<float> sidechainCopy;     // l'entree du bloc (le buffer est ensuite efface pour la sortie)
         std::unique_ptr<std::atomic<float>[]> sidechainRaw { new std::atomic<float>[(size_t) sidechainRawSamples] };
         std::atomic<int> sidechainRawWritten { 0 };
+        std::atomic<int> sidechainNotes { -1 }, sidechainPre { 0 };
+        std::unique_ptr<float[]> preRollRing { new float[(size_t) sidechainPreRollSamples] () };   // fil audio
+        int preRollPos = 0;
+        void pushPreRoll (const float* data, int count);
 
         juce::int64 sampleClock = 0;
         std::atomic<int> latency { 0 };   // echantillons (la meme que setLatencySamples)

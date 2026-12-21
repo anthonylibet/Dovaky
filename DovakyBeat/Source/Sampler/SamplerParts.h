@@ -61,6 +61,9 @@ namespace dovaky::sampler
         (un son tenu se cale de plusieurs facons : la plus simple). */
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
                              const std::vector<float>& reference, int maxLag, double sampleRate);
+    /** Pareil sur plusieurs references (les notes entendues sur le sidechain) : la ressemblance a toutes a la fois. */
+    Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
+                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate);
     /** Sans reference (le Learn de Neutron sans sidechain) : la rotation (absolue) qui rend la forme d'onde la plus
         symetrique, des cretes plus basses pour la meme energie ; 0 si rien ne baisse vraiment. */
     float symmetricRotation (const std::vector<float>& own, const std::vector<float>& ownTurned, double sampleRate);

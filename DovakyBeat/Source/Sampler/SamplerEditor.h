@@ -124,10 +124,20 @@ namespace dovaky::sampler
         /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
             que ses reglages ne changent pas). */
         const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0, bool unrotated = false) const;
-        /** Cale le son edite en phase avec ce qui est affiche en plus (l'autre son ou le sidechain) : son Offset
-            devient le decalage ou les deux se ressemblent le plus (correlation, sur le debut du son). false : rien
-            a quoi se caler. */
+        /** Align, comme le module Phase de Neutron. L'autre son affiche : Offset et Phase ou les deux se ressemblent
+            le plus (tout de suite : le sampler le joue lui-meme). Le sidechain : commence l'ecoute (listenSeconds),
+            chaque note jouee avec lui compte ; listenTick() cale a la fin. Rien a cote : la rotation la plus symetrique.
+            Pendant l'ecoute : l'arrete. false : rien a quoi se caler (alignMessage dit pourquoi). */
         bool alignPhase();
+        bool isListening() const { return listening; }
+        float listeningProgress() const;
+        /** Appele regulierement par l'editeur : recolte les notes du sidechain et cale a la fin de l'ecoute. */
+        void listenTick();
+        /** Cale tout de suite sur les notes deja entendues (fin de l'ecoute). */
+        bool finishListening();
+        void cancelListening();
+        juce::String getAlignMessage() const { return alignMessage; }
+        static constexpr double listenSeconds = 4.0, maxListenSeconds = 12.0;
         /** Hauteur du sample (calculee une fois par son). */
         const std::vector<PitchPoint>& pitchTrack() const;
 
@@ -174,6 +184,23 @@ namespace dovaky::sampler
         };
         mutable std::array<LayerWave, 4> layerWaves;   // A et B joues par le moteur (garde tant que rien ne change)
         mutable std::vector<float> sidechainMins, sidechainMaxs;
+        // Align
+        struct AlignInput
+        {
+            Geometry geometry;
+            double rate = 0.0;
+            int maxLag = 0, length = 0;
+            std::vector<float> own, turned;   // le debut du son edite avant la rotation, et H(son)
+        };
+        bool ownWindow (AlignInput&, bool alone) const;
+        void applyAlignment (float offsetMs, float degrees);
+        void keepTake (const SamplerProcessor::SidechainTake&);
+        bool listening = false;
+        double listenStart = 0.0;
+        int listenFirstNote = 0;
+        std::vector<SamplerProcessor::SidechainTake> listenTakes;
+        SamplerProcessor::SidechainTake listenPending;
+        juce::String alignMessage;
         Handle hover, dragging;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
@@ -304,6 +331,7 @@ namespace dovaky::sampler
         // Sous la courbe : la forme d'onde du son edite seule, ou avec l'autre son, ou avec le sidechain
         juce::TextButton waveLayer { "B" }, waveSidechain { "SC" }, alignButton { "Align" };
         juce::Label waveLabel;
+        LedButton alignLed;   // Offset + Phase allumes / coupes (bypass)
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
         std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)

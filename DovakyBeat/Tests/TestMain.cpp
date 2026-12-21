@@ -4201,34 +4201,111 @@ struct SamplerTests : public juce::UnitTest
             expectGreaterThan (inStep(), 0.99, "et en avance : en phase");
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
 
-            // Align avec le sidechain : le son de A qui arrive 3 ms apres la note
+            // Align avec le sidechain (comme Neutron : il ecoute) : une boucle de 6 notes ou le son de A arrive 3 ms
+            // apres chaque note, avec un charley (bruit) different a chaque fois ; puis 4 ms AVANT la note
             set (p, ids::layer, 0.0f);
             set (p, ids::offset, 0.0f);
+            set (p, ids::phase, 0.0f);
+            {
+                // A : un kick (attaque nette, hauteur qui descend)
+                juce::AudioBuffer<float> kick (1, 24000);
+                double acc = 0.0;
+                for (int i = 0; i < kick.getNumSamples(); ++i)
+                {
+                    const double t = i / 48000.0;
+                    acc += juce::MathConstants<double>::twoPi * (50.0 + 130.0 * std::exp (-t / 0.03)) / 48000.0;
+                    const double click = i < 48 ? 0.5 * std::exp (-i / 8.0) * ((i % 2) == 0 ? 1.0 : -1.0) : 0.0;
+                    kick.setSample (0, i, (float) (0.8 * std::exp (-t / 0.12) * std::sin (acc) + click));
+                }
+                const auto kickSc = dir.getChildFile ("Kick_Sc.wav");
+                writeWav (kickSc, kick, 48000.0);
+                expect (p.loadSampleFile (kickSc));
+            }
             const auto g = view.computeGeometry();
-            const auto own = view.renderedLayer (0, g, 0.2 * g.rate);
+            const auto own = view.renderedLayer (0, g, 0.6 * g.rate);
             expect (p.enableAllBuses());
             p.prepareToPlay (g.rate, 512);
-            const int delay = juce::roundToInt (0.003 * g.rate);
-            juce::AudioBuffer<float> block (2, 512);
-            for (int pos = 0; pos < 0.2 * g.rate; pos += 512)
-            {
-                block.clear();
-                for (int i = 0; i < 512; ++i)
-                    if (const int k = pos + i - delay; k >= 0 && k < (int) own.size())
-                        for (int c = 0; c < 2; ++c)
-                            block.setSample (c, i, own[(size_t) k]);
-                juce::MidiBuffer midi;
-                if (pos == 0)
-                    midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), 0);
-                p.processBlock (block, midi);
-            }
-            std::vector<float> raw;
-            double rawRate = 0.0;
-            expect (p.readSidechainSamples (raw, rawRate));
-            expectGreaterThan ((int) raw.size(), delay + 1000);
             p.setWaveSource (Wave::sidechain);
-            expect (view.alignPhase());
+            expect (! view.alignPhase(), "pas encore de sidechain");
+            {
+                juce::AudioBuffer<float> silence (2, 512);
+                juce::MidiBuffer none;
+                p.processBlock (silence, none);   // l'hote envoie le sidechain
+            }
+            auto listen = [&] (int delay, juce::uint32 seed)
+            {
+                const int spacing = (int) (0.25 * g.rate), notes = 6;
+                juce::AudioBuffer<float> block (2, 512);
+                juce::Random noise ((juce::int64) seed);
+                std::vector<float> hats ((size_t) (spacing * (notes + 1)));
+                for (auto& v : hats)
+                    v = 0.05f * (noise.nextFloat() * 2.0f - 1.0f);
+                for (int pos = 0; pos < spacing * (notes + 1); pos += 512)
+                {
+                    block.clear();
+                    juce::MidiBuffer midi;
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        const int t = pos + i;
+                        float v = hats[(size_t) t];
+                        for (int note = 1; note <= notes; ++note)   // les queues des notes se chevauchent
+                            if (const int k = t - note * spacing - delay; k >= 0 && k < (int) own.size())
+                                v += own[(size_t) k];
+                        for (int c = 0; c < 2; ++c)
+                            block.setSample (c, i, v);
+                        if (t % spacing == 0 && t / spacing >= 1 && t / spacing <= notes)
+                            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), i);
+                    }
+                    p.processBlock (block, midi);
+                    view.listenTick();
+                }
+            };
+            expect (view.alignPhase(), "ecoute");
+            expect (view.isListening());
+            listen (juce::roundToInt (0.003 * g.rate), 1);
+            expect (view.isListening(), "4 secondes d'ecoute");
+            expect (view.finishListening());
+            expect (view.getAlignMessage().contains ("6 notes"), view.getAlignMessage());
             expectWithinAbsoluteError (p.offsetMs (0), 3.0f, 1000.0f / (float) g.rate + 0.01f, "cale sur le sidechain");
+            expectWithinAbsoluteError (p.phaseDegrees (0), 0.0f, 3.0f);
+            const float first = p.offsetMs (0);
+            expect (view.alignPhase());
+            listen (juce::roundToInt (0.003 * g.rate), 2);
+            expect (view.finishListening());
+            expectWithinAbsoluteError (p.offsetMs (0), first, 0.03f, "ecouter encore : le meme reglage");
+            expect (view.alignPhase());
+            listen (-juce::roundToInt (0.004 * g.rate), 3);
+            expect (view.finishListening());
+            expectWithinAbsoluteError (p.offsetMs (0), -4.0f, 1000.0f / (float) g.rate + 0.01f, "le sidechain arrive avant la note");
+            // Cliquer pendant l'ecoute l'arrete ; rien entendu : rien ne change
+            expect (view.alignPhase());
+            expect (view.isListening());
+            expect (! view.alignPhase(), "un clic pendant l'ecoute l'arrete");
+            expect (! view.isListening());
+            expect (view.alignPhase());
+            expect (! view.finishListening(), "aucune note entendue");
+            expectWithinAbsoluteError (p.offsetMs (0), -4.0f, 1000.0f / (float) g.rate + 0.01f);
+
+            // Bypass : Offset et Phase coupes (gardes), on entend le son sans eux
+            set (p, ids::phase, 90.0f);
+            p.updateParts();
+            p.updateLatency();
+            expectEquals (p.getLatencySamples(), juce::roundToInt (0.004 * g.rate));
+            expect (p.getPlayedSample() != p.getSample());
+            set (p, ids::alignBypass, 1.0f);
+            p.updateParts();
+            p.updateLatency();
+            expectEquals (p.getLatencySamples(), 0, "coupe : plus de latence");
+            expect (p.getPlayedSample() == p.getSample(), "coupe : le son sans rotation");
+            expectWithinAbsoluteError (p.offsetMs (0), -4.0f, 0.03f, "le reglage est garde");
+            expectEquals (p.heardOffsetMs (0), 0.0f);
+            set (p, ids::alignBypass, 0.0f);
+            p.updateParts();
+            expect (p.getPlayedSample() != p.getSample(), "rallume");
+            set (p, ids::alignBypass, 1.0f);
+            p.setWaveSource (Wave::own);
+            expect (view.alignPhase());
+            expect (! p.isAlignBypassed (0), "Align rallume Offset + Phase");
             p.releaseResources();
         }
 
@@ -4389,6 +4466,11 @@ struct SamplerTests : public juce::UnitTest
                 expectWithinAbsoluteError (p.phaseDegrees (0), degrees, 5.0f, "tourne comme B");
                 expectWithinAbsoluteError (p.offsetMs (0), later, 0.05f, "decale comme B");
                 expectGreaterThan (match (p, view), 0.99);
+                const float o = p.offsetMs (0), d = p.phaseDegrees (0);
+                expect (view.alignPhase());
+                expect (view.alignPhase());
+                expectEquals (p.offsetMs (0), o, "cliquer encore : le meme reglage");
+                expectEquals (p.phaseDegrees (0), d);
             }
         }
 

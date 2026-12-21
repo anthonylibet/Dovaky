@@ -101,6 +101,7 @@ namespace dovaky::sampler
             addFloat (ids::pitchTimeScale, "Pitch time", timeScaleRange(), 1.0f, timeScale());
             addFloat (ids::offset, "Offset", NormalisableRange<float> (-maxOffsetMs, maxOffsetMs, 0.01f), 0.0f, ms());
             addFloat (ids::phase, "Phase", NormalisableRange<float> (-180.0f, 180.0f, 0.1f), 0.0f, degrees());
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::alignBypass), prefix + "Offset + Phase off", false));
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::mode), prefix + "Mode", StringArray { "One-shot", "Gate" }, 1));
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::voices), prefix + "Voices", StringArray { "Mono", "Poly" }, 0));
             layout.add (std::make_unique<AudioParameterInt> (pid (ids::root), prefix + "Root note", 0, 127, 60,
@@ -438,6 +439,9 @@ namespace dovaky::sampler
         sidechainRate = sampleRate;
         sidechainWritten = -1;
         sidechainRawWritten = 0;
+        sidechainPre = 0;
+        std::fill (preRollRing.get(), preRollRing.get() + sidechainPreRollSamples, 0.0f);
+        preRollPos = 0;
         for (auto& layer : layers)
             layer.pendingCount = 0;
         updateLatency();
@@ -601,7 +605,7 @@ namespace dovaky::sampler
                 l.unrotated = p;
             };
             auto wanted = partsFor (i);
-            const float phase = wrapDegrees (phaseDegrees (i));
+            const float phase = wrapDegrees (heardPhaseDegrees (i));
             const bool rotate = std::abs (phase) >= 0.05f;
             const bool partsNeutral = ! wanted.on || wanted.isNeutral();
             if (source == nullptr || (partsNeutral && ! rotate))
@@ -711,7 +715,7 @@ namespace dovaky::sampler
         // Chaque son recoit les notes avec son retard : la latence annoncee + son Offset (jamais negatif)
         std::array<int, numLayers> delays {};
         for (int i = 0; i < numLayers; ++i)
-            delays[(size_t) i] = juce::jmax (0, latency.load() + (int) std::round (offsetMs (i) * 0.001 * rate));
+            delays[(size_t) i] = juce::jmax (0, latency.load() + (int) std::round (heardOffsetMs (i) * 0.001 * rate));
         auto schedule = [&] (int kind, int note, float velocity, int at)
         {
             for (int i = 0; i < numLayers; ++i)
@@ -782,23 +786,37 @@ namespace dovaky::sampler
 
         if (sidechainChannels > 0)
         {
-            if (sidechainNoteAt >= 0)
-            {
-                sidechainWritten = 0;
-                sidechainRawWritten = 0;
-                binFill = 0;
-            }
-            const int from = juce::jmax (0, sidechainNoteAt);
             const int n = juce::jmin (numSamples, sidechainCopy.getNumSamples());
-            if (sidechainWritten.load() >= 0 && n > from)
+            if (sidechainChannels > 1)
             {
                 // en mono : la moyenne des canaux
-                if (sidechainChannels > 1)
-                {
-                    sidechainCopy.addFrom (0, from, sidechainCopy, 1, from, n - from);
-                    sidechainCopy.applyGain (0, from, n - from, 0.5f);
-                }
-                captureSidechain (sidechainCopy, from, n - from);
+                sidechainCopy.addFrom (0, 0, sidechainCopy, 1, 0, n);
+                sidechainCopy.applyGain (0, 0, n, 0.5f);
+            }
+            const float* mono = sidechainCopy.getReadPointer (0);
+            if (sidechainNoteAt >= 0 && sidechainNoteAt < n)
+            {
+                // Une note : l'enregistrement repart, avec ce qui precedait (jusqu'a maxOffsetMs) devant
+                pushPreRoll (mono, sidechainNoteAt);
+                sidechainRawWritten.store (0, std::memory_order_release);
+                sidechainNotes.store (sidechainNotes.load() + 1, std::memory_order_release);
+                const int pre = juce::jmin (sidechainPreRollSamples,
+                                            (int) std::ceil (maxOffsetMs * 0.001 * sidechainRate.load()) + 1);
+                for (int k = 0; k < pre; ++k)
+                    sidechainRaw[(size_t) k].store (preRollRing[(size_t) ((preRollPos - pre + k + 2 * sidechainPreRollSamples)
+                                                                          % sidechainPreRollSamples)], std::memory_order_relaxed);
+                sidechainPre.store (pre, std::memory_order_relaxed);
+                sidechainRawWritten.store (pre, std::memory_order_release);
+                sidechainWritten = 0;
+                binFill = 0;
+                captureSidechain (sidechainCopy, sidechainNoteAt, n - sidechainNoteAt);
+                pushPreRoll (mono + sidechainNoteAt, n - sidechainNoteAt);
+            }
+            else
+            {
+                if (sidechainWritten.load() >= 0)
+                    captureSidechain (sidechainCopy, 0, n);
+                pushPreRoll (mono, n);
             }
         }
 
@@ -856,14 +874,37 @@ namespace dovaky::sampler
         return written >= 0;
     }
 
-    bool SamplerProcessor::readSidechainSamples (std::vector<float>& samples, double& rate) const
+    bool SamplerProcessor::readSidechainTake (SidechainTake& take) const
     {
-        const int written = sidechainWritten.load (std::memory_order_acquire) >= 0 ? sidechainRawWritten.load (std::memory_order_acquire) : -1;
-        rate = sidechainRate.load();
-        samples.resize ((size_t) juce::jmax (0, written));
-        for (size_t i = 0; i < samples.size(); ++i)
-            samples[i] = sidechainRaw[i].load (std::memory_order_relaxed);
-        return written > 0;
+        // Le numero de la note avant et apres la copie : une note arrivee entre-temps a tout remplace
+        const int note = sidechainNotes.load (std::memory_order_acquire);
+        if (note < 0)
+            return false;
+        const int written = sidechainRawWritten.load (std::memory_order_acquire);
+        const int pre = sidechainPre.load (std::memory_order_relaxed);
+        take.samples.resize ((size_t) juce::jmax (0, written));
+        for (size_t i = 0; i < take.samples.size(); ++i)
+            take.samples[i] = sidechainRaw[i].load (std::memory_order_relaxed);
+        if (sidechainNotes.load (std::memory_order_acquire) != note || written < pre)
+            return false;
+        take.preRoll = pre;
+        take.rate = sidechainRate.load();
+        take.note = note;
+        return true;
+    }
+
+    void SamplerProcessor::pushPreRoll (const float* data, int count)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            preRollRing[(size_t) preRollPos] = data[i];
+            preRollPos = (preRollPos + 1) % sidechainPreRollSamples;
+        }
+    }
+
+    bool SamplerProcessor::isAlignBypassed (int layer) const
+    {
+        return apvts.getRawParameterValue (paramId (ids::alignBypass, layer))->load() > 0.5f;
     }
 
     float SamplerProcessor::offsetMs (int layer) const
@@ -875,9 +916,9 @@ namespace dovaky::sampler
     {
         // L'avance la plus grande parmi les sons joues : tout est retarde d'autant, l'hote compense
         const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
-        float advance = juce::jmax (0.0f, -offsetMs (0));
+        float advance = juce::jmax (0.0f, -heardOffsetMs (0));
         if (isLayerOn())
-            advance = juce::jmax (advance, -offsetMs (1));
+            advance = juce::jmax (advance, -heardOffsetMs (1));
         const int samples = (int) std::round (advance * 0.001 * rate);
         if (samples != latency.load())
         {

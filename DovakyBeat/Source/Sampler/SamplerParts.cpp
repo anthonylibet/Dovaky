@@ -417,24 +417,49 @@ namespace dovaky::sampler
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
                              const std::vector<float>& reference, int maxLag, double sampleRate)
     {
+        return findAlignment (own, ownTurned, std::vector<std::vector<float>> { reference }, maxLag, sampleRate);
+    }
+
+    Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
+                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate)
+    {
         Alignment result;
         const int length = (int) juce::jmin (own.size(), ownTurned.size());
-        if (length == 0 || maxLag < 0 || (int) reference.size() < length + 2 * maxLag)
+        if (length == 0 || maxLag < 0 || references.empty())
             return result;
+        for (const auto& reference : references)
+            if ((int) reference.size() < length + 2 * maxLag)
+                return result;
         const int lags = 2 * maxLag + 1;
         const RotationModel model (own, ownTurned, (size_t) length, sampleRate);
 
+        // Correlations et energies de chaque reference, additionnees : le son edite compare a toutes a la fois
         size_t n = 1;
         while (n < (size_t) (2 * length + 2 * maxLag))
             n <<= 1;
-        std::vector<Complex> r (n);
-        for (int i = 0; i < length + 2 * maxLag; ++i)
-            r[(size_t) i] = reference[(size_t) i];
-        fft (r, false);
-        const auto cp = correlate (model.p, r, lags), cq = correlate (model.q, r, lags), cs = correlate (model.s, r, lags);
+        std::vector<double> cp ((size_t) lags, 0.0), cq ((size_t) lags, 0.0), cs ((size_t) lags, 0.0);
         std::vector<double> prefix ((size_t) (length + 2 * maxLag + 1), 0.0);
-        for (size_t i = 0; i + 1 < prefix.size(); ++i)
-            prefix[i + 1] = prefix[i] + (double) reference[i] * reference[i];
+        for (const auto& reference : references)
+        {
+            std::vector<Complex> r (n);
+            for (int i = 0; i < length + 2 * maxLag; ++i)
+                r[(size_t) i] = reference[(size_t) i];
+            fft (r, false);
+            const auto p = correlate (model.p, r, lags), q = correlate (model.q, r, lags), z = correlate (model.s, r, lags);
+            for (int e = 0; e < lags; ++e)
+            {
+                cp[(size_t) e] += p[(size_t) e];
+                cq[(size_t) e] += q[(size_t) e];
+                cs[(size_t) e] += z[(size_t) e];
+            }
+            double sum = 0.0;
+            for (size_t i = 0; i + 1 < prefix.size(); ++i)
+            {
+                sum += (double) reference[i] * reference[i];
+                prefix[i + 1] += sum;
+            }
+        }
+        const double copies = (double) references.size();   // le son edite, une fois par reference
 
         // Toutes les rotations (par degre) a chaque decalage, puis au dixieme de degre autour de la meilleure
         constexpr int steps = 360;
@@ -444,7 +469,7 @@ namespace dovaky::sampler
             const double a = juce::degreesToRadians ((double) degreesOf (k, steps));
             cosines[(size_t) k] = std::cos (a);
             sines[(size_t) k] = std::sin (a);
-            norms[(size_t) k] = 1.0 / std::sqrt (juce::jmax (1.0e-20, model.energy (cosines[(size_t) k], sines[(size_t) k])));
+            norms[(size_t) k] = 1.0 / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (cosines[(size_t) k], sines[(size_t) k])));
             penalties[(size_t) k] = 0.003 * std::abs (degreesOf (k, steps)) / 180.0;
         }
         double best = 0.0;
@@ -480,7 +505,7 @@ namespace dovaky::sampler
             const float d = wrapDegrees (degreesOf (bestK, steps) + 0.1f * (float) t);
             const double a = juce::degreesToRadians ((double) d), c = std::cos (a), sn = std::sin (a);
             const double dot = cp[(size_t) bestE] + c * cq[(size_t) bestE] - sn * cs[(size_t) bestE];
-            const double score = dot / std::sqrt (juce::jmax (1.0e-20, model.energy (c, sn)) * energy) - 0.003 * std::abs (d) / 180.0;
+            const double score = dot / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (c, sn)) * energy) - 0.003 * std::abs (d) / 180.0;
             if (score > fine)
             {
                 fine = score;
