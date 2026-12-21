@@ -58,7 +58,7 @@ namespace dovaky::sampler
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
         setTooltip (fr ("Double-click: add a point (on a point: remove it)  ·  click a point: hard / smooth  ·  "
-                        "drag a small circle: curve  ·  right-click: step point, reset  ·  Shift: tempo grid  ·  wheel: zoom"));
+                        "drag a small dot: curve  ·  right-click: step point, reset  ·  Shift: tempo grid  ·  wheel: zoom"));
 
         zeroSnap.setTooltip (fr ("Snap: the start and the end land where the wave crosses zero (no click)"));
         zeroSnap.setClickingTogglesState (true);
@@ -359,7 +359,8 @@ namespace dovaky::sampler
                     return false;
                 const auto& a = env[h.index];
                 const auto& b = env[h.index + 1];
-                return a.type != Envelope::Type::step && std::abs (a.value - b.value) > (pitchView ? 0.05f : 0.01f)
+                return a.type != Envelope::Type::step && ! env.isSmoothAt (h.index) && ! env.isSmoothAt (h.index + 1)
+                    && std::abs (a.value - b.value) > (pitchView ? 0.05f : 0.01f)
                     && wide (g.heardForMs (a.ms), g.heardForMs (b.ms));
             }
             case Kind::none:
@@ -1157,21 +1158,32 @@ namespace dovaky::sampler
 
     void EnvelopeView::paintPoint (Graphics& g, Point<float> p, Envelope::Type type, bool big) const
     {
-        // Comme ShaperBox : des ronds blancs. Hard : un gros rond ; Smooth : un petit ; Step : un anneau
-        const float r = type == Envelope::Type::smooth ? handleRadius - 0.5f : handleRadius + 1.0f;
-        const float shown = big ? r + 1.5f : r;
+        // Comme ShaperBox : Hard, un rond blanc sur la courbe ; Smooth, un anneau blanc (souvent dans le vide :
+        // la courbe s'etire vers lui) ; Step, un rond blanc barre d'un palier
+        const float r = (type == Envelope::Type::smooth ? handleRadius - 0.5f : handleRadius + 1.0f) + (big ? 1.5f : 0.0f);
         if (big)
         {
             g.setColour (Colours::white.withAlpha (0.16f));
-            g.fillEllipse (Rectangle<float> (2 * (shown + 5.0f), 2 * (shown + 5.0f)).withCentre (p));
+            g.fillEllipse (Rectangle<float> (2 * (r + 5.0f), 2 * (r + 5.0f)).withCentre (p));
+        }
+        const auto disc = Rectangle<float> (2 * r, 2 * r).withCentre (p);
+        if (type == Envelope::Type::smooth)
+        {
+            g.setColour (colours::background.withAlpha (0.55f));
+            g.fillEllipse (disc);
+            g.setColour (Colours::white);
+            g.drawEllipse (disc.reduced (0.8f), 1.6f);
+            return;
         }
         g.setColour (colours::background);
-        g.fillEllipse (Rectangle<float> (2 * shown + 3.0f, 2 * shown + 3.0f).withCentre (p));
+        g.fillEllipse (disc.expanded (1.5f));
         g.setColour (Colours::white);
+        g.fillEllipse (disc);
         if (type == Envelope::Type::step)
-            g.drawEllipse (Rectangle<float> (2 * shown - 2.0f, 2 * shown - 2.0f).withCentre (p), 2.0f);
-        else
-            g.fillEllipse (Rectangle<float> (2 * shown, 2 * shown).withCentre (p));
+        {
+            g.setColour (colours::background);
+            g.fillRoundedRectangle (Rectangle<float> (r * 1.3f, 1.8f).withCentre (p), 0.9f);
+        }
     }
 
     void EnvelopeView::paintEnvelopeHandles (Graphics& g, const Geometry& geo) const
@@ -1179,16 +1191,16 @@ namespace dovaky::sampler
         const auto env = shownEnvelope();
         auto curveHandle = [&] (Handle h)
         {
-            // La poignee de courbe d'un segment : un petit rond creux
+            // La poignee de courbe d'un segment : un petit point discret sur la courbe
             if (! isAvailable (geo, h))
                 return;
-            const auto p = handlePosition (geo, h);
-            const float r = hover == h || dragging == h ? curveRadius + 1.0f : curveRadius;
-            const auto circle = Rectangle<float> (2 * r, 2 * r).withCentre (p);
-            g.setColour (colours::background);
-            g.fillEllipse (circle);
-            g.setColour (Colours::white.withAlpha (hover == h || dragging == h ? 1.0f : 0.7f));
-            g.drawEllipse (circle, 1.1f);
+            const bool active = hover == h || dragging == h;
+            const float r = active ? curveRadius + 1.5f : curveRadius;
+            const auto dot = Rectangle<float> (2 * r, 2 * r).withCentre (handlePosition (geo, h));
+            g.setColour (colours::background.withAlpha (0.7f));
+            g.fillEllipse (dot.expanded (1.0f));
+            g.setColour (Colours::white.withAlpha (active ? 1.0f : 0.6f));
+            g.fillEllipse (dot);
         };
         for (int i = 0; i + 1 < env.count; ++i)
             curveHandle (Handle::segment (i));
@@ -1286,27 +1298,8 @@ namespace dovaky::sampler
                     g.fillPath (fill);
                     g.setColour (envelopeColour());
                     g.strokePath (curve, PathStrokeType (2.4f, PathStrokeType::curved, PathStrokeType::rounded));
-
-                    // Note relachee avant le dernier point : le reste de l'enveloppe (jamais atteint) en pointilles,
-                    // pour que ses points ne restent pas seuls dans le vide
-                    const double lastHeard = geo.heardForMs (env.endMs());
-                    if (geo.releaseStart >= 0.0 && geo.releaseStart < lastHeard)
-                    {
-                        Path rest;
-                        const float x0 = jmax (area.getX(), geo.xForHeard (geo.releaseStart));
-                        const float x1 = jmin (area.getRight(), geo.xForHeard (lastHeard));
-                        auto y = [&] (float x) { return geo.yFor (jmax (0.0f, voice.amp.valueAt (geo.heardAt (x), voice.samplesPerMs))); };
-                        rest.startNewSubPath (x0, y (x0));
-                        for (float x = x0 + step; x < x1; x += step)
-                            rest.lineTo (x, y (x));
-                        rest.lineTo (x1, geo.yFor (env.last().value));
-                        Path dashedRest;
-                        const float dashes[] = { 3.0f, 3.0f };
-                        PathStrokeType (1.2f).createDashedStroke (dashedRest, rest, dashes, 2);
-                        g.setColour (colours::text.withAlpha (0.35f));
-                        g.fillPath (dashedRest);
-                    }
                 }
+
                 // La boucle de l'enveloppe : la partie qui se repete
                 if (env.hasLoop())
                 {

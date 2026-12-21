@@ -3017,31 +3017,41 @@ struct SamplerTests : public juce::UnitTest
             Envelope hill = Envelope::flat (0.0f);
             hill.insert (100.0, 1.0f);
             hill.insert (200.0, 0.0f);
-            const float sharpNear = hill.valueAtMs (95.0);
             hill[1].type = Type::smooth;
-            expectWithinAbsoluteError (hill.smoothSlope (1), 0.0, 1.0e-12, "Smooth au sommet : tangente plate");
-            expectLessThan (std::abs (hill.valueAtMs (105.0) - hill.valueAtMs (95.0)), 0.02f, "le sommet est arrondi (symetrique)");
-            expectGreaterThan (hill.valueAtMs (95.0), sharpNear, "plus rond qu'un angle pres du sommet");
+            expect (hill.isSmoothAt (1) && ! hill.isSmoothAt (0) && ! hill.isSmoothAt (2), "seuls les points du milieu attirent");
+            // Bezier de (0, 0) a (200, 0), tiree vers (100, 1) : la moitie de la hauteur au milieu, sans passer par le point
+            expectWithinAbsoluteError (hill.valueAtMs (100.0), 0.5f, 0.01f, "Smooth : la courbe s'etire vers le point sans l'atteindre");
+            expectWithinAbsoluteError (hill.valueAtMs (95.0), hill.valueAtMs (105.0), 0.01f, "le sommet est arrondi (symetrique)");
             float previous = -1.0f, highest = 0.0f;
             for (double ms = 0.0; ms <= 100.0; ms += 1.0)
             {
                 const float v = hill.valueAtMs (ms);
                 expect (v >= previous - 1.0e-6f, "Smooth : la montee reste montante");
                 previous = v;
-                highest = juce::jmax (highest, v);
             }
-            for (double ms = 100.0; ms <= 200.0; ms += 1.0)
+            for (double ms = 0.0; ms <= 200.0; ms += 1.0)
                 highest = juce::jmax (highest, hill.valueAtMs (ms));
-            expectLessOrEqual (highest, 1.0f + 1.0e-6f, "pas de depassement");
+            expectLessOrEqual (highest, 1.0f, "jamais au-dela du point");
 
-            Envelope ramp = Envelope::flat (0.0f);
-            ramp.insert (100.0, 0.5f);
-            ramp.insert (200.0, 1.0f);
-            ramp[1].type = Type::smooth;
-            expectGreaterThan (ramp.smoothSlope (1), 0.0, "Smooth au milieu d'une montee : la pente continue");
-            expectWithinAbsoluteError (ramp.valueAtMs (150.0), 0.75f, 0.03f);
+            // Deux Smooth de suite : la courbe passe par leur milieu
+            Envelope wave = Envelope::flat (0.0f);
+            wave.insert (100.0, 1.0f);
+            wave.insert (200.0, -1.0f);
+            wave.insert (300.0, 0.0f);
+            wave[1].type = Type::smooth;
+            wave[2].type = Type::smooth;
+            expectWithinAbsoluteError (wave.valueAtMs (150.0), 0.0f, 0.01f, "le milieu de deux Smooth");
+            expectGreaterThan (wave.valueAtMs (100.0), 0.3f);
+            expectLessThan (wave.valueAtMs (100.0), 0.9f);
+            expectLessThan (wave.valueAtMs (200.0), -0.3f);
 
-            // Le type passe dans le texte ; un ancien texte sans type donne des points Sharp
+            // Apres un palier, le saut arrive sur le point : il reste Hard
+            Envelope afterStep = hill;
+            afterStep[0].type = Type::step;
+            expect (! afterStep.isSmoothAt (1));
+            expectWithinAbsoluteError (afterStep.valueAtMs (100.0), 1.0f, 0.02f);
+
+            // Le type passe dans le texte ; un ancien texte sans type donne des points Hard
             hill[0].type = Type::step;
             expect (Envelope::fromString (hill.toString(), back) && back == hill && back[1].type == Type::smooth && back[0].type == Type::step);
             expect (Envelope::fromString ("0 0;0 0 0;100 1 0.5", back));
@@ -4768,9 +4778,9 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
         }
         else
         {
-            // Les trois types de points : Sharp (angle), Step (palier), Smooth (arrondi)
-            add (0.0, 0.0f, 0.6f); add (30.0, 1.0f, -0.6f); add (90.0, 0.5f, 0.0f, Type::step);
-            add (140.0, 0.85f, 0.0f, Type::smooth); add (260.0, 0.55f, 0.0f, Type::smooth); add (450.0, 0.3f, 0.0f);
+            // Les trois types de points : Hard (angle), Step (palier), Smooth (la courbe s'etire vers lui)
+            add (0.0, 0.0f, 0.6f); add (25.0, 1.0f, -0.6f); add (70.0, 0.5f, 0.0f, Type::step);
+            add (110.0, 0.9f, 0.0f); add (170.0, 0.1f, 0.0f, Type::smooth); add (230.0, 0.75f, 0.0f); add (400.0, 0.3f, 0.0f);
             proc.setEnvelope (sampler::SamplerProcessor::Env::amp, e);
         }
     }

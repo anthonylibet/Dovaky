@@ -82,36 +82,40 @@ namespace dovaky::sampler
             const auto& b = points[(size_t) i + 1];
             if (a.type == Type::step)
                 return a.value;   // palier : la valeur reste jusqu'au point suivant
-            float p = (float) juce::jlimit (0.0, 1.0, (x - t0 + 1.0) / (length + 1.0));
-            if ((a.type == Type::smooth || b.type == Type::smooth) && std::abs (b.value - a.value) > 1.0e-9f)
+            const bool smoothA = isSmoothAt (i), smoothB = isSmoothAt (i + 1);
+            if (smoothA || smoothB)
             {
-                // Hermite : aux points Smooth, la pente qui passe en douceur ; aux autres, celle du segment droit
-                const double span = b.ms - a.ms, d = (b.value - a.value) / juce::jmax (1.0e-9, span);
-                const double m0 = (a.type == Type::smooth ? smoothSlope (i) : d) / d;
-                const double m1 = (b.type == Type::smooth ? smoothSlope (i + 1) : d) / d;
-                const double q = p, q2 = q * q, q3 = q2 * q;
-                const double h = (-2.0 * q3 + 3.0 * q2) + (q3 - 2.0 * q2 + q) * m0 + (q3 - q2) * m1;   // 0 -> 1
-                p = (float) juce::jlimit (0.0, 1.0, h);
+                // Un point Smooth attire la courbe sans qu'elle passe par lui (comme ShaperBox) : une courbe de
+                // Bezier qui part du voisin d'avant (ou du milieu, s'il est Smooth aussi), tiree vers le point,
+                // jusqu'au voisin d'apres (ou au milieu). Deux Smooth de suite : la courbe passe par leur milieu.
+                const int k = smoothA && (! smoothB || x < 0.5 * (t0 + t1)) ? i : i + 1;
+                const auto& c = points[(size_t) k];
+                const auto& before = points[(size_t) k - 1];
+                const auto& after = points[(size_t) k + 1];
+                const double xc = time (k), yc = c.value;
+                double x0 = time (k - 1), y0 = before.value, x1 = time (k + 1), y1 = after.value;
+                if (isSmoothAt (k - 1)) { x0 = 0.5 * (x0 + xc); y0 = 0.5 * (y0 + yc); }
+                if (isSmoothAt (k + 1)) { x1 = 0.5 * (x1 + xc); y1 = 0.5 * (y1 + yc); }
+                // x(t) = (1-t)^2 x0 + 2t(1-t) xc + t^2 x1 (croissant) : on cherche t, puis y(t)
+                const double qa = x0 - 2.0 * xc + x1, qb = 2.0 * (xc - x0), qc = x0 - x;
+                double t;
+                if (std::abs (qa) < 1.0e-9)
+                    t = qb > 1.0e-12 ? -qc / qb : 0.0;
+                else
+                    t = (-qb + std::sqrt (juce::jmax (0.0, qb * qb - 4.0 * qa * qc))) / (2.0 * qa);
+                t = juce::jlimit (0.0, 1.0, t);
+                return (float) ((1.0 - t) * (1.0 - t) * y0 + 2.0 * t * (1.0 - t) * yc + t * t * y1);
             }
+            const float p = (float) juce::jlimit (0.0, 1.0, (x - t0 + 1.0) / (length + 1.0));
             return segmentValue (a.value, b.value, a.curve, p);
         }
         return last().value;
     }
 
-    double Envelope::smoothSlope (int i) const
+    bool Envelope::isSmoothAt (int i) const
     {
-        // Fritsch-Carlson : moyenne harmonique des pentes voisines ; 0 a un sommet, un creux ou un bout
-        if (i <= 0 || i >= count - 1)
-            return 0.0;
-        const auto& p0 = points[(size_t) i - 1];
-        const auto& p1 = points[(size_t) i];
-        const auto& p2 = points[(size_t) i + 1];
-        if (p1.ms - p0.ms < 1.0e-9 || p2.ms - p1.ms < 1.0e-9 || p0.type == Type::step || p1.type == Type::step)
-            return 0.0;
-        const double d0 = (p1.value - p0.value) / (p1.ms - p0.ms), d1 = (p2.value - p1.value) / (p2.ms - p1.ms);
-        if (d0 * d1 <= 0.0)
-            return 0.0;
-        return 2.0 / (1.0 / d0 + 1.0 / d1);
+        // Seuls les points du milieu attirent la courbe ; apres un palier (Step), le saut arrive sur le point
+        return i > 0 && i < count - 1 && points[(size_t) i].type == Type::smooth && points[(size_t) i - 1].type != Type::step;
     }
 
     bool Envelope::isOverAt (double at, double samplesPerMs) const

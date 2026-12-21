@@ -10,9 +10,9 @@ namespace dovaky::sampler
     struct Envelope
     {
         static constexpr int maxPoints = 32;
-        /** Type d'un point, du plus droit au plus rond : Step (la valeur reste jusqu'au point suivant, puis saute),
-            Sharp (segments droits, un angle au point) et Smooth (la courbe passe en douceur par le point : pas
-            d'angle, pas de depassement ; a un sommet ou un creux elle s'arrondit a plat). */
+        /** Type d'un point : Hard (sharp : segments droits ou courbes, un angle au point), Smooth (comme ShaperBox :
+            la courbe est attiree par le point sans passer par lui, en douceur, sans depasser) et Step (la valeur
+            reste jusqu'au point suivant, puis saute). */
         enum class Type : std::uint8_t { sharp = 0, smooth = 1, step = 2 };
         static constexpr int numTypes = 3;
         static const char* typeName (Type t) { return t == Type::smooth ? "Smooth" : t == Type::step ? "Step" : "Hard"; }
@@ -61,8 +61,8 @@ namespace dovaky::sampler
         void sanitize (float lo, float hi);
         /** Ajoute un point (garde l'ordre) ; son index, -1 s'il n'y a plus de place. */
         int insert (double ms, float value, Type type = Type::sharp);
-        /** Pente (valeur par ms) de la courbe au point i, s'il est Smooth : monotone (pas de depassement). */
-        double smoothSlope (int i) const;
+        /** Le point i attire la courbe sans qu'elle passe par lui (Smooth, au milieu, pas apres un palier). */
+        bool isSmoothAt (int i) const;
         void remove (int index);
 
         juce::String toString() const;
