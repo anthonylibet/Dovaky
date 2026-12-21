@@ -10,14 +10,22 @@ namespace dovaky::sampler
     struct Envelope
     {
         static constexpr int maxPoints = 32;
+        /** Type d'un point, du plus droit au plus rond : Step (la valeur reste jusqu'au point suivant, puis saute),
+            Sharp (segments droits, un angle au point) et Smooth (la courbe passe en douceur par le point : pas
+            d'angle, pas de depassement ; a un sommet ou un creux elle s'arrondit a plat). */
+        enum class Type : std::uint8_t { sharp = 0, smooth = 1, step = 2 };
+        static constexpr int numTypes = 3;
+        static const char* typeName (Type t) { return t == Type::smooth ? "Smooth" : t == Type::step ? "Step" : "Sharp"; }
         struct Point
         {
             double ms = 0.0;
             float value = 0.0f;
             float curve = 0.0f;   // le segment vers le point suivant : -1 .. +1 (positif : bombe vers le haut)
+            Type type = Type::sharp;
             bool operator== (const Point& o) const
             {
-                return std::abs (ms - o.ms) < 1.0e-9 && std::abs (value - o.value) < 1.0e-7f && std::abs (curve - o.curve) < 1.0e-7f;
+                return std::abs (ms - o.ms) < 1.0e-9 && std::abs (value - o.value) < 1.0e-7f && std::abs (curve - o.curve) < 1.0e-7f
+                    && type == o.type;
             }
         };
         std::array<Point, maxPoints> points {};
@@ -52,7 +60,9 @@ namespace dovaky::sampler
         /** Remet en ordre : au moins un point, le premier a 0 ms, temps croissants, valeurs dans [lo, hi]. */
         void sanitize (float lo, float hi);
         /** Ajoute un point (garde l'ordre) ; son index, -1 s'il n'y a plus de place. */
-        int insert (double ms, float value);
+        int insert (double ms, float value, Type type = Type::sharp);
+        /** Pente (valeur par ms) de la courbe au point i, s'il est Smooth : monotone (pas de depassement). */
+        double smoothSlope (int i) const;
         void remove (int index);
 
         juce::String toString() const;

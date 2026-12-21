@@ -78,11 +78,40 @@ namespace dovaky::sampler
             const double length = t1 - t0;
             if (length <= 0.0)
                 continue;
-            const float p = (float) juce::jlimit (0.0, 1.0, (x - t0 + 1.0) / (length + 1.0));
             const auto& a = points[(size_t) i];
-            return segmentValue (a.value, points[(size_t) i + 1].value, a.curve, p);
+            const auto& b = points[(size_t) i + 1];
+            if (a.type == Type::step)
+                return a.value;   // palier : la valeur reste jusqu'au point suivant
+            float p = (float) juce::jlimit (0.0, 1.0, (x - t0 + 1.0) / (length + 1.0));
+            if ((a.type == Type::smooth || b.type == Type::smooth) && std::abs (b.value - a.value) > 1.0e-9f)
+            {
+                // Hermite : aux points Smooth, la pente qui passe en douceur ; aux autres, celle du segment droit
+                const double span = b.ms - a.ms, d = (b.value - a.value) / juce::jmax (1.0e-9, span);
+                const double m0 = (a.type == Type::smooth ? smoothSlope (i) : d) / d;
+                const double m1 = (b.type == Type::smooth ? smoothSlope (i + 1) : d) / d;
+                const double q = p, q2 = q * q, q3 = q2 * q;
+                const double h = (-2.0 * q3 + 3.0 * q2) + (q3 - 2.0 * q2 + q) * m0 + (q3 - q2) * m1;   // 0 -> 1
+                p = (float) juce::jlimit (0.0, 1.0, h);
+            }
+            return segmentValue (a.value, b.value, a.curve, p);
         }
         return last().value;
+    }
+
+    double Envelope::smoothSlope (int i) const
+    {
+        // Fritsch-Carlson : moyenne harmonique des pentes voisines ; 0 a un sommet, un creux ou un bout
+        if (i <= 0 || i >= count - 1)
+            return 0.0;
+        const auto& p0 = points[(size_t) i - 1];
+        const auto& p1 = points[(size_t) i];
+        const auto& p2 = points[(size_t) i + 1];
+        if (p1.ms - p0.ms < 1.0e-9 || p2.ms - p1.ms < 1.0e-9 || p0.type == Type::step || p1.type == Type::step)
+            return 0.0;
+        const double d0 = (p1.value - p0.value) / (p1.ms - p0.ms), d1 = (p2.value - p1.value) / (p2.ms - p1.ms);
+        if (d0 * d1 <= 0.0)
+            return 0.0;
+        return 2.0 / (1.0 / d0 + 1.0 / d1);
     }
 
     bool Envelope::isOverAt (double at, double samplesPerMs) const
@@ -100,6 +129,7 @@ namespace dovaky::sampler
             if (! std::isfinite (p.ms)) p.ms = previous;
             if (! std::isfinite (p.value)) p.value = lo;
             if (! std::isfinite (p.curve)) p.curve = 0.0f;
+            if ((int) p.type >= numTypes) p.type = Type::sharp;
             p.ms = i == 0 ? 0.0 : juce::jlimit (previous, 600000.0, p.ms);
             p.value = juce::jlimit (lo, hi, p.value);
             p.curve = juce::jlimit (-1.0f, 1.0f, p.curve);
@@ -113,7 +143,7 @@ namespace dovaky::sampler
             loop = false;
     }
 
-    int Envelope::insert (double ms, float value)
+    int Envelope::insert (double ms, float value, Type type)
     {
         if (count >= maxPoints)
             return -1;
@@ -123,7 +153,7 @@ namespace dovaky::sampler
             ++index;
         for (int i = count; i > index; --i)
             points[(size_t) i] = points[(size_t) i - 1];
-        points[(size_t) index] = { ms, value, index < count ? points[(size_t) index - 1].curve : 0.0f };
+        points[(size_t) index] = { ms, value, index < count ? points[(size_t) index - 1].curve : 0.0f, type };
         ++count;
         if (loopStart >= index)
             ++loopStart;
@@ -148,13 +178,14 @@ namespace dovaky::sampler
 
     juce::String Envelope::toString() const
     {
-        // "boucle debut;ms valeur courbe;..."
+        // "boucle debut;ms valeur courbe type;..."
         juce::StringArray parts;
         parts.add (juce::String (loop ? 1 : 0) + " " + juce::String (loopStart));
         for (int i = 0; i < count; ++i)
         {
             const auto& p = points[(size_t) i];
-            parts.add (juce::String (p.ms, 6) + " " + juce::String ((double) p.value, 7) + " " + juce::String ((double) p.curve, 7));
+            parts.add (juce::String (p.ms, 6) + " " + juce::String ((double) p.value, 7) + " " + juce::String ((double) p.curve, 7)
+                       + " " + juce::String ((int) p.type));
         }
         return parts.joinIntoString (";");
     }
@@ -174,7 +205,9 @@ namespace dovaky::sampler
             const auto v = juce::StringArray::fromTokens (parts[i], " ", "");
             if (v.size() < 3)
                 return false;
-            e.points[(size_t) e.count++] = { v[0].getDoubleValue(), v[1].getFloatValue(), v[2].getFloatValue() };
+            const int type = v.size() > 3 ? v[3].getIntValue() : 0;   // sans type : Sharp
+            e.points[(size_t) e.count++] = { v[0].getDoubleValue(), v[1].getFloatValue(), v[2].getFloatValue(),
+                                             type >= 0 && type < numTypes ? (Type) type : Type::sharp };
         }
         if (e.count == 0)
             return false;
@@ -190,7 +223,8 @@ namespace dovaky::sampler
         {
             const auto& a = points[(size_t) i];
             const auto& b = o.points[(size_t) i];
-            if (std::abs (a.ms - b.ms) > 1.0e-5 || std::abs (a.value - b.value) > 1.0e-6f || std::abs (a.curve - b.curve) > 1.0e-6f)
+            if (std::abs (a.ms - b.ms) > 1.0e-5 || std::abs (a.value - b.value) > 1.0e-6f || std::abs (a.curve - b.curve) > 1.0e-6f
+                || a.type != b.type)
                 return false;
         }
         return true;

@@ -91,6 +91,19 @@ namespace dovaky::sampler
         /** Ajouter un point de l'enveloppe affichee la (pixels de la vue) ; son index, -1 si impossible. */
         int addPoint (juce::Point<float>, bool snap = false);
         void removePoint (int index);
+        /** Type des points : celui du point choisi (le dernier touche) change, et les nouveaux points le prennent. */
+        void setPointType (Envelope::Type);
+        /** Le type montre : celui du point choisi, sinon celui des nouveaux points. */
+        Envelope::Type shownPointType() const;
+        void setPointTypeOf (int index, Envelope::Type);
+        int getSelectedPoint() const;
+        void selectPoint (int index)
+        {
+            selectedPoint = index;
+            repaint();
+            if (onEnvelopeChanged != nullptr)
+                onEnvelopeChanged();   // le type du point choisi s'affiche sous la courbe
+        }
         /** Boucle de l'enveloppe affichee : de ce point au dernier (-1 : la couper). */
         void setLoop (int fromPoint);
         void toggleLoop();
@@ -137,6 +150,7 @@ namespace dovaky::sampler
         void paintPitch (juce::Graphics&, const Geometry&) const;
         void paintEnvelopeHandles (juce::Graphics&, const Geometry&) const;
         void paintDot (juce::Graphics&, juce::Point<float>, juce::Colour, bool big) const;
+        void paintPoint (juce::Graphics&, juce::Point<float>, Envelope::Type, juce::Colour, bool big, bool selected) const;
         void setParam (const char* id, float value);
         float param (const char* id) const;
         juce::String describe (Handle) const;
@@ -152,6 +166,8 @@ namespace dovaky::sampler
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
         bool pitchView = false;
+        int selectedPoint = -1;                                  // le point choisi (son type s'affiche sous la courbe)
+        Envelope::Type newPointType = Envelope::Type::sharp;     // le type des points ajoutes
         mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir
         mutable std::vector<PitchPoint> track;
         mutable const SampleData* trackedSample = nullptr;
@@ -161,6 +177,16 @@ namespace dovaky::sampler
         float curveAtDown = 0.0f;
         juce::String dragText;
         juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
+    };
+
+    /** Un des trois types de point, dessine en petite courbe (Step : palier, Sharp : angle, Smooth : arrondi). */
+    class PointTypeButton : public juce::Button
+    {
+    public:
+        explicit PointTypeButton (Envelope::Type t) : juce::Button (Envelope::typeName (t)), type (t) { setWantsKeyboardFocus (false); }
+        void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+        juce::Colour accent { 0xff5b8cff };
+        const Envelope::Type type;
     };
 
     /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages).
@@ -275,6 +301,8 @@ namespace dovaky::sampler
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
         juce::TextButton loopButton { "Loop" }, shapesButton { "Shapes" };   // sous la courbe : boucle et formes de l'enveloppe
+        std::array<PointTypeButton, Envelope::numTypes> pointTypes { PointTypeButton (Envelope::Type::step), PointTypeButton (Envelope::Type::sharp),
+                                                                     PointTypeButton (Envelope::Type::smooth) };
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
         std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)

@@ -260,6 +260,13 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   grille des doubles croches au tempo (et, en vue Pitch, en demi-tons entiers) ;
 - tirer un **losange** (au milieu de chaque segment) vers le haut ou le bas **courbe le segment** (vers le haut :
   il se bombe vers le haut, qu'il monte ou qu'il descende) ; **double-clic** : droit ;
+- **trois types de points**, comme les nœuds d'un éditeur de courbes : **Step** (barre plate : un **palier**, la
+  valeur reste jusqu'au point suivant puis saute), **Sharp** (carré : un **angle**, segments droits ou courbés
+  par leur losange) et **Smooth** (rond : la courbe **s'arrondit** en passant par le point ; plate au sommet
+  d'une bosse ou au fond d'un creux, sans jamais dépasser les points). Les trois boutons sous la courbe
+  changent le **point choisi** (cliqué, contour blanc) et le type des **prochains points** ajoutés ;
+  **Alt + clic** sur un point passe au type suivant ; clic droit : *Sharp / Smooth / Step point*. Les
+  formes *Swell*, *Vibrato* et *Wobble* utilisent des points Smooth ;
 - **Loop** (sous la courbe) : la partie qui va du **point de boucle** au dernier point **se répète** tant que la
   note joue (zone grisée « loop ↻ ») : gate, sidechain, trémolo, vibrato, wobble… Clic droit sur un point :
   **Loop from this point**. Sans boucle, après le dernier point la valeur reste (un dernier point à 0 % arrête

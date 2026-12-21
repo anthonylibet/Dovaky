@@ -3003,6 +3003,58 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (messy[0].curve, 1.0f, 1.0e-7f);
             expectWithinAbsoluteError (messy[2].curve, 0.0f, 1.0e-7f, "le dernier point n'a pas de segment");
 
+            // Types de points : Step (palier), Sharp (angle), Smooth (arrondi)
+            using Type = Envelope::Type;
+            Envelope steps = Envelope::flat (0.2f);
+            steps.insert (100.0, 0.8f);
+            steps.insert (200.0, 0.0f);
+            steps[0].type = Type::step;
+            expectWithinAbsoluteError (steps.valueAtMs (50.0), 0.2f, 1.0e-6f, "Step : la valeur reste jusqu'au point suivant");
+            expectWithinAbsoluteError (steps.valueAtMs (99.0), 0.2f, 1.0e-6f);
+            expectWithinAbsoluteError (steps.valueAtMs (100.0), 0.8f, 1.0e-3f, "puis saute");
+            expectWithinAbsoluteError (steps.valueAtMs (150.0), 0.4f, 0.01f, "le point suivant (Sharp) : segment droit");
+
+            Envelope hill = Envelope::flat (0.0f);
+            hill.insert (100.0, 1.0f);
+            hill.insert (200.0, 0.0f);
+            const float sharpNear = hill.valueAtMs (95.0);
+            hill[1].type = Type::smooth;
+            expectWithinAbsoluteError (hill.smoothSlope (1), 0.0, 1.0e-12, "Smooth au sommet : tangente plate");
+            expectLessThan (std::abs (hill.valueAtMs (105.0) - hill.valueAtMs (95.0)), 0.02f, "le sommet est arrondi (symetrique)");
+            expectGreaterThan (hill.valueAtMs (95.0), sharpNear, "plus rond qu'un angle pres du sommet");
+            float previous = -1.0f, highest = 0.0f;
+            for (double ms = 0.0; ms <= 100.0; ms += 1.0)
+            {
+                const float v = hill.valueAtMs (ms);
+                expect (v >= previous - 1.0e-6f, "Smooth : la montee reste montante");
+                previous = v;
+                highest = juce::jmax (highest, v);
+            }
+            for (double ms = 100.0; ms <= 200.0; ms += 1.0)
+                highest = juce::jmax (highest, hill.valueAtMs (ms));
+            expectLessOrEqual (highest, 1.0f + 1.0e-6f, "pas de depassement");
+
+            Envelope ramp = Envelope::flat (0.0f);
+            ramp.insert (100.0, 0.5f);
+            ramp.insert (200.0, 1.0f);
+            ramp[1].type = Type::smooth;
+            expectGreaterThan (ramp.smoothSlope (1), 0.0, "Smooth au milieu d'une montee : la pente continue");
+            expectWithinAbsoluteError (ramp.valueAtMs (150.0), 0.75f, 0.03f);
+
+            // Le type passe dans le texte ; un ancien texte sans type donne des points Sharp
+            hill[0].type = Type::step;
+            expect (Envelope::fromString (hill.toString(), back) && back == hill && back[1].type == Type::smooth && back[0].type == Type::step);
+            expect (Envelope::fromString ("0 0;0 0 0;100 1 0.5", back));
+            expect (back.count == 2 && back[0].type == Type::sharp && back[1].type == Type::sharp, "ancien texte : Sharp");
+            Envelope odd = hill;
+            odd[1].type = (Type) 7;
+            odd.sanitize (0.0f, 1.0f);
+            expect (odd[1].type == Type::sharp, "un type inconnu devient Sharp");
+            expect (hill != steps);
+            Envelope typed = hill;
+            typed[2].type = Type::smooth;
+            expect (! (typed == hill), "le type compte dans la comparaison");
+
             // La montee d'un segment, echantillon par echantillon : celle de l'attaque de Dovaky Beat
             const auto attack = Envelope::fromAdsr (10.0, 0.0f, 0.0, 0.0f, 1.0f);
             for (int at : { 0, 1, 100, 479 })
@@ -3917,6 +3969,34 @@ struct SamplerTests : public juce::UnitTest
             view.applyShape (0);
             expect (p.getEnvelope (Env::amp).isFlatAt (1.0f), "Flat : plus d'enveloppe");
 
+            // Types de points : le choix sous la courbe change le point choisi et les suivants
+            using PointType = Envelope::Type;
+            g = view.computeGeometry();
+            view.setPointType (PointType::smooth);
+            expectEquals (view.addPoint ({ g.xForHeard (0.06 * g.rate), g.yFor (0.3f) }), 1);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::smooth, "le nouveau point prend le type choisi");
+            expectEquals (view.getSelectedPoint(), 1, "le nouveau point est choisi");
+            g = view.computeGeometry();
+            expectEquals (view.addPoint ({ g.xForHeard (0.2 * g.rate), g.yFor (0.9f) }), 2);
+            expect (p.getEnvelope (Env::amp)[2].type == PointType::smooth);
+            view.selectPoint (1);
+            view.setPointType (PointType::step);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::step, "le point choisi change de type");
+            expect (view.shownPointType() == PointType::step);
+            g = view.computeGeometry();
+            expect (! view.isAvailable (g, Handle::segment (1)), "pas de losange apres un palier");
+            view.setPointTypeOf (1, PointType::sharp);
+            g = view.computeGeometry();
+            expect (view.isAvailable (g, Handle::segment (1)), "Sharp : le losange revient");
+            view.selectPoint (-1);
+            view.setPointType (PointType::smooth);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "sans point choisi : seulement les prochains");
+            view.selectPoint (1);
+            view.removePoint (1);
+            expectEquals (view.getSelectedPoint(), -1);
+            view.setPointType (PointType::sharp);
+            view.applyShape (0);
+
             // One-shot : le release part de la fin de la duree (pas de fondu)
             g = view.computeGeometry();
             expect (g.hasLength && view.isAvailable (g, hRelease));
@@ -4675,18 +4755,21 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
         // Des enveloppes dessinees : des points, des courbes, une boucle
         sampler::Envelope e;
         e.count = 0;
-        auto add = [&e] (double ms, float v, float c) { e[e.count++] = { ms, v, c }; };
+        using Type = sampler::Envelope::Type;
+        auto add = [&e] (double ms, float v, float c, Type t = Type::sharp) { e[e.count++] = { ms, v, c, t }; };
         if (pitchView)
         {
             add (0.0, 12.0f, -0.5f); add (110.0, 0.0f, 0.0f); add (230.0, 0.0f, 0.5f);
-            add (275.0, 0.6f, 0.0f); add (365.0, -0.6f, -0.5f); add (410.0, 0.0f, 0.0f);
+            add (275.0, 0.6f, 0.0f, Type::smooth); add (365.0, -0.6f, -0.5f, Type::smooth); add (410.0, 0.0f, 0.0f);
             e.loop = true;
             e.loopStart = 2;
             proc.setEnvelope (sampler::SamplerProcessor::Env::pitch, e);
         }
         else
         {
-            add (0.0, 0.0f, 0.6f); add (40.0, 1.0f, -0.6f); add (210.0, 0.45f, 0.0f); add (330.0, 0.85f, 0.4f); add (560.0, 0.3f, 0.0f);
+            // Les trois types de points : Sharp (angle), Step (palier), Smooth (arrondi)
+            add (0.0, 0.0f, 0.6f); add (30.0, 1.0f, -0.6f); add (90.0, 0.5f, 0.0f, Type::step);
+            add (140.0, 0.85f, 0.0f, Type::smooth); add (260.0, 0.55f, 0.0f, Type::smooth); add (450.0, 0.3f, 0.0f);
             proc.setEnvelope (sampler::SamplerProcessor::Env::amp, e);
         }
     }
@@ -4710,6 +4793,8 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
         ed->getEnvelope().setPitchView (true);
+    else if (ed != nullptr)
+        ed->getEnvelope().selectPoint (3);   // un point Smooth choisi : son type s'allume sous la courbe
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
