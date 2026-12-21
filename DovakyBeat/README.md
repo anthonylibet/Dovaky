@@ -251,36 +251,30 @@ continuent là où la piste en était.
 **Dessiner les enveloppes sur la courbe, comme dans ShaperBox.** La forme d'onde (haute définition : vrais
 minimum / maximum et RMS de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce
 qu'on entend, avec l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
-sont **libres** : autant de points que tu veux (jusqu'à 32), chaque segment avec sa courbe, et une boucle.
+sont **libres** : autant de points que tu veux (jusqu'à 32), chaque segment avec sa courbe. Comme dans
+ShaperBox : une ligne de la couleur du son, des **ronds blancs** pour les points et de **petits cercles creux**
+pour courber les segments.
 Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en Gate) lance le **release**.
 
 - **double-clic** sur la courbe ou dans le vide : **ajoute un point** ; double-clic sur un point : **l'enlève**
   (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
 - **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins). Avec **Maj** : sur la
   grille des doubles croches au tempo (et, en vue Pitch, en demi-tons entiers) ;
-- tirer un **losange** (au milieu de chaque segment) vers le haut ou le bas **courbe le segment** (vers le haut :
-  il se bombe vers le haut, qu'il monte ou qu'il descende) ; **double-clic** : droit ;
-- **trois types de points**, comme les nœuds d'un éditeur de courbes : **Step** (barre plate : un **palier**, la
-  valeur reste jusqu'au point suivant puis saute), **Sharp** (carré : un **angle**, segments droits ou courbés
-  par leur losange) et **Smooth** (rond : la courbe **s'arrondit** en passant par le point ; plate au sommet
-  d'une bosse ou au fond d'un creux, sans jamais dépasser les points). Les trois boutons sous la courbe
-  changent le **point choisi** (cliqué, contour blanc) et le type des **prochains points** ajoutés ;
-  **Alt + clic** sur un point passe au type suivant ; clic droit : *Sharp / Smooth / Step point*. Les
-  formes *Swell*, *Vibrato* et *Wobble* utilisent des points Smooth ;
-- **Loop** (sous la courbe) : la partie qui va du **point de boucle** au dernier point **se répète** tant que la
-  note joue (zone grisée « loop ↻ ») : gate, sidechain, trémolo, vibrato, wobble… Clic droit sur un point :
-  **Loop from this point**. Sans boucle, après le dernier point la valeur reste (un dernier point à 0 % arrête
-  la note) ;
-- **Shapes ▾** (sous la courbe, ou clic droit → *Shapes*) : des enveloppes toutes faites, calées sur le tempo.
-  Amp : *Flat, Pluck, Swell, Decay 1/4, Gate 1/16, Sidechain 1/4, Trance gate 1/16* ; Pitch : *Flat, 808 drop,
-  Kick punch, Rise +12, Vibrato, Wobble 1/8*. On les retouche ensuite point par point ;
-- **clic droit** : supprimer un point, boucler depuis lui, remettre un segment droit, ajouter un point,
-  Loop, Shapes, *Reset (flat)* ;
+- tirer un **petit cercle creux** (au milieu de chaque segment) vers le haut ou le bas **courbe le segment**
+  (vers le haut : il se bombe vers le haut, qu'il monte ou qu'il descende) ; **double-clic** : droit ;
+- **un clic sur un point** le fait passer de **Hard** (gros rond : un **angle**, segments droits ou courbés) à
+  **Smooth** (petit rond : la courbe **s'arrondit** en passant par le point ; plate au sommet d'une bosse ou au
+  fond d'un creux, sans jamais dépasser les points), et inversement. Un troisième type, **Step** (anneau : un
+  **palier**, la valeur reste jusqu'au point suivant puis saute), se choisit au **clic droit** (*Hard / Smooth /
+  Step point*) ou avec **Alt + clic** (les trois types tour à tour). Les nouveaux points sont Hard. Après le
+  dernier point, la valeur reste (un dernier point à 0 % arrête la note) ;
+- **clic droit** : type du point, supprimer un point, remettre un segment droit, ajouter un point,
+  *Reset (flat)* ;
 - tirer **le début** (ligne de gauche), **la fin** (ligne de droite : durée libre en ms ; avec **Maj**, la valeur
-  de note la plus proche) et **la fin du release** (point blanc du bas ; son losange courbe le release) ;
+  de note la plus proche) et **la fin du release** (point blanc du bas ; son petit cercle courbe le release) ;
 - **glisser dans le vide** sélectionne une **zone** : son bord gauche devient le **début**, son bord droit
   la **fin** (le note off en Gate ; avec **Maj**, la valeur de note la plus proche) ;
-- en **Gate**, la fin de la durée **est** le note off : un **point blanc « note off » sur la courbe**, là où
+- en **Gate**, la fin de la durée **est** le note off : un **point blanc sur la courbe**, là où
   le release commence. Si la note est relâchée avant le dernier point, le reste de l'enveloppe (jamais
   atteint) est en pointillés ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **molette** (autour de la souris), **Maj + molette**
@@ -300,9 +294,9 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - la grille des doubles croches suit le tempo. Un clic sur la forme d'onde ne joue pas le son
   (▶ en haut pour l'écouter).
 
-Juste sous la courbe, dans le même bloc : **Start, Release, Loop, Shapes ▾** (vue **Amp**) ; en vue **Pitch** :
+Juste sous la courbe, dans le même bloc : **Start, Release** (vue **Amp**) ; en vue **Pitch** :
 **Glide** (en Mono : une note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans
-relancer le son, comme les « slides » de 808 ; 0 : coupé), **Loop** et **Shapes ▾**. À droite, toujours
+relancer le son, comme les « slides » de 808 ; 0 : coupé). À droite, toujours
 visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky
 Beat) et **Volume** (tout en bas : **−inf**, silence). La note racine est C3. Par défaut : volume plat à 100 %
 et pas d'enveloppe de hauteur (le son de la piste tel quel).

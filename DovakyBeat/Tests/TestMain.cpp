@@ -3953,49 +3953,52 @@ struct SamplerTests : public juce::UnitTest
             expect (p.currentSettings().amp == p.getEnvelope (Env::amp), "le son suit la courbe");
             g = view.computeGeometry();
             expectLessThan (view.envelopeAt (g, 0.01 * g.rate), view.envelopeAt (g, 0.1 * g.rate), "la courbe monte");
-            view.setLoop (1);
-            expect (view.isLooping() && p.getEnvelope (Env::amp).loopStart == 1);
-            view.toggleLoop();
-            expect (! view.isLooping());
             view.removePoint (2);
             expectEquals (p.getEnvelope (Env::amp).count, 2);
             view.removePoint (0);
             expectEquals (p.getEnvelope (Env::amp).count, 2, "le premier point reste");
-            expect (view.shapeNames().contains ("Gate 1/16"));
-            view.applyShape (view.shapeNames().indexOf ("Gate 1/16"));
-            amp = p.getEnvelope (Env::amp);
-            expect (amp.hasLoop() && amp.count == 5);
-            expectWithinAbsoluteError (amp.endMs(), 250.0, 1.0e-6, "deux doubles croches au tempo");
-            view.applyShape (0);
-            expect (p.getEnvelope (Env::amp).isFlatAt (1.0f), "Flat : plus d'enveloppe");
+            view.resetEnvelope();
+            expect (p.getEnvelope (Env::amp).isFlatAt (1.0f), "Reset : plus d'enveloppe");
 
-            // Types de points : le choix sous la courbe change le point choisi et les suivants
+            // Types de points : un clic sur un point passe de Hard a Smooth (et retour), comme ShaperBox
             using PointType = Envelope::Type;
+            auto click = [&view] (juce::Point<float> at, int clicks, bool dragged, juce::ModifierKeys mods = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier))
+            {
+                const auto now = juce::Time::getCurrentTime();
+                auto event = [&] (juce::Point<float> pos)
+                {
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), pos, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                             &view, &view, now, at, now, clicks, dragged);
+                };
+                view.mouseDown (event (at));
+                view.mouseUp (event (dragged ? at.translated (30.0f, 0.0f) : at));
+            };
             g = view.computeGeometry();
-            view.setPointType (PointType::smooth);
             expectEquals (view.addPoint ({ g.xForHeard (0.06 * g.rate), g.yFor (0.3f) }), 1);
-            expect (p.getEnvelope (Env::amp)[1].type == PointType::smooth, "le nouveau point prend le type choisi");
-            expectEquals (view.getSelectedPoint(), 1, "le nouveau point est choisi");
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "un nouveau point est Hard");
             g = view.computeGeometry();
             expectEquals (view.addPoint ({ g.xForHeard (0.2 * g.rate), g.yFor (0.9f) }), 2);
-            expect (p.getEnvelope (Env::amp)[2].type == PointType::smooth);
-            view.selectPoint (1);
-            view.setPointType (PointType::step);
-            expect (p.getEnvelope (Env::amp)[1].type == PointType::step, "le point choisi change de type");
-            expect (view.shownPointType() == PointType::step);
             g = view.computeGeometry();
-            expect (! view.isAvailable (g, Handle::segment (1)), "pas de losange apres un palier");
-            view.setPointTypeOf (1, PointType::sharp);
+            const auto pointAt = view.handlePosition (g, Handle::point (1));
+            click (pointAt, 1, false);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::smooth, "clic : Smooth");
+            click (pointAt, 1, false);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "clic : de nouveau Hard");
+            click (pointAt, 1, true);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "tirer un point ne change pas son type");
+            click (pointAt, 2, false);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "le 2e clic d'un double-clic ne change pas le type");
+            click (pointAt, 1, false, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::smooth, "Alt + clic : type suivant");
+            view.setPointTypeOf (1, PointType::step);
             g = view.computeGeometry();
-            expect (view.isAvailable (g, Handle::segment (1)), "Sharp : le losange revient");
-            view.selectPoint (-1);
-            view.setPointType (PointType::smooth);
-            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "sans point choisi : seulement les prochains");
-            view.selectPoint (1);
+            expect (! view.isAvailable (g, Handle::segment (1)), "pas de poignee de courbe apres un palier");
+            click (pointAt, 1, false);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "clic sur un palier : Hard");
+            g = view.computeGeometry();
+            expect (view.isAvailable (g, Handle::segment (1)), "Hard : la poignee revient");
             view.removePoint (1);
-            expectEquals (view.getSelectedPoint(), -1);
-            view.setPointType (PointType::sharp);
-            view.applyShape (0);
+            view.resetEnvelope();
 
             // One-shot : le release part de la fin de la duree (pas de fondu)
             g = view.computeGeometry();
@@ -4065,7 +4068,7 @@ struct SamplerTests : public juce::UnitTest
             const auto diamond = view.handlePosition (g, Handle::segment (0));
             view.dragHandleTo (Handle::segment (0), diamond.translated (0.0f, -30.0f));
             expectGreaterThan (p.getEnvelope (Env::pitch)[0].curve, 0.1f);
-            view.applyShape (0);
+            view.resetEnvelope();
             expect (p.getEnvelope (Env::pitch).isFlatAt (0.0f));
             view.setPitchView (false);
 
@@ -4752,7 +4755,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
     patch->setProperty ("browse", juce::var (browse.get()));
     proc.applyPatch (juce::var (patch.get()));
     {
-        // Des enveloppes dessinees : des points, des courbes, une boucle
+        // Des enveloppes dessinees : des points Hard, Smooth et Step, des courbes
         sampler::Envelope e;
         e.count = 0;
         using Type = sampler::Envelope::Type;
@@ -4761,8 +4764,6 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
         {
             add (0.0, 12.0f, -0.5f); add (110.0, 0.0f, 0.0f); add (230.0, 0.0f, 0.5f);
             add (275.0, 0.6f, 0.0f, Type::smooth); add (365.0, -0.6f, -0.5f, Type::smooth); add (410.0, 0.0f, 0.0f);
-            e.loop = true;
-            e.loopStart = 2;
             proc.setEnvelope (sampler::SamplerProcessor::Env::pitch, e);
         }
         else
@@ -4793,8 +4794,6 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
         ed->getEnvelope().setPitchView (true);
-    else if (ed != nullptr)
-        ed->getEnvelope().selectPoint (3);   // un point Smooth choisi : son type s'allume sous la courbe
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);

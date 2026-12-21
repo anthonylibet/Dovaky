@@ -15,7 +15,7 @@ namespace dovaky::sampler
             d'angle, pas de depassement ; a un sommet ou un creux elle s'arrondit a plat). */
         enum class Type : std::uint8_t { sharp = 0, smooth = 1, step = 2 };
         static constexpr int numTypes = 3;
-        static const char* typeName (Type t) { return t == Type::smooth ? "Smooth" : t == Type::step ? "Step" : "Sharp"; }
+        static const char* typeName (Type t) { return t == Type::smooth ? "Smooth" : t == Type::step ? "Step" : "Hard"; }
         struct Point
         {
             double ms = 0.0;

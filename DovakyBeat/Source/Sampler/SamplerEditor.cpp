@@ -11,7 +11,7 @@ namespace dovaky::sampler
         /** Durees proposees par le sampler (1/8T, 1/8. et 1 bar restent possibles via Dovaky Beat, sans bouton ;
             la duree libre se regle en tirant la fin sur la courbe). */
         bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7 && choice != freeLengthChoice; }
-        constexpr float handleRadius = 5.0f, curveRadius = 4.5f, lineGrab = 5.0f, pointGrab = 10.0f;
+        constexpr float handleRadius = 5.0f, curveRadius = 3.0f, lineGrab = 5.0f, pointGrab = 10.0f;
         constexpr float headerHeight = 22.0f;
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
 
@@ -57,8 +57,8 @@ namespace dovaky::sampler
 
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
-        setTooltip (fr ("Double-click: add a point (on a point: remove it)  ·  drag a diamond: curve  ·  right-click: loop, shapes  ·  "
-                        "Shift: tempo grid  ·  wheel: zoom"));
+        setTooltip (fr ("Double-click: add a point (on a point: remove it)  ·  click a point: hard / smooth  ·  "
+                        "drag a small circle: curve  ·  right-click: step point, reset  ·  Shift: tempo grid  ·  wheel: zoom"));
 
         zeroSnap.setTooltip (fr ("Snap: the start and the end land where the wave crosses zero (no click)"));
         zeroSnap.setClickingTogglesState (true);
@@ -72,7 +72,7 @@ namespace dovaky::sampler
         };
         fitButton.setTooltip ("Zoom out: the whole sound");
         fitButton.onClick = [this] { zoomToFit(); };
-        ampButton.setTooltip (fr ("Volume envelope: draw it with points (double-click), curve its segments, loop it"));
+        ampButton.setTooltip (fr ("Volume envelope: draw it with points (double-click), click a point: hard / smooth, curve its segments"));
         pitchButton.setTooltip (fr ("Pitch: the pitch of the sample over time (grey), what the root note plays (colour) "
                                     "and the pitch envelope (white: points like the volume)"));
         for (auto* b : { &ampButton, &pitchButton })
@@ -108,7 +108,6 @@ namespace dovaky::sampler
     void EnvelopeView::setPitchView (bool on)
     {
         pitchView = on;
-        selectedPoint = -1;
         ampButton.setToggleState (! on, dontSendNotification);
         pitchButton.setToggleState (on, dontSendNotification);
         hover = {};
@@ -595,14 +594,13 @@ namespace dovaky::sampler
         float v = valueAtY (g, p.y);
         if (snap && pitchView)
             v = std::round (v);
-        const int index = env.insert (g.msForHeard (at), v, newPointType);
+        const int index = env.insert (g.msForHeard (at), v);
         if (index < 0)
         {
             dragText = "No more room: " + String (Envelope::maxPoints) + " points at most";
             repaint();
             return -1;
         }
-        selectedPoint = index;
         setShown (env);
         dragText = describe (Handle::point (index));
         return index;
@@ -614,19 +612,7 @@ namespace dovaky::sampler
         if (index <= 0 || index >= env.count)
             return;
         env.remove (index);
-        selectedPoint = -1;
         setShown (env);
-    }
-
-    int EnvelopeView::getSelectedPoint() const
-    {
-        return selectedPoint >= 0 && selectedPoint < shownEnvelope().count ? selectedPoint : -1;
-    }
-
-    Envelope::Type EnvelopeView::shownPointType() const
-    {
-        const auto env = shownEnvelope();
-        return selectedPoint >= 0 && selectedPoint < env.count ? env[selectedPoint].type : newPointType;
     }
 
     void EnvelopeView::setPointTypeOf (int index, Envelope::Type type)
@@ -638,127 +624,18 @@ namespace dovaky::sampler
         setShown (env);
     }
 
-    void EnvelopeView::setPointType (Envelope::Type type)
+    void EnvelopeView::togglePointType (int index)
     {
-        newPointType = type;
-        if (const int i = getSelectedPoint(); i >= 0)
-            setPointTypeOf (i, type);
-        else if (onEnvelopeChanged != nullptr)
-            onEnvelopeChanged();
-        repaint();
-    }
-
-    void EnvelopeView::setLoop (int fromPoint)
-    {
-        auto env = shownEnvelope();
-        if (fromPoint < 0 || env.count < 2)
-            env.loop = false;
-        else
-        {
-            env.loop = true;
-            env.loopStart = juce::jlimit (0, env.count - 2, fromPoint);
-        }
-        setShown (env);
-    }
-
-    void EnvelopeView::toggleLoop()
-    {
+        // Un clic sur un point : Hard <-> Smooth (un palier redevient Hard)
         const auto env = shownEnvelope();
-        setLoop (env.loop ? -1 : env.loopStart);
+        if (index < 0 || index >= env.count)
+            return;
+        setPointTypeOf (index, env[index].type == Envelope::Type::sharp ? Envelope::Type::smooth : Envelope::Type::sharp);
     }
 
-    bool EnvelopeView::isLooping() const { return shownEnvelope().hasLoop(); }
-
-    juce::StringArray EnvelopeView::shapeNames() const
+    void EnvelopeView::resetEnvelope()
     {
-        if (pitchView)
-            return { "Flat", "808 drop", "Kick punch", "Rise +12", "Vibrato", "Wobble 1/8" };
-        return { "Flat", "Pluck", "Swell", "Decay 1/4", "Gate 1/16", "Sidechain 1/4", "Trance gate 1/16" };
-    }
-
-    void EnvelopeView::applyShape (int index)
-    {
-        const double quarter = 60000.0 / jmax (1.0, processor.getBpm()), sixteenth = quarter / 4.0;
-        Envelope e;
-        e.count = 0;
-        auto add = [&e] (double ms, float value, float curve = 0.0f, Envelope::Type type = Envelope::Type::sharp)
-        {
-            if (e.count > 0 && std::abs (e[e.count - 1].ms - ms) < 1.0e-9 && std::abs (e[e.count - 1].value - value) < 1.0e-6f)
-                return;   // le meme point
-            if (e.count < Envelope::maxPoints)
-                e[e.count++] = { ms, value, curve, type };
-        };
-        constexpr auto smooth = Envelope::Type::smooth;
-        auto loopFrom = [&e] (int i) { e.loop = true; e.loopStart = i; };
-        if (pitchView)
-        {
-            switch (index)
-            {
-                case 1:  add (0.0, 12.0f, -0.5f); add (150.0, 0.0f); break;                       // 808 drop
-                case 2:  add (0.0, 24.0f, -0.7f); add (35.0, 0.0f); break;                        // kick punch
-                case 3:  add (0.0, 0.0f, -0.3f); add (1000.0, 12.0f); break;                      // rise
-                case 4:                                                                             // vibrato (apres 250 ms)
-                {
-                    const double period = 170.0;
-                    add (0.0, 0.0f); add (250.0, 0.0f, 0.0f, smooth); add (250.0 + period * 0.25, 0.35f, 0.0f, smooth);
-                    add (250.0 + period * 0.75, -0.35f, 0.0f, smooth); add (250.0 + period, 0.0f, 0.0f, smooth);
-                    loopFrom (1);
-                    break;
-                }
-                case 5:                                                                             // wobble
-                    add (0.0, 0.0f, 0.0f, smooth); add (quarter * 0.25, -5.0f, 0.0f, smooth); add (quarter * 0.5, 0.0f, 0.0f, smooth);
-                    loopFrom (0);
-                    break;
-                default: add (0.0, 0.0f); break;
-            }
-        }
-        else
-        {
-            switch (index)
-            {
-                case 1:  add (0.0, 0.0f); add (2.0, 1.0f, -0.7f); add (350.0, 0.0f); break;         // pluck
-                case 2:  add (0.0, 0.0f, 0.0f, smooth); add (700.0, 1.0f, 0.0f, smooth); break;   // swell
-                case 3:  add (0.0, 1.0f, -0.3f); add (quarter, 0.0f); break;                       // decay sur une noire
-                case 4:                                                                             // gate : une double sur deux
-                    add (0.0, 0.0f); add (1.5, 1.0f); add (sixteenth - 1.5, 1.0f); add (sixteenth, 0.0f); add (2.0 * sixteenth, 0.0f);
-                    loopFrom (0);
-                    break;
-                case 5:                                                                             // sidechain a la noire
-                    add (0.0, 1.0f); add (3.0, 0.0f, 0.6f); add (quarter * 0.55, 1.0f); add (quarter, 1.0f);
-                    loopFrom (0);
-                    break;
-                case 6:                                                                             // trance gate sur une blanche
-                {
-                    const bool pattern[] = { true, true, false, true, true, false, true, false };
-                    for (int k = 0; k < 8; ++k)
-                        if (pattern[k])
-                        {
-                            const double t = k * sixteenth;
-                            add (t, 0.0f); add (t + 1.5, 1.0f); add (t + sixteenth - 1.5, 1.0f); add (t + sixteenth, 0.0f);
-                        }
-                    add (8.0 * sixteenth, 0.0f);
-                    loopFrom (0);
-                    break;
-                }
-                default: add (0.0, 1.0f); break;
-            }
-        }
-        selectedPoint = -1;
-        setShown (e);
-    }
-
-    void EnvelopeView::showShapesMenu (Component* target)
-    {
-        PopupMenu m;
-        const auto names = shapeNames();
-        for (int i = 0; i < names.size(); ++i)
-            m.addItem (i + 1, names[i]);
-        SafePointer<EnvelopeView> self (this);
-        m.showMenuAsync (PopupMenu::Options().withTargetComponent (target), [self] (int result)
-        {
-            if (self != nullptr && result > 0)
-                self->applyShape (result - 1);
-        });
+        setShown (Envelope::flat (pitchView ? 0.0f : 1.0f));
     }
 
     void EnvelopeView::showMenu (const MouseEvent& e)
@@ -766,25 +643,21 @@ namespace dovaky::sampler
         const auto h = handleAt (e.position);
         const auto env = shownEnvelope();
         const auto at = e.position;
-        PopupMenu m, shapes;
+        PopupMenu m;
         if (h.kind == Kind::point)
         {
-            for (int t = 0; t < Envelope::numTypes; ++t)
-                m.addItem (10 + t, String (Envelope::typeName ((Envelope::Type) t)) + " point", true, env[h.index].type == (Envelope::Type) t);
+            for (auto t : { Envelope::Type::sharp, Envelope::Type::smooth, Envelope::Type::step })
+                m.addItem (10 + (int) t, String (Envelope::typeName (t)) + " point", true, env[h.index].type == t);
             m.addSeparator();
             m.addItem (1, "Delete point", h.index > 0);
-            m.addItem (2, "Loop from this point", h.index < env.count - 1, env.hasLoop() && env.loopStart == h.index);
         }
         else if (h.kind == Kind::segment)
             m.addItem (3, "Straight curve");
         else
             m.addItem (4, "Add a point here");
         m.addSeparator();
-        m.addItem (5, "Loop", env.count >= 2, env.hasLoop());
-        const auto names = shapeNames();
-        for (int i = 0; i < names.size(); ++i)
-            shapes.addItem (100 + i, names[i]);
-        m.addSubMenu ("Shapes", shapes);
+        if (env.hasLoop())
+            m.addItem (5, "Remove the loop");   // anciens projets
         m.addItem (6, "Reset (flat)");
         if (isZoomed())
             m.addItem (7, "Zoom: whole sound");
@@ -797,18 +670,13 @@ namespace dovaky::sampler
             switch (result)
             {
                 case 1: self->removePoint (h.index); break;
-                case 2: self->setLoop (h.index); break;
                 case 3: if (h.index >= 0 && h.index < copy.count) { copy[h.index].curve = 0.0f; self->setShown (copy); } break;
                 case 4: self->addPoint (at); break;
-                case 5: self->toggleLoop(); break;
-                case 6: self->applyShape (0); break;
+                case 5: copy.loop = false; self->setShown (copy); break;
+                case 6: self->resetEnvelope(); break;
                 case 7: self->zoomToFit(); break;
-                case 10: case 11: case 12:
-                    self->selectedPoint = h.index;
-                    self->newPointType = (Envelope::Type) (result - 10);
-                    self->setPointTypeOf (h.index, (Envelope::Type) (result - 10));
-                    break;
-                default: if (result >= 100) self->applyShape (result - 100); break;
+                case 10: case 11: case 12: self->setPointTypeOf (h.index, (Envelope::Type) (result - 10)); break;
+                default: break;
             }
             self->dragText = {};
             self->repaint();
@@ -891,25 +759,16 @@ namespace dovaky::sampler
             return;
         }
         dragging = handleAt (e.position);
-        if (dragging.kind == Kind::point)
+        if (dragging.kind == Kind::point && e.mods.isAltDown())
         {
-            selectedPoint = dragging.index;
-            if (e.mods.isAltDown())
-            {
-                // Alt + clic : le type suivant (Step -> Sharp -> Smooth -> Step)
-                const auto env = shownEnvelope();
-                const auto t = env[dragging.index].type;
-                const auto next = t == Envelope::Type::step ? Envelope::Type::sharp
-                                : t == Envelope::Type::sharp ? Envelope::Type::smooth : Envelope::Type::step;
-                newPointType = next;
-                setPointTypeOf (dragging.index, next);
-                dragText = describe (dragging);
-                dragging = {};
-                repaint();
-                return;
-            }
-            if (onEnvelopeChanged != nullptr)
-                onEnvelopeChanged();   // le type du point choisi s'affiche sous la courbe
+            // Alt + clic : les trois types tour a tour (Hard -> Smooth -> Step -> Hard)
+            const auto t = shownEnvelope()[dragging.index].type;
+            setPointTypeOf (dragging.index, t == Envelope::Type::sharp ? Envelope::Type::smooth
+                                          : t == Envelope::Type::smooth ? Envelope::Type::step : Envelope::Type::sharp);
+            dragText = describe (dragging);
+            dragging = {};
+            repaint();
+            return;
         }
         if (dragging.kind == Kind::none)
         {
@@ -994,7 +853,7 @@ namespace dovaky::sampler
         dragHandleTo (dragging, e.position, e.mods.isShiftDown());
     }
 
-    void EnvelopeView::mouseUp (const MouseEvent&)
+    void EnvelopeView::mouseUp (const MouseEvent& e)
     {
         if (selecting)
         {
@@ -1012,6 +871,9 @@ namespace dovaky::sampler
         for (auto* id : lineParams)
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->endChangeGesture();
+        // Un simple clic sur un point (sans le tirer) : Hard <-> Smooth. Le double-clic, lui, l'enleve.
+        if (dragging.kind == Kind::point && ! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
+            togglePointType (dragging.index);
         dragging = {};
         frozenPitchLow = frozenPitchHigh = 0.0f;
         dragText = {};
@@ -1268,14 +1130,20 @@ namespace dovaky::sampler
         env.startNewSubPath (startX, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (startX)))));
         for (float x = startX + 1.0f; x <= area.getRight(); x += 1.0f)
             env.lineTo (x, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (x)))));
-        g.setColour (colours::text.withAlpha (0.92f));
-        g.strokePath (env, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (colours::text.withAlpha (0.95f));
+        g.strokePath (env, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
         if (points.empty() || std::none_of (points.begin(), points.end(), [] (const PitchPoint& p) { return p.note >= 0.0f; }))
         {
             g.setColour (colours::textDim);
             g.setFont (FontOptions (13.0f));
             g.drawText (fr ("No clear pitch in this sound (noise, hit…)"), area.reduced (20.0f).withHeight (24.0f), Justification::centred);
         }
+    }
+
+    Colour EnvelopeView::envelopeColour() const
+    {
+        // La ligne de l'enveloppe : la couleur du son, eclaircie pour passer devant la forme d'onde
+        return processor.getColour().interpolatedWith (Colours::white, 0.45f);
     }
 
     void EnvelopeView::paintDot (Graphics& g, Point<float> p, Colour c, bool big) const
@@ -1287,60 +1155,51 @@ namespace dovaky::sampler
         g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
     }
 
-    void EnvelopeView::paintPoint (Graphics& g, Point<float> p, Envelope::Type type, Colour c, bool big, bool selected) const
+    void EnvelopeView::paintPoint (Graphics& g, Point<float> p, Envelope::Type type, bool big) const
     {
-        // Smooth : un rond ; Sharp : un carre ; Step : une barre plate (comme un palier)
-        const float r = big ? handleRadius + 1.5f : handleRadius;
-        auto shape = [&] (float grow)
+        // Comme ShaperBox : des ronds blancs. Hard : un gros rond ; Smooth : un petit ; Step : un anneau
+        const float r = type == Envelope::Type::smooth ? handleRadius - 0.5f : handleRadius + 1.0f;
+        const float shown = big ? r + 1.5f : r;
+        if (big)
         {
-            Path path;
-            if (type == Envelope::Type::smooth)
-                path.addEllipse (Rectangle<float> (2 * (r + grow), 2 * (r + grow)).withCentre (p));
-            else if (type == Envelope::Type::step)
-                path.addRoundedRectangle (Rectangle<float> (2 * (r + grow) + 3.0f, r + 2.0f + 2 * grow).withCentre (p), 1.5f);
-            else
-                path.addRoundedRectangle (Rectangle<float> (2 * (r + grow) - 1.0f, 2 * (r + grow) - 1.0f).withCentre (p), 1.5f);
-            return path;
-        };
-        g.setColour (colours::background);
-        g.fillPath (shape (1.5f));
-        g.setColour (c);
-        g.fillPath (shape (0.0f));
-        if (selected)
-        {
-            g.setColour (colours::text);
-            g.strokePath (shape (3.0f), PathStrokeType (1.5f));
+            g.setColour (Colours::white.withAlpha (0.16f));
+            g.fillEllipse (Rectangle<float> (2 * (shown + 5.0f), 2 * (shown + 5.0f)).withCentre (p));
         }
+        g.setColour (colours::background);
+        g.fillEllipse (Rectangle<float> (2 * shown + 3.0f, 2 * shown + 3.0f).withCentre (p));
+        g.setColour (Colours::white);
+        if (type == Envelope::Type::step)
+            g.drawEllipse (Rectangle<float> (2 * shown - 2.0f, 2 * shown - 2.0f).withCentre (p), 2.0f);
+        else
+            g.fillEllipse (Rectangle<float> (2 * shown, 2 * shown).withCentre (p));
     }
 
     void EnvelopeView::paintEnvelopeHandles (Graphics& g, const Geometry& geo) const
     {
-        const auto accent = processor.getColour();
         const auto env = shownEnvelope();
-        auto diamond = [&] (Handle h)
+        auto curveHandle = [&] (Handle h)
         {
+            // La poignee de courbe d'un segment : un petit rond creux
             if (! isAvailable (geo, h))
                 return;
             const auto p = handlePosition (geo, h);
-            const float r = hover == h || dragging == h ? curveRadius + 1.5f : curveRadius;
-            Path d;
-            d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
+            const float r = hover == h || dragging == h ? curveRadius + 1.0f : curveRadius;
+            const auto circle = Rectangle<float> (2 * r, 2 * r).withCentre (p);
             g.setColour (colours::background);
-            g.fillPath (d);
-            g.setColour (colours::text);
-            g.strokePath (d, PathStrokeType (1.4f));
+            g.fillEllipse (circle);
+            g.setColour (Colours::white.withAlpha (hover == h || dragging == h ? 1.0f : 0.7f));
+            g.drawEllipse (circle, 1.1f);
         };
         for (int i = 0; i + 1 < env.count; ++i)
-            diamond (Handle::segment (i));
-        const int selected = getSelectedPoint();
+            curveHandle (Handle::segment (i));
         for (int i = 0; i < env.count; ++i)
         {
             const auto h = Handle::point (i);
-            paintPoint (g, handlePosition (geo, h), env[i].type, accent, hover == h || dragging == h, i == selected);
+            paintPoint (g, handlePosition (geo, h), env[i].type, hover == h || dragging == h);
         }
         if (! pitchView)
         {
-            diamond (handle (Kind::releaseCurve));
+            curveHandle (handle (Kind::releaseCurve));
             const auto release = handle (Kind::release);
             if (isAvailable (geo, release))
                 paintDot (g, handlePosition (geo, release), colours::text, hover == release || dragging == release);
@@ -1425,8 +1284,8 @@ namespace dovaky::sampler
                     fill.closeSubPath();
                     g.setColour (accent.withAlpha (0.08f));
                     g.fillPath (fill);
-                    g.setColour (colours::text.withAlpha (0.92f));
-                    g.strokePath (curve, PathStrokeType (1.6f, PathStrokeType::curved, PathStrokeType::rounded));
+                    g.setColour (envelopeColour());
+                    g.strokePath (curve, PathStrokeType (2.4f, PathStrokeType::curved, PathStrokeType::rounded));
 
                     // Note relachee avant le dernier point : le reste de l'enveloppe (jamais atteint) en pointilles,
                     // pour que ses points ne restent pas seuls dans le vide
@@ -1500,15 +1359,7 @@ namespace dovaky::sampler
             {
                 // Gate : le note off (la fin de la duree), un point blanc sur la courbe
                 const auto h = handle (Kind::end);
-                const auto p = handlePosition (geo, h);
-                const float r = hover == h || dragging == h ? handleRadius + 1.5f : handleRadius;
-                paintDot (g, p, colours::text, hover == h || dragging == h);
-                const auto label = Rectangle<float> (p.x + r + 3.0f, p.y - r - 15.0f, 48.0f, 15.0f);
-                g.setColour (colours::background.withAlpha (0.85f));
-                g.fillRoundedRectangle (label, 4.0f);
-                g.setColour (colours::text);
-                g.setFont (FontOptions (11.0f));
-                g.drawText ("note off", label, Justification::centred);
+                paintDot (g, handlePosition (geo, h), colours::text, hover == h || dragging == h);
             }
 
             // Voix qui jouent
@@ -1526,7 +1377,7 @@ namespace dovaky::sampler
         g.setColour (colours::textDim);
         String info = processor.getStatus();
         if (info.isEmpty() && hover.kind == Kind::none && dragging.kind == Kind::none)
-            info = env.count <= 1 ? fr ("Double-click the curve to add points  ·  right-click: shapes")
+            info = env.count <= 1 ? fr ("Double-click the curve to add points  ·  click a point: hard / smooth")
                                   : String (env.count) + " points" + (env.hasLoop() ? fr ("  ·  loop") : String());
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
@@ -1541,38 +1392,6 @@ namespace dovaky::sampler
             g.setColour (colours::text);
             g.drawText (dragText, box, Justification::centred);
         }
-    }
-    void PointTypeButton::paintButton (Graphics& g, bool highlighted, bool down)
-    {
-        auto b = getLocalBounds().toFloat().reduced (0.5f);
-        const bool on = getToggleState();
-        g.setColour (on ? accent : colours::cellOffAlt.withAlpha (highlighted || down ? 1.0f : 0.7f));
-        g.fillRoundedRectangle (b, 5.0f);
-        // La petite courbe du type
-        auto r = b.reduced (b.getWidth() * 0.2f, b.getHeight() * 0.28f);
-        const float x0 = r.getX(), x1 = r.getRight(), xm = r.getCentreX(), lo = r.getBottom(), hi = r.getY(), w = r.getWidth();
-        Path path;
-        path.startNewSubPath (x0, lo);
-        if (type == Envelope::Type::step)
-        {
-            path.lineTo (x0 + w * 0.3f, lo);
-            path.lineTo (x0 + w * 0.3f, hi);
-            path.lineTo (x0 + w * 0.7f, hi);
-            path.lineTo (x0 + w * 0.7f, lo);
-            path.lineTo (x1, lo);
-        }
-        else if (type == Envelope::Type::sharp)
-        {
-            path.lineTo (xm, hi);
-            path.lineTo (x1, lo);
-        }
-        else
-        {
-            path.cubicTo (x0 + w * 0.22f, lo, xm - w * 0.22f, hi, xm, hi);
-            path.cubicTo (xm + w * 0.22f, hi, x1 - w * 0.22f, lo, x1, lo);
-        }
-        g.setColour (on ? Colours::black : colours::text.withAlpha (0.85f));
-        g.strokePath (path, PathStrokeType (1.7f, PathStrokeType::mitered, PathStrokeType::rounded));
     }
 
     // ---------------------------------------------------------------- editeur
@@ -1727,33 +1546,6 @@ namespace dovaky::sampler
         knob (ids::start).slider.onDragEnd = [this] { envelope.snapStartToZero(); };
         envelope.onViewChanged = [this] { refreshControls(); resized(); repaint(); };   // reglages de l'enveloppe affichee (Amp ou Pitch)
         envelope.onEnvelopeChanged = [this] { refreshControls(); };
-
-        // Sous la courbe : la boucle de l'enveloppe affichee et ses formes toutes faites
-        loopButton.setTooltip (fr ("Loop the envelope while the note plays: from the loop point (right-click a point: "
-                                   "\"Loop from this point\") to the last point"));
-        loopButton.setClickingTogglesState (false);
-        loopButton.setColour (TextButton::textColourOnId, Colours::black);
-        loopButton.onClick = [this] { envelope.toggleLoop(); };
-        shapesButton.setTooltip ("Ready-made envelopes (pluck, gate, sidechain, 808 drop, vibrato...), at the tempo");
-        shapesButton.setButtonText (fr ("Shapes ▾"));
-        shapesButton.onClick = [this] { envelope.showShapesMenu (&shapesButton); };
-        for (auto* b : { &loopButton, &shapesButton })
-        {
-            b->setWantsKeyboardFocus (false);
-            addAndMakeVisible (*b);
-        }
-        // Les trois types de point : du plus droit au plus rond
-        const char* typeTips[] = { "Sharp point: straight segments, a corner at the point",
-                                   "Smooth point: the curve goes softly through the point (no corner, no overshoot)",
-                                   "Step point: the value holds until the next point, then jumps" };
-        for (auto& b : pointTypes)
-        {
-            b.setTooltip (fr (typeTips[(int) b.type]) + fr ("  ·  for the chosen point and the new ones (Alt + click a point: next type)"));
-            b.setClickingTogglesState (false);
-            const auto type = b.type;
-            b.onClick = [this, type] { envelope.setPointType (type); };
-            addAndMakeVisible (b);
-        }
 
         tonalSolo.setTooltip ("Hear only the tonal part");
         noiseSolo.setTooltip ("Hear only the noise part");
@@ -2032,19 +1824,6 @@ namespace dovaky::sampler
         for (int c = 0; c < numLengthChoices; ++c)
             lengthButtons[(size_t) c].setToggleState (c == choice, dontSendNotification);
         knob (ids::glide).slider.setEnabled (! s.poly);   // le glide est pour le Mono
-        {
-            const auto env = envelope.shownEnvelope();
-            loopButton.setToggleState (env.hasLoop(), dontSendNotification);
-            loopButton.setEnabled (env.count >= 2);
-            loopButton.setColour (TextButton::buttonOnColourId, processor.getColour());
-            const auto type = envelope.shownPointType();
-            for (auto& b : pointTypes)
-            {
-                b.accent = processor.getColour();
-                b.setToggleState (b.type == type, dontSendNotification);
-                b.repaint();
-            }
-        }
         preFilter.setToggleState (! s.noisePostFilter, dontSendNotification);
         postFilter.setToggleState (s.noisePostFilter, dontSendNotification);
         const auto parts = processor.partsFor (processor.getEditLayer());
@@ -2352,19 +2131,6 @@ namespace dovaky::sampler
         const auto pitchIds = { ids::glide };
         for (auto* id : pitch ? pitchIds : ampIds)
             placeKnob (id, row.removeFromLeft (cell));
-        {
-            // Boucle et formes de l'enveloppe, a cote de ses potards
-            auto buttons = row.withTrimmedLeft (8).withHeight (24).withY (row.getCentreY() - 12);
-            loopButton.setBounds (buttons.removeFromLeft (58));
-            buttons.removeFromLeft (6);
-            shapesButton.setBounds (buttons.removeFromLeft (86));
-            buttons.removeFromLeft (10);
-            for (auto& b : pointTypes)
-            {
-                b.setBounds (buttons.removeFromLeft (30));
-                buttons.removeFromLeft (2);
-            }
-        }
         const int split = curveBlock.getRight() - playWidth;
         separator = { split, row.getY() + 6, 1, row.getHeight() - 12 };
         auto right = Rectangle<int> (split + 1, row.getY(), curveBlock.getRight() - 10 - split - 1, row.getHeight());
