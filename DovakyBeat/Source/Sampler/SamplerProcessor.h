@@ -226,7 +226,7 @@ namespace dovaky::sampler
         double getBpm() const { return bpm.load(); }
         void previewNote (int note) { previewRequest = note; }
 
-        // ---- forme d'onde affichee sous les enveloppes : celle du son edite, de l'autre son, ou du sidechain
+        // ---- formes d'onde sous les enveloppes : le son edite seul, ou avec l'autre son, ou avec le sidechain
         enum class WaveSource { own, otherLayer, sidechain };
         WaveSource getWaveSource() const { return waveSource; }
         void setWaveSource (WaveSource w) { waveSource = w; }

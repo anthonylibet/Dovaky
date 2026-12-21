@@ -4024,7 +4024,7 @@ struct SamplerTests : public juce::UnitTest
             view.setSize (800, 300);
             expect (view.shownWave() == Wave::own, "par defaut : le son edite");
             p.setWaveSource (Wave::otherLayer);
-            expect (view.shownWave() == Wave::own, "B sans son : on garde A");
+            expect (view.shownWave() == Wave::own, "B sans son : A seul");
             p.setWaveSource (Wave::sidechain);
             expect (view.shownWave() == Wave::sidechain);
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin sans sidechain branche");

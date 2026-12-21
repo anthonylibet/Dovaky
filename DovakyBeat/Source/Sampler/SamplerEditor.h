@@ -119,7 +119,7 @@ namespace dovaky::sampler
         bool isPitchView() const { return pitchView; }
         std::function<void()> onViewChanged;      // Amp <-> Pitch : l'editeur montre les reglages de cette enveloppe
         std::function<void()> onEnvelopeChanged;  // l'enveloppe affichee a change
-        /** La forme d'onde dessinee : celle du son edite, de l'autre son (s'il en a un) ou du sidechain. */
+        /** Ce qui s'ajoute a la forme d'onde du son edite : rien, l'autre son (s'il en a un) ou le sidechain. */
         SamplerProcessor::WaveSource shownWave() const;
         /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
             que ses reglages ne changent pas). */
@@ -142,7 +142,7 @@ namespace dovaky::sampler
         void updatePeaks (const SampleData&, double from, double length, int columns) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
-        /** La forme d'onde de l'autre son (tel qu'on l'entend) ou du sidechain, a la place de celle du son edite. */
+        /** Par-dessus la forme d'onde du son edite : l'autre son (tel qu'on l'entend) ou le sidechain, en contour. */
         void paintOtherWave (juce::Graphics&, const Geometry&, float scale) const;
 
         void paintEnvelopeHandles (juce::Graphics&, const Geometry&) const;
@@ -292,7 +292,8 @@ namespace dovaky::sampler
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
-        juce::TextButton waveA { "A" }, waveB { "B" }, waveSidechain { "SC" };   // la forme d'onde sous la courbe
+        // Sous la courbe : la forme d'onde du son edite seule, ou avec l'autre son, ou avec le sidechain
+        juce::TextButton waveOwn { "A" }, waveLayer { "+B" }, waveSidechain { "+SC" };
         juce::Label waveLabel;
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;

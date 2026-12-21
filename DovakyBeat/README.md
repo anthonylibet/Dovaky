@@ -308,11 +308,12 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
 - **Time** : étire ou resserre toute l'enveloppe, de **x0.25** à **x4** (x2 = deux fois plus lente) ; x1 au
   milieu du potard. Les points se déplacent sur la courbe ; la grille reste celle du tempo.
 
-À droite de ces potards, **Wave** choisit la forme d'onde dessinée sous la courbe :
-- **A** / **B** : celle du son A ou B. L'autre son que celui que tu édites est montré **tel qu'on l'entend**
-  (joué par le sampler sur la note racine : ses enveloppes, sa durée, son filtre…) ; pratique pour caler
-  l'enveloppe de A sur l'attaque de B. Le son édité reste en filigrane.
-- **SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, enregistré à partir de la
+À droite de ces potards, **Wave** choisit ce qui est dessiné sous la courbe. La forme d'onde du son édité est
+toujours là ; on peut y ajouter, en **contour** (son volume au fil du temps), une deuxième forme d'onde :
+- **A** (ou **B** si tu édites B) : la forme d'onde du son édité seule (par défaut).
+- **+B** (ou **+A**) : l'autre son, **tel qu'on l'entend** (joué par le sampler sur la note racine : ses
+  enveloppes, sa durée, son filtre…) ; pratique pour caler l'enveloppe de A sur l'attaque ou la fin de B.
+- **+SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, enregistré à partir de la
   dernière note jouée (par exemple le kick d'une autre piste, pour sculpter une basse autour). L'entrée
   sidechain est coupée tant que l'hôte n'y envoie rien : route une piste vers le sidechain du plugin
   (si ton logiciel le permet), puis joue une note. Le sidechain sert seulement à l'affichage : il ne

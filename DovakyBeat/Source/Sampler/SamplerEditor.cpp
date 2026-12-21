@@ -989,16 +989,37 @@ namespace dovaky::sampler
             mins = maxs = wave.data();
             count = wave.size();
             peak = layerWavePeak;
-            colour = processor.getLayerColour (other);
+            colour = processor.getLayerColour (other).interpolatedWith (Colours::white, 0.35f);
         }
         if (count == 0 || peak < 1.0e-5f)
             return;
 
-        // Une colonne par pixel physique : le min et le max des valeurs qu'elle couvre (en temps entendu)
+        // Une colonne par pixel physique : le volume (crete) autour du temps entendu qu'elle couvre, dessine en
+        // contour symetrique avec un fond leger, pour laisser voir la forme d'onde du son edite
         const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f * 0.92f / peak;
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
         const float w = 1.0f / scale;
-        RectangleList<float> bars;
+        const double smoothing = 0.005 * geo.rate * perHeard;   // valeurs par 5 ms
+        std::vector<Point<float>> tops, bottoms;
+        auto flush = [&]
+        {
+            if (tops.size() >= 2)
+            {
+                Path outline;
+                outline.startNewSubPath (tops.front());
+                for (size_t i = 1; i < tops.size(); ++i)
+                    outline.lineTo (tops[i]);
+                for (auto it = bottoms.rbegin(); it != bottoms.rend(); ++it)
+                    outline.lineTo (*it);
+                outline.closeSubPath();
+                g.setColour (colour.withAlpha (0.16f));
+                g.fillPath (outline);
+                g.setColour (colour.withAlpha (0.9f));
+                g.strokePath (outline, PathStrokeType (1.1f, PathStrokeType::curved, PathStrokeType::rounded));
+            }
+            tops.clear();
+            bottoms.clear();
+        };
         double h0 = geo.heardAt (area.getX());
         for (int c = 0; c < columns; ++c)
         {
@@ -1007,20 +1028,24 @@ namespace dovaky::sampler
             const double from = jmax (0.0, h0) * perHeard, to = jmax (0.0, h1) * perHeard;
             h0 = h1;
             if (to <= 0.0)
+            {
+                flush();
                 continue;
-            const size_t a = (size_t) jmax (0.0, std::floor (from)), b = jmin (count, (size_t) jmax ((double) a + 1.0, std::ceil (to)));
+            }
+            // Le volume (crete) sur au moins ~5 ms autour de la colonne : le contour du son, pas ses oscillations
+            const double half = 0.5 * jmax (to - from, smoothing), centre = 0.5 * (from + to);
+            const size_t a = (size_t) jmax (0.0, std::floor (centre - half)), b = jmin (count, (size_t) jmax ((double) a + 1.0, std::ceil (centre + half)));
             if (a >= count)
                 break;
-            float lo = mins[a], hi = maxs[a];
-            for (size_t i = a + 1; i < b; ++i)
-            {
-                lo = jmin (lo, mins[i]);
-                hi = jmax (hi, maxs[i]);
-            }
-            bars.addWithoutMerging ({ x, midY - hi * halfH, w, jmax (w, (hi - lo) * halfH) });
+            float level = 0.0f;
+            for (size_t i = a; i < b; ++i)
+                level = jmax (level, std::abs (mins[i]), std::abs (maxs[i]));
+            level = jmax (level * halfH, 0.5f);
+            const float cx = x + 0.5f * w;
+            tops.push_back ({ cx, midY - level });
+            bottoms.push_back ({ cx, midY + level });
         }
-        g.setColour (colour.withAlpha (0.75f));
-        g.fillRectList (bars);
+        flush();
     }
 
     void EnvelopeView::paintWave (Graphics& g, const Geometry& geo, const SampleData& sample, float scale) const
@@ -1317,20 +1342,12 @@ namespace dovaky::sampler
                 Graphics::ScopedSaveState waveClip (g);
                 g.reduceClipRegion (area.toNearestInt());
                 {
-                    // Le son joue : avec les reglages des parties tonale / bruit. L'autre son ou le sidechain a sa
-                    // place : le son edite reste en filigrane (ses reperes : debut, fin)
+                    // Le son joue : avec les reglages des parties tonale / bruit ; par-dessus, en contour, l'autre son
+                    // ou le sidechain si on l'a demande
                     const auto played = processor.getPlayedSample();
-                    if (shownWave() == SamplerProcessor::WaveSource::own)
-                    {
-                        paintWave (g, geo, played != nullptr ? *played : *sample, scale);
-                    }
-                    else
-                    {
-                        g.beginTransparencyLayer (0.2f);
-                        paintWave (g, geo, played != nullptr ? *played : *sample, scale);
-                        g.endTransparencyLayer();
+                    paintWave (g, geo, played != nullptr ? *played : *sample, scale);
+                    if (shownWave() != SamplerProcessor::WaveSource::own)
                         paintOtherWave (g, geo, scale);
-                    }
                 }
 
                 // Avant le debut : en retrait
@@ -1560,31 +1577,26 @@ namespace dovaky::sampler
         for (auto* b : { &oneShot, &gate, &mono, &poly })
             b->setColour (TextButton::buttonColourId, Colours::transparentBlack);
 
-        // La forme d'onde sous la courbe : A, B (l'autre son tel qu'on l'entend) ou le sidechain
-        auto setupWave = [this] (TextButton& b, const String& tip, std::function<SamplerProcessor::WaveSource()> source)
+        // Sous la courbe : la forme d'onde du son edite seule, ou avec l'autre son (tel qu'on l'entend), ou avec le sidechain
+        auto setupWave = [this] (TextButton& b, const String& tip, SamplerProcessor::WaveSource source)
         {
             b.setTooltip (tip);
             b.setColour (TextButton::buttonColourId, Colours::transparentBlack);
             b.setColour (TextButton::textColourOnId, Colours::black);
             b.onClick = [this, source]
             {
-                processor.setWaveSource (source());
+                processor.setWaveSource (source);
                 refreshControls();
                 envelope.repaint();
             };
             addAndMakeVisible (b);
         };
-        auto layerSource = [this] (int layer)
-        {
-            return layer == processor.getEditLayer() ? SamplerProcessor::WaveSource::own : SamplerProcessor::WaveSource::otherLayer;
-        };
-        setupWave (waveA, fr ("Waveform of sound A under the envelope (as you hear it when it is not the edited sound)"),
-                   [layerSource] { return layerSource (0); });
-        setupWave (waveB, fr ("Waveform of sound B under the envelope (as you hear it when it is not the edited sound)"),
-                   [layerSource] { return layerSource (1); });
-        setupWave (waveSidechain, fr ("Waveform of the sidechain input under the envelope, from the start of the last note "
+        setupWave (waveOwn, fr ("Only the waveform of the edited sound"), SamplerProcessor::WaveSource::own);
+        setupWave (waveLayer, fr ("Adds the other sound (A or B) as you hear it, outlined over the waveform"),
+                   SamplerProcessor::WaveSource::otherLayer);
+        setupWave (waveSidechain, fr ("Adds the sidechain input, outlined over the waveform, from the start of the last note "
                                       "(to shape this sound around another track, a kick…)"),
-                   [] { return SamplerProcessor::WaveSource::sidechain; });
+                   SamplerProcessor::WaveSource::sidechain);
         waveLabel.setText ("Wave", dontSendNotification);
         waveLabel.setJustificationType (Justification::centred);
         waveLabel.setFont (FontOptions (10.0f));
@@ -1832,8 +1844,8 @@ namespace dovaky::sampler
             b->setColour (TextButton::buttonOnColourId, colour);
         for (auto& b : lengthButtons)
             b.setColour (TextButton::buttonOnColourId, colour);
-        waveA.setColour (TextButton::buttonOnColourId, processor.getLayerColour (0));
-        waveB.setColour (TextButton::buttonOnColourId, processor.getLayerColour (1));
+        waveOwn.setColour (TextButton::buttonOnColourId, colour);
+        waveLayer.setColour (TextButton::buttonOnColourId, processor.getLayerColour (1 - processor.getEditLayer()));
         waveSidechain.setColour (TextButton::buttonOnColourId, colours::text);
         category.setColour (ComboBox::textColourId, colour);
         play.setIconColour (colour);
@@ -1926,17 +1938,15 @@ namespace dovaky::sampler
     {
         const auto s = processor.currentSettings();
         {
+            // Les boutons portent les noms des sons : en editant B, « B », « +A », « +SC »
             const auto shown = envelope.shownWave();
             const int edited = processor.getEditLayer();
-            auto showsLayer = [&] (int layer)
-            {
-                return shown == (layer == edited ? SamplerProcessor::WaveSource::own : SamplerProcessor::WaveSource::otherLayer);
-            };
-            waveA.setToggleState (showsLayer (0), dontSendNotification);
-            waveB.setToggleState (showsLayer (1), dontSendNotification);
+            waveOwn.setButtonText (edited == 0 ? "A" : "B");
+            waveLayer.setButtonText (edited == 0 ? "+B" : "+A");
+            waveOwn.setToggleState (shown == SamplerProcessor::WaveSource::own, dontSendNotification);
+            waveLayer.setToggleState (shown == SamplerProcessor::WaveSource::otherLayer, dontSendNotification);
             waveSidechain.setToggleState (shown == SamplerProcessor::WaveSource::sidechain, dontSendNotification);
-            waveA.setEnabled (edited == 0 || processor.getLayerPlayedSample (0) != nullptr);
-            waveB.setEnabled (edited == 1 || processor.getLayerPlayedSample (1) != nullptr);
+            waveLayer.setEnabled (processor.getLayerPlayedSample (1 - edited) != nullptr);
         }
         oneShot.setToggleState (! s.gate, dontSendNotification);
         gate.setToggleState (s.gate, dontSendNotification);
@@ -2264,8 +2274,8 @@ namespace dovaky::sampler
             waveTrack = wave.withSizeKeepingCentre (waveWidth, trackHeight).withY (wave.getY() + 6);
             auto inner = waveTrack.reduced (2);
             const int each = inner.getWidth() / 3;
-            waveA.setBounds (inner.removeFromLeft (each));
-            waveB.setBounds (inner.removeFromLeft (each));
+            waveOwn.setBounds (inner.removeFromLeft (each));
+            waveLayer.setBounds (inner.removeFromLeft (each));
             waveSidechain.setBounds (inner);
         }
         auto right = Rectangle<int> (split + 1, row.getY(), curveBlock.getRight() - 10 - split - 1, row.getHeight());
