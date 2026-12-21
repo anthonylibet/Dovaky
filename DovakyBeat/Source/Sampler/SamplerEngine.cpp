@@ -180,6 +180,28 @@ namespace dovaky::sampler
             loop = false;
     }
 
+    Envelope Envelope::scaled (double timeScale, float valueScale, float valueOffset) const
+    {
+        Envelope e = *this;
+        for (int i = 0; i < count; ++i)
+        {
+            e[i].ms = points[(size_t) i].ms * timeScale;
+            e[i].value = valueOffset + valueScale * points[(size_t) i].value;
+        }
+        return e;
+    }
+
+    Envelope Settings::heardAmp() const
+    {
+        const float mix = juce::jlimit (0.0f, 1.0f, ampMix);
+        return amp.scaled (juce::jlimit (minTime, maxTime, ampTime), mix, 1.0f - mix);
+    }
+
+    Envelope Settings::heardPitch() const
+    {
+        return pitch.scaled (juce::jlimit (minTime, maxTime, pitchTime), juce::jlimit (-1.0f, 1.0f, pitchMix), 0.0f);
+    }
+
     juce::String Envelope::toString() const
     {
         // "boucle debut;ms valeur courbe type;..."
@@ -516,9 +538,9 @@ namespace dovaky::sampler
         v.note = note;
         v.elapsed = 0;
         v.samplesPerMs = outputRate * 0.001;
-        v.amp = s.amp;
-        v.pitch = s.pitch;
-        v.pitchMoves = ! s.pitch.isFlatAt (0.0f);
+        v.amp = s.heardAmp();
+        v.pitch = s.heardPitch();
+        v.pitchMoves = ! v.pitch.isFlatAt (0.0f);
         v.releaseLength = juce::jmax (1, (int) std::round (s.releaseMs * 0.001 * outputRate));
         v.releaseCurve = s.releaseCurve;
         v.releaseLeft = v.chokeLeft = -1;
@@ -552,13 +574,15 @@ namespace dovaky::sampler
 
     void Engine::update (const Settings& s)
     {
-        const bool pitchMoves = ! s.pitch.isFlatAt (0.0f);
+        const auto amp = s.heardAmp();
+        const auto pitch = s.heardPitch();
+        const bool pitchMoves = ! pitch.isFlatAt (0.0f);
         for (auto& v : voices)
             if (v.isActive())
             {
                 setupTone (v, s, sampleRate);
-                v.amp = s.amp;   // les enveloppes se reglent pendant que la note joue
-                v.pitch = s.pitch;
+                v.amp = amp;   // les enveloppes se reglent pendant que la note joue
+                v.pitch = pitch;
                 v.pitchMoves = pitchMoves;
             }
     }

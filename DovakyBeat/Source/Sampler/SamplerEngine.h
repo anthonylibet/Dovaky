@@ -64,6 +64,9 @@ namespace dovaky::sampler
         /** Le point i attire la courbe sans qu'elle passe par lui (Smooth, au milieu, pas apres un palier). */
         bool isSmoothAt (int i) const;
         void remove (int index);
+        /** La meme enveloppe, temps multiplies par timeScale, valeurs v -> offset + scale * v
+            (exact : chaque segment, Smooth ou palier, suit ses valeurs de facon affine). */
+        Envelope scaled (double timeScale, float valueScale, float valueOffset) const;
 
         juce::String toString() const;
         /** Texte de toString ; false s'il ne se lit pas (env reste tel quel). */
@@ -83,6 +86,14 @@ namespace dovaky::sampler
         double releaseMs = 8.0;           // apres la fin de la duree, ou le relachement de la note en Gate
         float releaseCurve = curveLinear;
         double glideMs = 0.0;             // Mono : une note jouee avant la fin de la precedente glisse vers sa hauteur (0 : non)
+        // Mix : part de l'enveloppe (volume : 0 = toujours 1 ; hauteur : -1..1, negatif = inversee).
+        // Time : les temps des points multiplies (2 = deux fois plus lente).
+        float ampMix = 1.0f, pitchMix = 1.0f;
+        double ampTime = 1.0, pitchTime = 1.0;
+        static constexpr double minTime = 0.25, maxTime = 4.0;
+        /** Les enveloppes telles qu'on les entend (Mix et Time appliques). */
+        Envelope heardAmp() const;
+        Envelope heardPitch() const;
         bool gate = false;                // la fin de la note coupe le son (sinon One-shot : le son joue sa forme)
         bool poly = false;                // plusieurs notes a la fois (sinon chaque note coupe la precedente)
         int rootNote = 60;                // note qui joue le sample a sa hauteur d'origine (avant Transpose)

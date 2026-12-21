@@ -35,6 +35,11 @@ namespace dovaky::sampler
         inline constexpr const char* release = "release";
         inline constexpr const char* releaseCurve = "rcurve";
         inline constexpr const char* glide = "glide";
+        // Mix (part de l'enveloppe) et Time (temps des points multiplies) des enveloppes Amp et Pitch
+        inline constexpr const char* ampMix = "amix";          // % 0..100
+        inline constexpr const char* ampTime = "atime";        // x0.25 .. x4
+        inline constexpr const char* pitchMix = "pmix";        // % -100..100 (negatif : inversee)
+        inline constexpr const char* pitchTimeScale = "ptscale";   // x0.25 .. x4 ("ptime" : l'ancien parametre)
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
         inline constexpr const char* voices = "voices";    // 0 Mono, 1 Poly
         inline constexpr const char* root = "root";

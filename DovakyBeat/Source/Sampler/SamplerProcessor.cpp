@@ -26,6 +26,23 @@ namespace dovaky::sampler
         juce::AudioParameterFloatAttributes ms() { return juce::AudioParameterFloatAttributes().withLabel ("ms"); }
         juce::AudioParameterFloatAttributes percent() { return juce::AudioParameterFloatAttributes().withLabel ("%"); }
 
+        /** x0.25 .. x4, logarithmique : x1 au milieu. */
+        juce::NormalisableRange<float> timeScaleRange()
+        {
+            return juce::NormalisableRange<float> ((float) Settings::minTime, (float) Settings::maxTime,
+                                                   [] (float lo, float hi, float v) { return lo * std::pow (hi / lo, v); },
+                                                   [] (float lo, float hi, float v) { return std::log (v / lo) / std::log (hi / lo); },
+                                                   [] (float lo, float hi, float v) { return juce::jlimit (lo, hi, v); });
+        }
+
+        juce::AudioParameterFloatAttributes timeScale()
+        {
+            return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+            {
+                return "x" + juce::String (v, v >= 1.0f ? 2 : 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+            });
+        }
+
         juce::NormalisableRange<float> frequencyRange()
         {
             return juce::NormalisableRange<float> (Settings::minFilterHz, Settings::maxFilterHz,
@@ -68,6 +85,10 @@ namespace dovaky::sampler
             addFloat (ids::release, "Release", msRange (5000.0f, 1.0f), 8.0f, ms());
             curve (ids::releaseCurve, "Release curve");
             addFloat (ids::glide, "Glide", msRange (2000.0f), 0.0f, ms());
+            addFloat (ids::ampMix, "Amp mix", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pc);
+            addFloat (ids::ampTime, "Amp time", timeScaleRange(), 1.0f, timeScale());
+            addFloat (ids::pitchMix, "Pitch mix", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 100.0f, pc);
+            addFloat (ids::pitchTimeScale, "Pitch time", timeScaleRange(), 1.0f, timeScale());
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::mode), prefix + "Mode", StringArray { "One-shot", "Gate" }, 1));
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::voices), prefix + "Voices", StringArray { "Mono", "Poly" }, 0));
             layout.add (std::make_unique<AudioParameterInt> (pid (ids::root), prefix + "Root note", 0, 127, 60,
@@ -439,6 +460,10 @@ namespace dovaky::sampler
         s.releaseMs = value (ids::release);
         s.releaseCurve = value (ids::releaseCurve) / 100.0f;
         s.glideMs = value (ids::glide);
+        s.ampMix = value (ids::ampMix) / 100.0f;
+        s.ampTime = value (ids::ampTime);
+        s.pitchMix = value (ids::pitchMix) / 100.0f;
+        s.pitchTime = value (ids::pitchTimeScale);
         s.gate = value (ids::mode) > 0.5f;
         s.poly = value (ids::voices) > 0.5f;
         s.rootNote = juce::roundToInt (value (ids::root));

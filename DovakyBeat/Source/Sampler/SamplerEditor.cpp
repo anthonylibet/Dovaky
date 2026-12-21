@@ -186,9 +186,17 @@ namespace dovaky::sampler
             voice.stop();
             return;
         }
-        const auto s = processor.currentSettings();
+        auto s = processor.currentSettings();
         // Le temps entendu est compte a la frequence du sample : 1 echantillon entendu = 1 / rate seconde.
         Engine::configure (voice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
+        s.ampMix = s.pitchMix = 1.0f;
+        Engine::configure (drawnVoice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
+    }
+
+    double EnvelopeView::pointTimeScale() const
+    {
+        const auto s = processor.currentSettings();
+        return jlimit (Settings::minTime, Settings::maxTime, pitchView ? s.pitchTime : s.ampTime);
     }
 
     EnvelopeView::Geometry EnvelopeView::computeGeometry() const
@@ -203,6 +211,7 @@ namespace dovaky::sampler
         const auto s = processor.currentSettings();
         const double frames = sample->buffer.getNumSamples();
         g.rate = sample->sampleRate;
+        g.timeScale = pointTimeScale();
         g.increment = voice.increment;
         g.start = voice.shape.start;
         if (voice.pitchMoves && ! pitchView)
@@ -308,11 +317,12 @@ namespace dovaky::sampler
         return g;
     }
 
-    float EnvelopeView::envelopeAt (const Geometry& g, double heard) const
+    float EnvelopeView::envelopeAt (const Geometry& g, double heard, bool drawn) const
     {
-        if (heard < 0.0 || voice.sample == nullptr)
+        const auto& source = drawn ? drawnVoice : voice;
+        if (heard < 0.0 || source.sample == nullptr)
             return 0.0f;
-        float v = voice.shapeGain ((int) heard);
+        float v = source.shapeGain ((int) heard);
         if (v < 0.0f)
             return 0.0f;
         if (g.releaseStart >= 0.0 && heard >= g.releaseStart)
@@ -321,7 +331,7 @@ namespace dovaky::sampler
             const double done = heard - g.releaseStart;
             if (done >= length)
                 return 0.0f;
-            v *= fadeCurveGain (voice.releaseCurve, (float) ((length - done) / length));
+            v *= fadeCurveGain (source.releaseCurve, (float) ((length - done) / length));
         }
         return v;
     }
@@ -355,7 +365,7 @@ namespace dovaky::sampler
 
     Point<float> EnvelopeView::handlePosition (const Geometry& g, Handle h) const
     {
-        auto onCurve = [&] (double heard) { return Point<float> (g.xForHeard (heard), g.yFor (envelopeAt (g, heard))); };
+        auto onCurve = [&] (double heard) { return Point<float> (g.xForHeard (heard), g.yFor (envelopeAt (g, heard, true))); };
         switch (h.kind)
         {
             case Kind::start:        return { g.xForSource (g.start), g.area.getBottom() - 9.0f };
@@ -429,7 +439,7 @@ namespace dovaky::sampler
                 if (h.index < 0 || h.index >= env.count)
                     return {};
                 const auto& pt = env[h.index];
-                return "Point " + String (h.index + 1) + " " + Envelope::typeName (pt.type) + fr ("  ·  ") + msText (pt.ms) + fr ("  ·  ")
+                return "Point " + String (h.index + 1) + " " + Envelope::typeName (pt.type) + fr ("  ·  ") + msText (pt.ms * pointTimeScale()) + fr ("  ·  ")
                        + (pitchView ? semitoneText (pt.value) : percentText (pt.value)) + fr ("   (Shift: grid)");
             }
             case Kind::none:
@@ -1040,13 +1050,23 @@ namespace dovaky::sampler
         g.strokePath (heard, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
 
         // L'enveloppe de hauteur, autour de la hauteur entendue de base
+        // (dessinee sans le Mix : elle passe par les points ; avec un Mix, ce qu'on entend en trait leger)
         const float startX = jmax (area.getX(), geo.xForHeard (0.0));
-        Path env;
-        env.startNewSubPath (startX, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (startX)))));
-        for (float x = startX + 1.0f; x <= area.getRight(); x += 1.0f)
-            env.lineTo (x, geo.yForNote (geo.basePitch + voice.pitchSemitones (jmax (0.0, geo.heardAt (x)))));
+        auto envelopePath = [&] (const Voice& v)
+        {
+            Path path;
+            path.startNewSubPath (startX, geo.yForNote (geo.basePitch + v.pitchSemitones (jmax (0.0, geo.heardAt (startX)))));
+            for (float x = startX + 1.0f; x <= area.getRight(); x += 1.0f)
+                path.lineTo (x, geo.yForNote (geo.basePitch + v.pitchSemitones (jmax (0.0, geo.heardAt (x)))));
+            return path;
+        };
+        if (std::abs (s.pitchMix - 1.0f) > 1.0e-4f)
+        {
+            g.setColour (colours::text.withAlpha (0.4f));
+            g.strokePath (envelopePath (voice), PathStrokeType (1.4f, PathStrokeType::curved, PathStrokeType::rounded));
+        }
         g.setColour (colours::text.withAlpha (0.95f));
-        g.strokePath (env, PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.strokePath (envelopePath (drawnVoice), PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
         if (points.empty() || std::none_of (points.begin(), points.end(), [] (const PitchPoint& p) { return p.note >= 0.0f; }))
         {
             g.setColour (colours::textDim);
@@ -1182,21 +1202,33 @@ namespace dovaky::sampler
                 }
                 else
                 {
-                    // L'enveloppe de volume (avec le release)
-                    Path curve;
+                    // L'enveloppe de volume (avec le release) : la ligne passe par les points (sans le Mix) ;
+                    // avec un Mix, ce qu'on entend en trait leger (et en fond)
                     const float from = jmax (startX, area.getX());
-                    curve.startNewSubPath (from, startX >= area.getX() ? area.getBottom() : geo.yFor (envelopeAt (geo, geo.heardAt (from))));
-                    const float step = 1.0f / scale;
-                    for (float x = from; x <= area.getRight(); x += step)
-                        curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x))));
-                    Path fill (curve);
+                    auto curveFor = [&] (bool drawn)
+                    {
+                        Path curve;
+                        curve.startNewSubPath (from, startX >= area.getX() ? area.getBottom() : geo.yFor (envelopeAt (geo, geo.heardAt (from), drawn)));
+                        const float step = 1.0f / scale;
+                        for (float x = from; x <= area.getRight(); x += step)
+                            curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x), drawn)));
+                        return curve;
+                    };
+                    const bool mixed = std::abs (processor.currentSettings().ampMix - 1.0f) > 1.0e-4f;
+                    const auto heardCurve = curveFor (false);
+                    Path fill (heardCurve);
                     fill.lineTo (area.getRight(), area.getBottom());
                     fill.lineTo (from, area.getBottom());
                     fill.closeSubPath();
                     g.setColour (accent.withAlpha (0.08f));
                     g.fillPath (fill);
+                    if (mixed)
+                    {
+                        g.setColour (Colours::white.withAlpha (0.4f));
+                        g.strokePath (heardCurve, PathStrokeType (1.4f, PathStrokeType::curved, PathStrokeType::rounded));
+                    }
                     g.setColour (envelopeColour());
-                    g.strokePath (curve, PathStrokeType (2.4f, PathStrokeType::curved, PathStrokeType::rounded));
+                    g.strokePath (mixed ? curveFor (true) : heardCurve, PathStrokeType (2.4f, PathStrokeType::curved, PathStrokeType::rounded));
                 }
 
                 // La boucle de l'enveloppe : la partie qui se repete
@@ -1384,6 +1416,10 @@ namespace dovaky::sampler
         addKnob (ids::start, "Start", "Start of the sound in the sample (ms)");
         addKnob (ids::release, "Release", "Fade after the end of the length, or of the note in Gate (ms)");
         addKnob (ids::glide, "Glide", "Mono: a note played while the previous one is held slides to its pitch (ms; 0: off)");
+        addKnob (ids::ampMix, "Mix", "How much of the volume envelope you hear (0 %: none, the sound stays at full volume)");
+        addKnob (ids::ampTime, "Time", "Stretches the volume envelope: x2 = twice as slow, x0.5 = twice as fast");
+        addKnob (ids::pitchMix, "Mix", "How much of the pitch envelope you hear (negative: upside down)");
+        addKnob (ids::pitchTimeScale, "Time", "Stretches the pitch envelope: x2 = twice as slow, x0.5 = twice as fast");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
         addKnob (ids::volume, "Volume", "Volume (dB)");
@@ -1530,7 +1566,7 @@ namespace dovaky::sampler
         k.attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, processor.pid (id), k.slider);
         const String key (id);
         k.slider.setTextValueSuffix (key == ids::start || key == ids::lengthMs || key == ids::release || key == ids::glide ? " ms"
-                                     : key == ids::velocity ? " %"
+                                     : key == ids::velocity || key == ids::ampMix || key == ids::pitchMix ? " %"
                                      : key == ids::hpfRes || key == ids::lpfRes || key == ids::keyTrack || key == ids::noise || key == ids::noiseBass ? " %"
                                      : key == ids::volume || key == ids::tonalLevel || key == ids::tonalLow || key == ids::tonalMid
                                        || key == ids::tonalHigh || key == ids::noiseLevel || key == ids::noiseLow || key == ids::noiseMid
@@ -2019,8 +2055,8 @@ namespace dovaky::sampler
         curveLine = { block.getX() + 10, block.getY(), block.getWidth() - 20, 1 };
         auto row = block.reduced (10, 0).withTrimmedTop (5).withTrimmedBottom (3);
         const bool pitch = envelope.isPitchView();
-        const auto ampIds = { ids::start, ids::release };
-        const auto pitchIds = { ids::glide };
+        const auto ampIds = { ids::start, ids::release, ids::ampMix, ids::ampTime };
+        const auto pitchIds = { ids::glide, ids::pitchMix, ids::pitchTimeScale };
         for (auto* id : pitch ? pitchIds : ampIds)
             placeKnob (id, row.removeFromLeft (cell));
         const int split = curveBlock.getRight() - playWidth;

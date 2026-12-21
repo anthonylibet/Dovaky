@@ -8,7 +8,13 @@ on:
   pull_request:
     paths:
       - "DovakyBeat/**"
+  # Windows n'est compile que sur demande : lancer le workflow a la main avec « windows » coche.
   workflow_dispatch:
+    inputs:
+      windows:
+        description: "Compiler aussi pour Windows"
+        type: boolean
+        default: false
 
 # Une nouvelle version annule la compilation precedente encore en cours (la release reste la plus recente).
 concurrency:
@@ -70,6 +76,7 @@ jobs:
 
   windows:
     name: Windows (VST3)
+    if: github.event_name == 'workflow_dispatch' && inputs.windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -121,7 +128,10 @@ jobs:
   release:
     name: Publier les paquets (Release « dovaky-beat-latest »)
     needs: [macos, windows]
-    if: github.event_name == 'push'
+    # Windows saute (pas demande) : la release n'a que le paquet Mac
+    if: >-
+      always() && github.event_name != 'pull_request' && needs.macos.result == 'success'
+      && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -136,14 +146,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cat > notes.md <<'TXT'
-          Dernière version compilée de Dovaky Beat (branche ${{ github.ref_name }}, commit ${{ github.sha }}).
-
-          - **Mac** : `DovakyBeat-macOS.zip` → décompresser → double-clic sur « Installer Dovaky Beat.command ».
-          - **Windows** : `DovakyBeat-Windows.zip` → clic droit, Extraire tout → double-clic sur « Installer Dovaky Beat.bat ».
-
-          Détails dans LISEZMOI.md (inclus dans le zip).
-          TXT
+          {
+            echo "Dernière version compilée de Dovaky Beat (branche ${{ github.ref_name }}, commit ${{ github.sha }})."
+            echo
+            echo "- **Mac** : \`DovakyBeat-macOS.zip\` → décompresser → double-clic sur « Installer Dovaky Beat.command »."
+            if [ -f paquets/DovakyBeat-Windows.zip ]; then
+              echo "- **Windows** : \`DovakyBeat-Windows.zip\` → clic droit, Extraire tout → double-clic sur « Installer Dovaky Beat.bat »."
+            fi
+            echo
+            echo "Détails dans LISEZMOI.md (inclus dans le zip)."
+          } > notes.md
           gh release delete dovaky-beat-latest --cleanup-tag --yes || true
           gh release create dovaky-beat-latest paquets/*.zip --target "$GITHUB_SHA" --prerelease \
             --title "Dovaky Beat (dernière version)" --notes-file notes.md

@@ -58,16 +58,18 @@ namespace dovaky::sampler
             float xForHeard (double heard) const { return xForSource (sourceForHeard (heard)); }
             double sourceAt (float x) const { return viewStart + (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * viewLength; }
             double heardAt (float x) const { return heardForSource (sourceAt (x)); }
-            double heardForMs (double ms) const { return ms * rate * 0.001; }
-            double msForHeard (double heard) const { return heard / rate * 1000.0; }
+            double timeScale = 1.0;      // Time de l'enveloppe affichee : ses points sont entendus timeScale fois plus tard
+            double heardForMs (double ms) const { return ms * timeScale * rate * 0.001; }
+            double msForHeard (double heard) const { return heard / (rate * 0.001 * juce::jmax (1.0e-6, timeScale)); }
             float yFor (float gain) const { return area.getBottom() - gain * area.getHeight(); }
             float gainAt (float y) const { return juce::jlimit (0.0f, 1.0f, (area.getBottom() - y) / juce::jmax (1.0f, area.getHeight())); }
             float yForNote (float note) const { return area.getBottom() - (note - pitchLow) / juce::jmax (0.01f, pitchHigh - pitchLow) * area.getHeight(); }
             float noteAt (float y) const { return pitchLow + (area.getBottom() - y) / juce::jmax (1.0f, area.getHeight()) * (pitchHigh - pitchLow); }
         };
         Geometry computeGeometry() const;
-        /** Gain de l'enveloppe "entendu" echantillons apres le debut (release compris). */
-        float envelopeAt (const Geometry&, double heard) const;
+        /** Gain de l'enveloppe "entendu" echantillons apres le debut (release compris) ; drawn : sans le Mix
+            (la ligne qui passe par les points), sinon tel qu'on l'entend. */
+        float envelopeAt (const Geometry&, double heard, bool drawn = false) const;
         /** Valeur de l'enveloppe affichee (volume 0..1, ou ecart de hauteur) en y, et inversement. */
         float yForValue (const Geometry&, float value) const;
         float valueAtY (const Geometry&, float y) const;
@@ -130,6 +132,8 @@ namespace dovaky::sampler
             std::vector<float> mins, maxs, rms;
         };
         void configureVoice() const;
+        /** Time de l'enveloppe affichee (ses points sont entendus tant de fois plus tard). */
+        double pointTimeScale() const;
         void updatePeaks (const SampleData&, double from, double length, int columns) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
@@ -147,6 +151,7 @@ namespace dovaky::sampler
 
         SamplerProcessor& processor;
         mutable Voice voice;                 // la note racine, configuree comme le moteur
+        mutable Voice drawnVoice;            // pareil, sans le Mix des enveloppes : la ligne passe par les points
         mutable Peaks peaks;
         Handle hover, dragging;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son

@@ -139,7 +139,9 @@ l'installeur d'une nouvelle version.
 #### 1. Le plugin
 
 **Version compilée** : page *Releases* du dépôt (ou onglet *Actions* → workflow
-« Dovaky Beat (VST3 / AU) » → dernier run → artefacts).
+« Dovaky Beat (VST3 / AU) » → dernier run → artefacts). Chaque envoi compile la version **macOS** ; la
+version **Windows** se compile sur demande (*Actions* → « Dovaky Beat (VST3 / AU) » → *Run workflow*, case
+« windows » cochée).
 
 - **macOS** : copier `Dovaky Beat.vst3` dans `~/Library/Audio/Plug-Ins/VST3/` et
   `Dovaky Beat.component` dans `~/Library/Audio/Plug-Ins/Components/`.
@@ -295,9 +297,18 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - la grille suit le tempo (les temps plus marqués). Un clic sur la forme d'onde ne joue pas le son
   (▶ en haut pour l'écouter).
 
-Juste sous la courbe, dans le même bloc : **Start, Release** (vue **Amp**) ; en vue **Pitch** :
+Juste sous la courbe, dans le même bloc : **Start, Release, Mix, Time** (vue **Amp**) ; en vue **Pitch** :
 **Glide** (en Mono : une note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans
-relancer le son, comme les « slides » de 808 ; 0 : coupé). À droite, toujours
+relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Chaque enveloppe a les siens
+(et chaque son A / B aussi) :
+- **Mix** : la part de l'enveloppe qu'on entend. Volume : 100 % = l'enveloppe telle quelle, 0 % = volume plein
+  (aucune enveloppe). Hauteur : de −100 % à +100 % (négatif : l'enveloppe à l'envers, une descente devient une
+  montée). Quand le Mix n'est pas à 100 %, la ligne épaisse passe toujours par tes points et un **trait léger**
+  montre ce qu'on entend.
+- **Time** : étire ou resserre toute l'enveloppe, de **x0.25** à **x4** (x2 = deux fois plus lente) ; x1 au
+  milieu du potard. Les points se déplacent sur la courbe ; la grille reste celle du tempo.
+
+À droite, toujours
 visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky
 Beat) et **Volume** (tout en bas : **−inf**, silence). La note racine est C3. Par défaut : volume plat à 100 %
 et pas d'enveloppe de hauteur (le son de la piste tel quel).

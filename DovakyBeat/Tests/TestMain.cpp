@@ -3223,6 +3223,86 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (poly.activeVoices(), 2);
         }
 
+        beginTest ("Mix et Time des enveloppes");
+        {
+            Settings s;
+            s.amp = Envelope::flat (1.0f);
+            s.amp.insert (100.0, 0.2f);
+            s.pitch = Envelope::flat (12.0f);
+            s.pitch.insert (50.0, -6.0f);
+            expect (s.heardAmp() == s.amp && s.heardPitch() == s.pitch, "par defaut : telles quelles");
+
+            s.ampMix = 0.0f;
+            expect (s.heardAmp().isFlatAt (1.0f), "Mix 0 : volume plein");
+            s.ampMix = 0.5f;
+            expectWithinAbsoluteError (s.heardAmp().valueAtMs (100.0), 0.6f, 1.0e-6f, "Mix 50 % : a mi-chemin de 1");
+            expectWithinAbsoluteError (s.heardAmp().valueAtMs (50.0), 0.5f * (1.0f + s.amp.valueAtMs (50.0)), 1.0e-5f,
+                                       "et pareil au milieu d'un segment");
+            s.pitchMix = -1.0f;
+            expectWithinAbsoluteError (s.heardPitch().valueAtMs (0.0), -12.0f, 1.0e-3f, "Mix -100 % : inversee");
+            expectWithinAbsoluteError (s.heardPitch().valueAtMs (50.0), 6.0f, 1.0e-6f);
+            s.pitchMix = 0.5f;
+            expectWithinAbsoluteError (s.heardPitch().valueAtMs (0.0), 6.0f, 1.0e-3f, "Mix 50 %");
+
+            s.ampMix = 1.0f;
+            s.ampTime = 2.0;
+            expectWithinAbsoluteError (s.heardAmp()[1].ms, 200.0, 1.0e-9, "Time x2 : deux fois plus tard");
+            expectWithinAbsoluteError (s.heardAmp().valueAtMs (100.0), s.amp.valueAtMs (50.0), 1.0e-5f);
+            s.pitchTime = 0.5;
+            expectWithinAbsoluteError (s.heardPitch()[1].ms, 25.0, 1.0e-9, "Time x0.5 : deux fois plus tot");
+            s.ampTime = 100.0;
+            expectWithinAbsoluteError (s.heardAmp()[1].ms, 100.0 * Settings::maxTime, 1.0e-9, "Time borne");
+
+            // Le moteur joue l'enveloppe entendue : volume a moitie avec Mix 0 % ... plein
+            SampleData::Ptr dc = new SampleData();
+            dc->sampleRate = 48000.0;
+            dc->buffer.setSize (1, 48000);
+            dc->buffer.clear();
+            for (int i = 0; i < 48000; ++i)
+                dc->buffer.setSample (0, i, 0.5f);
+            Settings q;
+            q.amp = Envelope::flat (0.2f);
+            const float quiet = std::abs (play (q, dc, 2000).getSample (0, 1000));
+            q.ampMix = 0.0f;
+            const float full = std::abs (play (q, dc, 2000).getSample (0, 1000));
+            expectWithinAbsoluteError (quiet / full, 0.2f, 0.01f, "Mix 0 % : l'enveloppe ne compte plus");
+
+            // Les reglages du plugin, pour chaque son
+            SamplerProcessor p;
+            auto set = [&p] (const char* id, float v)
+            {
+                auto* param = p.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            const auto defaults = p.settingsFor (0);
+            expectWithinAbsoluteError (defaults.ampMix, 1.0f, 1.0e-6f);
+            expectWithinAbsoluteError (defaults.ampTime, 1.0, 1.0e-4);
+            expectWithinAbsoluteError (defaults.pitchMix, 1.0f, 1.0e-6f);
+            expectWithinAbsoluteError (defaults.pitchTime, 1.0, 1.0e-4);
+            set (ids::ampMix, 40.0f);
+            set (ids::ampTime, 2.0f);
+            set ("b_pmix", -50.0f);
+            set ("b_ptscale", 0.5f);
+            const auto a = p.settingsFor (0);
+            const auto b = p.settingsFor (1);
+            expectWithinAbsoluteError (a.ampMix, 0.4f, 1.0e-3f);
+            expectWithinAbsoluteError (a.ampTime, 2.0, 1.0e-3);
+            expectWithinAbsoluteError (a.pitchMix, 1.0f, 1.0e-6f, "A garde son Mix de hauteur");
+            expectWithinAbsoluteError (b.pitchMix, -0.5f, 1.0e-3f);
+            expectWithinAbsoluteError (b.pitchTime, 0.5, 1.0e-3);
+            expectWithinAbsoluteError (b.ampMix, 1.0f, 1.0e-6f, "B garde son Mix de volume");
+            auto* time = p.apvts.getParameter (ids::ampTime);
+            expectWithinAbsoluteError (time->convertFrom0to1 (0.5f), 1.0f, 1.0e-4f, "x1 au milieu du potard");
+            expectEquals (time->getText (time->convertTo0to1 (2.0f), 16), juce::String ("x2"));
+
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor copy;
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            expectWithinAbsoluteError (copy.settingsFor (0).ampMix, 0.4f, 1.0e-3f, "dans le projet");
+            expectWithinAbsoluteError (copy.settingsFor (1).pitchTime, 0.5, 1.0e-3);
+        }
+
         beginTest ("Hauteur du sample au fil du temps");
         {
             auto tone = [] (std::function<double (double)> hz, int length, double rate)
@@ -3893,6 +3973,46 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (p.currentSettings().transpose, 60.0f - pitch, 0.011f);
             p.setRootOnC (false);
             expectWithinAbsoluteError (p.currentSettings().transpose, 0.0f, 1.0e-4f);
+        }
+
+        beginTest ("Mix et Time sur la courbe");
+        {
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (wav));
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            using Handle = EnvelopeView::Handle;
+            using Env = SamplerProcessor::Env;
+            auto set = [&p] (const char* id, float v)
+            {
+                auto* param = p.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            auto g = view.computeGeometry();
+            expectEquals (view.addPoint ({ g.xForHeard (0.05 * g.rate), g.yFor (0.4f) }), 1);
+            const double ms = p.getEnvelope (Env::amp)[1].ms;
+
+            set (ids::ampTime, 2.0f);
+            g = view.computeGeometry();
+            expectWithinAbsoluteError ((double) view.handlePosition (g, Handle::point (1)).x, (double) g.xForHeard (2.0 * ms * 0.001 * g.rate), 0.5,
+                                       "Time x2 : le point s'affiche deux fois plus tard");
+            expectWithinAbsoluteError (view.envelopeAt (g, 2.0 * ms * 0.001 * g.rate), 0.4f, 0.02f, "la courbe passe par lui");
+            view.dragHandleTo (Handle::point (1), { g.xForHeard (0.12 * g.rate), g.yFor (0.4f) });
+            expectWithinAbsoluteError (p.getEnvelope (Env::amp)[1].ms, 60.0, 1.0, "tire a 120 ms entendues : 60 ms dans l'enveloppe");
+
+            set (ids::ampMix, 0.0f);
+            g = view.computeGeometry();
+            const double at = g.heardForMs (p.getEnvelope (Env::amp)[1].ms);
+            expectWithinAbsoluteError (view.envelopeAt (g, at), 1.0f, 1.0e-4f, "Mix 0 % : on entend le volume plein");
+            expectWithinAbsoluteError (view.envelopeAt (g, at, true), 0.4f, 0.02f, "la ligne dessinee passe toujours par le point");
+            expect (view.handleAt (view.handlePosition (g, Handle::point (1))) == Handle::point (1));
+
+            view.setPitchView (true);
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (g.timeScale, 1.0, 1.0e-4, "la hauteur a son propre Time");
+            set (ids::pitchTimeScale, 0.5f);
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (g.timeScale, 0.5, 1.0e-3);
         }
 
         beginTest ("Enveloppe reglee directement sur la courbe");
