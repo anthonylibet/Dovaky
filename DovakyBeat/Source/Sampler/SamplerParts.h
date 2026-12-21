@@ -33,4 +33,37 @@ namespace dovaky::sampler
 
     /** Le son rejoue avec le volume et l'egaliseur de chaque partie. Tout a 0 dB : le son d'origine. */
     SampleData::Ptr mixParts (const SeparatedParts& parts, const PartsSettings& settings);
+
+    /** Transformee de Hilbert de chaque canal : le son dephase de 90 degres a toutes les frequences
+        (par transformee de Fourier, avec du silence apres le son pour que la fin ne revienne pas sur le debut). */
+    SampleData::Ptr hilbert (const SampleData& sample);
+
+    /** Rotation de phase : x cos(a) - H(x) sin(a), le meme spectre d'amplitude avec une autre forme d'onde
+        (+90 : un sinus devient un cosinus ; 180 : l'inversion de polarite). Le debut passe en douceur
+        (rotationFadeMs) du son d'origine au son tourne : pas de clic a l'attaque. */
+    SampleData::Ptr rotatePhase (const SampleData& sample, const SampleData& hilbertOfSample, float degrees);
+    inline constexpr double rotationFadeMs = 1.5;
+    /** La part du son tourne a l'echantillon i (0 au debut, 1 apres rotationFadeMs). */
+    float rotationWeight (int i, double sampleRate);
+
+    /** Ou caler un son sur une reference : jouer `lag` echantillons apres et le tourner de `degrees` (absolu). */
+    struct Alignment
+    {
+        bool found = false;
+        int lag = 0;
+        float degrees = 0.0f;
+    };
+    /** Comme le module Phase de Neutron (Delay + Rotation, Learn sur le sidechain).
+        own : le debut du son NON tourne (length echantillons, a sampleRate) et ownTurned = H(own) ;
+        reference : de -maxLag a length + maxLag (length + 2 maxLag valeurs). Le son tourne est modelise comme
+        rotatePhase le joue (fondu du debut compris) ; pour chaque decalage et chaque rotation, la correlation
+        normalisee (1 : identiques), un tout petit peu moins pour un grand decalage ou une grande rotation
+        (un son tenu se cale de plusieurs facons : la plus simple). */
+    Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
+                             const std::vector<float>& reference, int maxLag, double sampleRate);
+    /** Sans reference (le Learn de Neutron sans sidechain) : la rotation (absolue) qui rend la forme d'onde la plus
+        symetrique, des cretes plus basses pour la meme energie ; 0 si rien ne baisse vraiment. */
+    float symmetricRotation (const std::vector<float>& own, const std::vector<float>& ownTurned, double sampleRate);
+    /** Un angle ramene entre -180 et 180 degres. */
+    float wrapDegrees (float degrees);
 }

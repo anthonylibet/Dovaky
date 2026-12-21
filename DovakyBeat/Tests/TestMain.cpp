@@ -4169,14 +4169,36 @@ struct SamplerTests : public juce::UnitTest
             // Align avec B : B (le meme son) 5 ms plus tard -> A se cale 5 ms plus tard aussi
             EnvelopeView view (p);
             view.setSize (800, 300);
-            expect (! view.alignPhase(), "rien d'affiche en plus : rien a caler");
+            expect (view.alignPhase(), "rien d'affiche en plus : la rotation la plus symetrique");
+            expectEquals (p.offsetMs (0), 0.0f, "sans decaler le son");
+            set (p, ids::phase, 0.0f);
+            p.updateParts();
             set (p, "b_offset", 5.0f);
             p.setWaveSource (Wave::otherLayer);
+            // (deux sinus tenus a 382 et 535 Hz : un battement de 6,5 ms ; les valeurs exactes : le test Phase, un kick)
+            auto inStep = [&]
+            {
+                const auto g = view.computeGeometry();
+                const auto a = view.renderedLayer (0, g, 0.3 * g.rate);
+                const auto b = view.renderedLayer (1, g, 0.3 * g.rate);
+                const int sa = juce::roundToInt (p.offsetMs (0) * 0.001 * g.rate), sb = juce::roundToInt (p.offsetMs (1) * 0.001 * g.rate);
+                double ab = 0.0, aa = 1.0e-12, bb = 1.0e-12;
+                for (int t = 0; t < (int) (0.15 * g.rate); ++t)
+                {
+                    const double x = t - sa >= 0 && t - sa < (int) a.size() ? a[(size_t) (t - sa)] : 0.0;
+                    const double y = t - sb >= 0 && t - sb < (int) b.size() ? b[(size_t) (t - sb)] : 0.0;
+                    ab += x * y;
+                    aa += x * x;
+                    bb += y * y;
+                }
+                return ab / std::sqrt (aa * bb);
+            };
             expect (view.alignPhase());
             expectWithinAbsoluteError (p.offsetMs (0), 5.0f, 0.05f, "cale sur B");
+            expectWithinAbsoluteError (p.phaseDegrees (0), 0.0f, 3.0f, "le meme son : pas de rotation");
             set (p, "b_offset", -7.5f);
             expect (view.alignPhase());
-            expectWithinAbsoluteError (p.offsetMs (0), -7.5f, 0.05f, "et en avance");
+            expectGreaterThan (inStep(), 0.99, "et en avance : en phase");
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
 
             // Align avec le sidechain : le son de A qui arrive 3 ms apres la note
@@ -4208,6 +4230,160 @@ struct SamplerTests : public juce::UnitTest
             expect (view.alignPhase());
             expectWithinAbsoluteError (p.offsetMs (0), 3.0f, 1000.0f / (float) g.rate + 0.01f, "cale sur le sidechain");
             p.releaseResources();
+        }
+
+        beginTest ("Phase : rotation du son, visible sur la forme d'onde, et Align");
+        {
+            // Hilbert et rotation sur un sinus : +90 degres -> un cosinus ; 180 : a l'envers
+            SampleData sine;
+            sine.sampleRate = 48000.0;
+            sine.buffer.setSize (1, 48000);
+            const double w = juce::MathConstants<double>::twoPi * 440.0 / 48000.0;
+            for (int i = 0; i < 48000; ++i)
+                sine.buffer.setSample (0, i, (float) std::sin (w * i));
+            const auto h = hilbert (sine);
+            const auto quarter = rotatePhase (sine, *h, 90.0f);
+            const auto upside = rotatePhase (sine, *h, 180.0f);
+            float worstH = 0.0f, worst90 = 0.0f, worst180 = 0.0f;
+            for (int i = 4000; i < 44000; ++i)
+            {
+                worstH = juce::jmax (worstH, std::abs (h->buffer.getSample (0, i) + (float) std::cos (w * i)));
+                worst90 = juce::jmax (worst90, std::abs (quarter->buffer.getSample (0, i) - (float) std::cos (w * i)));
+                worst180 = juce::jmax (worst180, std::abs (upside->buffer.getSample (0, i) + sine.buffer.getSample (0, i)));
+            }
+            expectLessThan (worstH, 0.02f, "H(sin) = -cos");
+            expectLessThan (worst90, 0.02f, "sinus tourne de 90 : cosinus");
+            expectLessThan (worst180, 0.001f, "180 : polarite inversee");
+            expectWithinAbsoluteError (quarter->buffer.getSample (0, 0), 0.0f, 1.0e-6f, "l'attaque part du son d'origine : pas de clic");
+            expectWithinAbsoluteError (wrapDegrees (190.0f), -170.0f, 1.0e-4f);
+            expectWithinAbsoluteError (wrapDegrees (-200.0f), 160.0f, 1.0e-4f);
+
+            auto set = [] (SamplerProcessor& proc, const juce::String& id, float v)
+            {
+                auto* param = proc.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            auto energy = [] (const SampleData& d)
+            {
+                double e = 0.0;
+                for (int c = 0; c < d.buffer.getNumChannels(); ++c)
+                    for (int i = 0; i < d.buffer.getNumSamples(); ++i)
+                        e += (double) d.buffer.getSample (c, i) * d.buffer.getSample (c, i);
+                return e;
+            };
+            SamplerProcessor p;
+            expect (p.loadSampleFile (wav));
+            p.updateParts();
+            expect (p.getPlayedSample() == p.getSample(), "Phase 0 : le son d'origine, exactement");
+            expectEquals (p.apvts.getParameter (ids::phase)->getCurrentValueAsText(), juce::String::fromUTF8 ("0\xc2\xb0"));
+            set (p, ids::phase, 90.0f);
+            expectEquals (p.apvts.getParameter (ids::phase)->getCurrentValueAsText(), juce::String::fromUTF8 ("90\xc2\xb0"));
+            expect (p.updateParts(), "le son joue change");
+            const auto turned = p.getPlayedSample();
+            expect (turned != p.getSample(), "la forme d'onde affichee est celle du son tourne");
+            expectEquals (turned->buffer.getNumSamples(), p.getSample()->buffer.getNumSamples());
+            double diff = 0.0;
+            for (int i = 0; i < turned->buffer.getNumSamples(); ++i)
+                diff = juce::jmax (diff, (double) std::abs (turned->buffer.getSample (0, i) - p.getSample()->buffer.getSample (0, i)));
+            expectGreaterThan (diff, 0.05, "la forme d'onde change");
+            expectWithinAbsoluteError (energy (*turned) / energy (*p.getSample()), 1.0, 0.1, "le meme spectre : la meme energie");
+            expect (! p.updateParts(), "rien a refaire");
+            set (p, ids::phase, 0.0f);
+            p.updateParts();
+            expect (p.getPlayedSample() == p.getSample(), "retour a 0 : le son d'origine");
+
+            // Ressemblance de A et B tels qu'on les entend (Offset compris), sur le debut du son
+            using Wave = SamplerProcessor::WaveSource;
+            auto match = [] (SamplerProcessor& proc, EnvelopeView& v)
+            {
+                const auto g = v.computeGeometry();
+                const int length = (int) (0.15 * g.rate);
+                const auto a = v.renderedLayer (0, g, 0.3 * g.rate);
+                const auto b = v.renderedLayer (1, g, 0.3 * g.rate);
+                const int sa = juce::roundToInt (proc.offsetMs (0) * 0.001 * g.rate);
+                const int sb = juce::roundToInt (proc.offsetMs (1) * 0.001 * g.rate);
+                double ab = 0.0, aa = 1.0e-12, bb = 1.0e-12;
+                for (int t = 0; t < length; ++t)
+                {
+                    const int ka = t - sa, kb = t - sb;
+                    const double x = ka >= 0 && ka < (int) a.size() ? a[(size_t) ka] : 0.0;
+                    const double y = kb >= 0 && kb < (int) b.size() ? b[(size_t) kb] : 0.0;
+                    ab += x * y;
+                    aa += x * x;
+                    bb += y * y;
+                }
+                return ab / std::sqrt (aa * bb);
+            };
+
+            // Un son tenu (deux sinus) : B a l'envers et 4 ms plus tard -> A tourne (et se decale) pour lui ressembler
+            p.setEditLayer (1);
+            expect (p.loadSampleFile (wav));
+            p.setEditLayer (0);
+            set (p, ids::layer, 1.0f);
+            set (p, "b_phase", 180.0f);
+            set (p, "b_offset", 4.0f);
+            p.updateParts();
+            p.setWaveSource (Wave::otherLayer);
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            // (deux sinus tenus : plusieurs couples decalage + rotation se valent, Align prend le plus simple)
+            const double before = match (p, view);
+            expect (view.alignPhase());
+            expectGreaterThan (match (p, view), 0.99, "apres Align : en phase");
+            expectGreaterThan (match (p, view), before + 0.2);
+
+            // Un kick (attaque nette, hauteur qui descend) : la rotation et le decalage exacts de B
+            juce::AudioBuffer<float> kick (1, 24000);
+            double phaseAcc = 0.0;
+            for (int i = 0; i < kick.getNumSamples(); ++i)
+            {
+                const double t = i / 48000.0;
+                phaseAcc += juce::MathConstants<double>::twoPi * (50.0 + 130.0 * std::exp (-t / 0.03)) / 48000.0;
+                const double click = i < 48 ? 0.5 * std::exp (-i / 8.0) * ((i % 2) == 0 ? 1.0 : -1.0) : 0.0;
+                kick.setSample (0, i, (float) (0.8 * std::exp (-t / 0.12) * std::sin (phaseAcc) + click));
+            }
+            const auto kickFile = dir.getChildFile ("Kick_Phase.wav");
+            writeWav (kickFile, kick, 48000.0);
+            // Seul (rien d'affiche a cote) : Align tourne la phase pour baisser les cretes
+            {
+                expect (p.loadSampleFile (kickFile));
+                set (p, ids::phase, 0.0f);
+                set (p, ids::offset, 0.0f);
+                p.updateParts();
+                p.setWaveSource (Wave::own);
+                auto peakOf = [&]
+                {
+                    const auto g = view.computeGeometry();
+                    const auto& w = view.renderedLayer (0, g, 0.5 * g.rate);
+                    float peak = 0.0f;
+                    for (size_t i = 0; i < juce::jmin (w.size(), (size_t) (0.5 * g.rate)); ++i)
+                        peak = juce::jmax (peak, std::abs (w[i]));
+                    return peak;
+                };
+                const float before = peakOf();
+                expect (view.alignPhase());
+                expect (std::abs (p.phaseDegrees (0)) > 1.0f, "tourne");
+                expectLessThan (peakOf(), before * 0.995f, "des cretes plus basses");
+                expectEquals (p.offsetMs (0), 0.0f);
+                p.setWaveSource (Wave::otherLayer);
+            }
+            for (const auto& [degrees, later] : { std::pair<float, float> { 70.0f, 0.0f }, { -120.0f, 3.0f }, { 160.0f, -7.5f } })
+            {
+                expect (p.loadSampleFile (kickFile));
+                p.setEditLayer (1);
+                expect (p.loadSampleFile (kickFile));
+                p.setEditLayer (0);
+                set (p, ids::phase, 0.0f);
+                set (p, ids::offset, 0.0f);
+                set (p, "b_phase", degrees);
+                set (p, "b_offset", later);
+                p.updateParts();
+                expect (view.alignPhase());
+                expect (p.getPlayedSample() != p.getSample(), "la forme d'onde de A est deja tournee");
+                expectWithinAbsoluteError (p.phaseDegrees (0), degrees, 5.0f, "tourne comme B");
+                expectWithinAbsoluteError (p.offsetMs (0), later, 0.05f, "decale comme B");
+                expectGreaterThan (match (p, view), 0.99);
+            }
         }
 
         beginTest ("Enveloppe reglee directement sur la courbe");
@@ -5044,8 +5220,8 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
 
 /** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee.
     --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur).
-    --snapshot-sampler-wave : la forme d'onde de B sous l'enveloppe de A. */
-static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false)
+    --snapshot-sampler-wave : la forme d'onde de B sous l'enveloppe de A ; --snapshot-sampler-phase : et A tourne de 90 degres. */
+static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false, float rotation = 0.0f)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
@@ -5131,11 +5307,16 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         proc.setShownSection (sampler::SamplerProcessor::partsSection);   // une section ouverte (les autres : onglets)
         if (otherWave)
             proc.setWaveSource (sampler::SamplerProcessor::WaveSource::otherLayer);
+        if (auto* param = proc.apvts.getParameter (sampler::ids::phase))
+            param->setValueNotifyingHost (param->convertTo0to1 (rotation));
+        proc.updateParts();
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
         ed->getEnvelope().setPitchView (true);
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && otherWave)
+        ed->getEnvelope().zoomBy (40.0, 40.0f);   // l'attaque de pres : la rotation de phase se voit
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
@@ -5161,8 +5342,11 @@ int main (int argc, char** argv)
         mode = mode.upToLastOccurrenceOf ("-classic", false, false);
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
-        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave")
-            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch", mode == "--snapshot-sampler-wave");
+        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave"
+            || mode == "--snapshot-sampler-phase")
+            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch",
+                                    mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
+                                    mode == "--snapshot-sampler-phase" ? 90.0f : 0.0f);
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

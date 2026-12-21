@@ -285,4 +285,244 @@ namespace dovaky::sampler
         }
         return out;
     }
+
+    SampleData::Ptr hilbert (const SampleData& sample)
+    {
+        const auto& in = sample.buffer;
+        const int frames = in.getNumSamples(), channels = in.getNumChannels();
+        SampleData::Ptr out = new SampleData();
+        out->sampleRate = sample.sampleRate;
+        out->file = sample.file;
+        out->buffer.setSize (channels, frames);
+        out->buffer.clear();
+        if (frames == 0)
+            return out;
+        size_t n = 1;
+        while (n < (size_t) frames * 2)
+            n <<= 1;
+        std::vector<Complex> a (n);
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            const float* x = in.getReadPointer (ch);
+            for (size_t i = 0; i < n; ++i)
+                a[i] = Complex (i < (size_t) frames ? x[i] : 0.0f, 0.0f);
+            fft (a, false);
+            // Signal analytique : les frequences positives doublees, les negatives a zero ; sa partie imaginaire est H(x)
+            for (size_t k = 1; k < n / 2; ++k)
+                a[k] *= 2.0f;
+            for (size_t k = n / 2 + 1; k < n; ++k)
+                a[k] = 0.0f;
+            fft (a, true);
+            float* y = out->buffer.getWritePointer (ch);
+            const float scale = 1.0f / (float) n;
+            for (int i = 0; i < frames; ++i)
+                y[i] = a[(size_t) i].imag() * scale;
+        }
+        return out;
+    }
+
+    float wrapDegrees (float degrees)
+    {
+        float d = std::fmod (degrees + 180.0f, 360.0f);
+        if (d < 0.0f)
+            d += 360.0f;
+        return d - 180.0f;
+    }
+
+    SampleData::Ptr rotatePhase (const SampleData& sample, const SampleData& hilbertOfSample, float degrees)
+    {
+        const auto& x = sample.buffer;
+        const auto& h = hilbertOfSample.buffer;
+        const int frames = juce::jmin (x.getNumSamples(), h.getNumSamples());
+        const int channels = juce::jmin (x.getNumChannels(), h.getNumChannels());
+        SampleData::Ptr out = new SampleData();
+        out->sampleRate = sample.sampleRate;
+        out->file = sample.file;
+        out->buffer.setSize (channels, frames);
+        const double angle = juce::degreesToRadians ((double) degrees);
+        const float c = (float) std::cos (angle), s = (float) std::sin (angle);
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            const float* a = x.getReadPointer (ch);
+            const float* b = h.getReadPointer (ch);
+            float* y = out->buffer.getWritePointer (ch);
+            for (int i = 0; i < frames; ++i)
+            {
+                const float turned = a[i] * c - b[i] * s;
+                y[i] = a[i] + rotationWeight (i, sample.sampleRate) * (turned - a[i]);
+            }
+        }
+        return out;
+    }
+
+    float rotationWeight (int i, double sampleRate)
+    {
+        const int fade = juce::jmax (1, (int) std::round (rotationFadeMs * 0.001 * sampleRate));
+        if (i >= fade)
+            return 1.0f;
+        return 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) juce::jmax (0, i) / (float) fade);
+    }
+
+    namespace
+    {
+        /** Le son tourne de a, comme rotatePhase : p + cos(a) q - sin(a) s, avec p = x (1 - w), q = w x, s = w H(x). */
+        struct RotationModel
+        {
+            std::vector<double> p, q, s;
+            double pp = 0, qq = 0, ss = 0, pq = 0, ps = 0, qs = 0;
+
+            RotationModel (const std::vector<float>& x, const std::vector<float>& h, size_t length, double rate)
+                : p (length), q (length), s (length)
+            {
+                for (size_t i = 0; i < length; ++i)
+                {
+                    const double w = rotationWeight ((int) i, rate);
+                    p[i] = x[i] * (1.0 - w);
+                    q[i] = x[i] * w;
+                    s[i] = h[i] * w;
+                    pp += p[i] * p[i];
+                    qq += q[i] * q[i];
+                    ss += s[i] * s[i];
+                    pq += p[i] * q[i];
+                    ps += p[i] * s[i];
+                    qs += q[i] * s[i];
+                }
+            }
+
+            double energy (double c, double sn) const
+            {
+                return pp + c * c * qq + sn * sn * ss + 2.0 * c * pq - 2.0 * sn * ps - 2.0 * c * sn * qs;
+            }
+        };
+
+        /** Correlation de chaque partie du modele avec la reference, a chaque decalage (par Fourier). */
+        std::vector<double> correlate (const std::vector<double>& part, const std::vector<Complex>& refSpectrum, int lags)
+        {
+            std::vector<Complex> a (refSpectrum.size());
+            for (size_t i = 0; i < part.size(); ++i)
+                a[i] = (float) part[i];
+            fft (a, false);
+            for (size_t k = 0; k < a.size(); ++k)
+                a[k] = std::conj (a[k]) * refSpectrum[k];
+            fft (a, true);
+            std::vector<double> out ((size_t) lags);
+            for (int e = 0; e < lags; ++e)
+                out[(size_t) e] = a[(size_t) e].real() / (double) a.size();
+            return out;
+        }
+
+        float degreesOf (int step, int steps) { return wrapDegrees (360.0f * (float) step / (float) steps); }
+    }
+
+    Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
+                             const std::vector<float>& reference, int maxLag, double sampleRate)
+    {
+        Alignment result;
+        const int length = (int) juce::jmin (own.size(), ownTurned.size());
+        if (length == 0 || maxLag < 0 || (int) reference.size() < length + 2 * maxLag)
+            return result;
+        const int lags = 2 * maxLag + 1;
+        const RotationModel model (own, ownTurned, (size_t) length, sampleRate);
+
+        size_t n = 1;
+        while (n < (size_t) (2 * length + 2 * maxLag))
+            n <<= 1;
+        std::vector<Complex> r (n);
+        for (int i = 0; i < length + 2 * maxLag; ++i)
+            r[(size_t) i] = reference[(size_t) i];
+        fft (r, false);
+        const auto cp = correlate (model.p, r, lags), cq = correlate (model.q, r, lags), cs = correlate (model.s, r, lags);
+        std::vector<double> prefix ((size_t) (length + 2 * maxLag + 1), 0.0);
+        for (size_t i = 0; i + 1 < prefix.size(); ++i)
+            prefix[i + 1] = prefix[i] + (double) reference[i] * reference[i];
+
+        // Toutes les rotations (par degre) a chaque decalage, puis au dixieme de degre autour de la meilleure
+        constexpr int steps = 360;
+        std::array<double, steps> cosines {}, sines {}, norms {}, penalties {};
+        for (int k = 0; k < steps; ++k)
+        {
+            const double a = juce::degreesToRadians ((double) degreesOf (k, steps));
+            cosines[(size_t) k] = std::cos (a);
+            sines[(size_t) k] = std::sin (a);
+            norms[(size_t) k] = 1.0 / std::sqrt (juce::jmax (1.0e-20, model.energy (cosines[(size_t) k], sines[(size_t) k])));
+            penalties[(size_t) k] = 0.003 * std::abs (degreesOf (k, steps)) / 180.0;
+        }
+        double best = 0.0;
+        int bestE = -1, bestK = 0;
+        for (int e = 0; e < lags; ++e)
+        {
+            // La reference depuis le debut (avant la note compris) jusqu'a la fin du son edite : un son qui
+            // demarre apres elle laisse sans reponse ce qu'elle joue avant lui
+            const double energy = prefix[(size_t) (e + length)];
+            if (energy <= 1.0e-12)
+                continue;
+            const double refNorm = 1.0 / std::sqrt (energy);
+            const double lagPenalty = 0.003 * std::abs (e - maxLag) / juce::jmax (1, maxLag);
+            for (int k = 0; k < steps; ++k)
+            {
+                const double dot = cp[(size_t) e] + cosines[(size_t) k] * cq[(size_t) e] - sines[(size_t) k] * cs[(size_t) e];
+                const double score = dot * norms[(size_t) k] * refNorm - lagPenalty - penalties[(size_t) k];
+                if (score > best)
+                {
+                    best = score;
+                    bestE = e;
+                    bestK = k;
+                }
+            }
+        }
+        if (bestE < 0 || best < 1.0e-3)
+            return result;   // rien de ressemblant (silence...)
+        const double energy = prefix[(size_t) (bestE + length)];
+        float bestDegrees = degreesOf (bestK, steps);
+        double fine = -1.0e300;
+        for (int t = -10; t <= 10; ++t)
+        {
+            const float d = wrapDegrees (degreesOf (bestK, steps) + 0.1f * (float) t);
+            const double a = juce::degreesToRadians ((double) d), c = std::cos (a), sn = std::sin (a);
+            const double dot = cp[(size_t) bestE] + c * cq[(size_t) bestE] - sn * cs[(size_t) bestE];
+            const double score = dot / std::sqrt (juce::jmax (1.0e-20, model.energy (c, sn)) * energy) - 0.003 * std::abs (d) / 180.0;
+            if (score > fine)
+            {
+                fine = score;
+                bestDegrees = d;
+            }
+        }
+        result.found = true;
+        result.lag = bestE - maxLag;
+        result.degrees = bestDegrees;
+        return result;
+    }
+
+    float symmetricRotation (const std::vector<float>& own, const std::vector<float>& ownTurned, double sampleRate)
+    {
+        const size_t length = juce::jmin (own.size(), ownTurned.size());
+        auto peakAt = [&] (double degrees)
+        {
+            const double a = juce::degreesToRadians (degrees);
+            const float c = (float) std::cos (a), s = (float) std::sin (a);
+            float peak = 0.0f;
+            for (size_t i = 0; i < length; ++i)
+            {
+                const float w = rotationWeight ((int) i, sampleRate);
+                peak = juce::jmax (peak, std::abs (own[i] + w * (own[i] * c - ownTurned[i] * s - own[i])));
+            }
+            return peak;
+        };
+        double best = 0.0;
+        float bestPeak = peakAt (0.0) * 0.99f;   // moins de 1 % de gagne : on ne tourne pas
+        for (int d = -180; d < 180; d += 2)
+            if (const float v = peakAt (d); v < bestPeak)
+            {
+                bestPeak = v;
+                best = d;
+            }
+        const double around = best;
+        for (int t = -20; t <= 20; ++t)
+            if (const float v = peakAt (around + 0.1 * t); v < bestPeak)
+            {
+                bestPeak = v;
+                best = around + 0.1 * t;
+            }
+        return wrapDegrees ((float) best);
+    }
 }

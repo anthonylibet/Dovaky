@@ -308,7 +308,8 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
 - **Time** : étire ou resserre toute l'enveloppe, de **x0.25** à **x4** (x2 = deux fois plus lente) ; x1 au
   milieu du potard. Les points se déplacent sur la courbe ; la grille reste celle du tempo.
 
-À droite de ces potards, collés au séparateur : **Offset**, **Wave** et **Align**.
+À droite de ces potards, collés au séparateur : **Offset**, **Phase**, puis **Wave** au-dessus d'**Align**
+(comme le module Phase de Neutron : Delay, Rotation et Learn).
 - **Wave** ajoute, en **contour** (son volume au fil du temps) par-dessus la forme d'onde du son édité, une
   deuxième forme d'onde. Aucun bouton allumé : le son édité seul (par défaut) ; un clic sur le bouton allumé
   l'éteint.
@@ -324,9 +325,20 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
   plus tard. Négatif : **plus tôt** ; le plugin annonce alors à l'hôte une **latence** égale à la plus grande
   avance (des sons joués), et l'hôte la compense (Ableton, Logic… le font tout seuls) : le son sort vraiment
   en avance sur la note. Sans Offset négatif, pas de latence. Le contour de B / SC suit l'Offset.
-- **Align** cale le son édité **en phase** avec ce que Wave montre (B / A ou SC) : il cherche, entre −50 et
-  +50 ms, le décalage où les deux se ressemblent le plus sur les 150 premières ms (corrélation), et le met
-  dans Offset. Pour SC, joue d'abord une note avec le sidechain qui arrive.
+- **Phase** fait une **rotation de phase** du son édité, de **−180° à +180°** : les mêmes fréquences au même
+  volume, mais décalées dans leur cycle, donc une **autre forme d'onde** (à 90°, un sinus devient un cosinus ;
+  180° = polarité inversée). La forme d'onde affichée est celle du son tourné : la rotation se voit, surtout en
+  zoomant sur l'attaque. Calcul : transformée de Hilbert du son (une fois par son), puis x·cos − H(x)·sin à
+  chaque réglage ; les 1,5 premières ms passent en douceur du son d'origine au son tourné (pas de clic à
+  l'attaque). À 0°, le son d'origine, exactement.
+- **Align** cale le son édité **en phase** avec ce que Wave montre (B / A ou SC), comme le Learn de Neutron :
+  il cherche **ensemble** le décalage (−50 à +50 ms) et la rotation (au dixième de degré) où les deux se
+  ressemblent le plus sur les 150 premières ms (corrélation normalisée, la rotation modélisée comme elle est
+  jouée), et les met dans **Offset** et **Phase**. Sur un son tenu (une basse sans attaque), plusieurs
+  couples décalage + rotation se valent : Align prend le plus petit. Pour SC, joue d'abord une note avec le
+  sidechain qui arrive. **Rien d'affiché à côté** (ni B ni SC) : Align tourne seulement la phase pour rendre la
+  forme d'onde **la plus symétrique** (crêtes plus basses pour la même énergie, plus de marge), et ne touche pas
+  à Offset.
 
 À droite, toujours
 visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky

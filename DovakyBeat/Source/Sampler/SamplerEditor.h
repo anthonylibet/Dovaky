@@ -123,7 +123,7 @@ namespace dovaky::sampler
         SamplerProcessor::WaveSource shownWave() const;
         /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
             que ses reglages ne changent pas). */
-        const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0) const;
+        const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0, bool unrotated = false) const;
         /** Cale le son edite en phase avec ce qui est affiche en plus (l'autre son ou le sidechain) : son Offset
             devient le decalage ou les deux se ressemblent le plus (correlation, sur le debut du son). false : rien
             a quoi se caler. */
@@ -172,7 +172,7 @@ namespace dovaky::sampler
             bool complete = false;
             float peak = 0.0f;
         };
-        mutable std::array<LayerWave, 2> layerWaves;   // A et B joues par le moteur (garde tant que rien ne change)
+        mutable std::array<LayerWave, 4> layerWaves;   // A et B joues par le moteur (garde tant que rien ne change)
         mutable std::vector<float> sidechainMins, sidechainMaxs;
         Handle hover, dragging;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son

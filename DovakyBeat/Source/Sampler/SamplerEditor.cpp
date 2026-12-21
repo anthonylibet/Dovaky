@@ -895,10 +895,12 @@ namespace dovaky::sampler
         return w;
     }
 
-    const std::vector<float>& EnvelopeView::renderedLayer (int layer, const Geometry& g, double atLeast) const
+    const std::vector<float>& EnvelopeView::renderedLayer (int layer, const Geometry& g, double atLeast, bool unrotated) const
     {
-        auto& cache = layerWaves[(size_t) jlimit (0, 1, layer)];
-        const auto sample = processor.getLayerPlayedSample (layer);
+        // A et B tels qu'on les entend ; 2 et 3 : avant la rotation de phase (pour Align)
+        layer = jlimit (0, 1, layer);
+        auto& cache = layerWaves[(size_t) (layer + (unrotated ? 2 : 0))];
+        const auto sample = unrotated ? processor.getLayerUnrotatedSample (layer) : processor.getLayerPlayedSample (layer);
         if (sample == nullptr || g.rate <= 0.0)
         {
             cache = {};
@@ -912,7 +914,7 @@ namespace dovaky::sampler
         for (auto* p : processor.getParameters())
             if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (p))
                 if (withId->paramID.startsWith ("b_") == (layer == 1) && withId->paramID != ids::layer
-                    && ! withId->paramID.endsWith (ids::offset))
+                    && ! withId->paramID.endsWith (ids::offset) && ! (unrotated && withId->paramID.endsWith (ids::phase)))
                     key << " " << p->getValue();
         constexpr double maxSeconds = 30.0;
         const double needed = jlimit (1.0, maxSeconds * g.rate, jmax (atLeast, g.heardAt (g.area.getRight()) + 2.0));
@@ -949,20 +951,50 @@ namespace dovaky::sampler
     bool EnvelopeView::alignPhase()
     {
         const auto shown = shownWave();
-        if (shown == SamplerProcessor::WaveSource::own)
-            return false;
+        const bool alone = shown == SamplerProcessor::WaveSource::own;
         const auto g = computeGeometry();
         if (g.rate <= 0.0)
             return false;
         const int edited = processor.getEditLayer(), other = 1 - edited;
         const double rate = g.rate;
         const int maxLag = (int) std::round (SamplerProcessor::maxOffsetMs * 0.001 * rate);
-        const int window = (int) std::round (0.15 * rate);   // le debut du son : l'attaque, la ou la phase compte
+        // Le debut du son : l'attaque, la ou la phase compte (seul : un peu plus, la ou sont les cretes)
+        const int window = (int) std::round ((alone ? 0.5 : 0.15) * rate);
+        auto set = [this] (const char* id, float value)
+        {
+            if (auto* p = processor.apvts.getParameter (processor.pid (id)))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 (value));
+                p->endChangeGesture();
+            }
+        };
 
-        const auto own = renderedLayer (edited, g, window);
+        processor.updateParts();   // a jour avec les reglages actuels
+        const auto& own = renderedLayer (edited, g, 2.0 * window, true);   // avant la rotation : la Phase est absolue
         if (own.empty())
             return false;
         const int length = jmin (window, (int) own.size());
+        // H(son edite) : le meme son tourne de 90 degres (sur un peu plus que la fenetre : la fin ne deborde pas)
+        std::vector<float> ownTurned ((size_t) length, 0.0f);
+        {
+            SampleData piece;
+            piece.sampleRate = rate;
+            piece.buffer.setSize (1, jmin ((int) own.size(), 2 * window));
+            for (int i = 0; i < piece.buffer.getNumSamples(); ++i)
+                piece.buffer.setSample (0, i, own[(size_t) i]);
+            const auto h = hilbert (piece);
+            for (int i = 0; i < length; ++i)
+                ownTurned[(size_t) i] = h->buffer.getSample (0, i);
+        }
+        if (alone)
+        {
+            // Rien a cote (le Learn de Neutron sans sidechain) : la forme d'onde la plus symetrique, cretes plus basses
+            set (ids::phase, symmetricRotation (std::vector<float> (own.begin(), own.begin() + length), ownTurned, rate));
+            processor.updateParts();
+            repaint();
+            return true;
+        }
 
         // La reference en temps "compense" (0 : la note), de -maxLag a length + maxLag
         std::vector<float> reference ((size_t) (length + 2 * maxLag), 0.0f);
@@ -992,42 +1024,15 @@ namespace dovaky::sampler
             }
         }
 
-        // Le decalage d (le son edite joue d echantillons apres la note) ou il ressemble le plus a la reference
-        auto score = [&] (int d)
-        {
-            double dot = 0.0, energy = 1.0e-12;
-            for (int h = 0; h < length; ++h)
-            {
-                const double r = at (h + d);
-                dot += (double) own[(size_t) h] * r;
-                energy += r * r;
-            }
-            return dot / std::sqrt (energy);
-        };
-        int best = 0;
-        double bestScore = -1.0e300;
-        constexpr int coarse = 4;
-        for (int d = -maxLag; d <= maxLag; d += coarse)
-            if (const double v = score (d); v > bestScore)
-            {
-                bestScore = v;
-                best = d;
-            }
-        for (int d = jmax (-maxLag, best - coarse); d <= jmin (maxLag, best + coarse); ++d)
-            if (const double v = score (d); v > bestScore)
-            {
-                bestScore = v;
-                best = d;
-            }
-        if (bestScore <= 0.0)
+        const auto found = findAlignment (std::vector<float> (own.begin(), own.begin() + length), ownTurned, reference, maxLag, rate);
+        if (! found.found)
             return false;   // rien de ressemblant (silence...)
+        const int best = found.lag;
+        const float phase = found.degrees;
 
-        if (auto* p = processor.apvts.getParameter (processor.pid (ids::offset)))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) (best / rate * 1000.0)));
-            p->endChangeGesture();
-        }
+        set (ids::offset, (float) (best / rate * 1000.0));
+        set (ids::phase, phase);
+        processor.updateParts();   // la forme d'onde tournee tout de suite
         processor.updateLatency();
         repaint();
         return true;
@@ -1686,9 +1691,10 @@ namespace dovaky::sampler
         setupWave (waveSidechain, fr ("Shows the sidechain input, outlined over the waveform, from the start of the last note "
                                       "(to shape this sound around another track, a kick…; click again: off)"),
                    SamplerProcessor::WaveSource::sidechain);
-        alignButton.setTooltip (fr ("Puts this sound in phase with the sound shown (B / A or SC): moves it (Offset) to where "
-                                    "they match best, from -50 to +50 ms. Ahead of the note: the plugin reports a latency "
-                                    "that the host compensates"));
+        alignButton.setTooltip (fr ("Like a phase aligner: puts this sound in phase with the sound shown (B / A or SC) by "
+                                    "moving it (Offset, -50 to +50 ms) and rotating its phase (Phase). Ahead of the note: the "
+                                    "plugin reports a latency that the host compensates. Nothing shown: rotates the phase so "
+                                    "the waveform is as symmetric as possible (lower peaks)"));
         alignButton.setColour (TextButton::buttonColourId, Colours::white.withAlpha (0.06f));
         alignButton.onClick = [this]
         {
@@ -1712,6 +1718,8 @@ namespace dovaky::sampler
         addKnob (ids::pitchTimeScale, "Time", "Stretches the pitch envelope: x2 = twice as slow, x0.5 = twice as fast");
         addKnob (ids::offset, "Offset", "Moves this sound later (+) or earlier (-) than the note, up to 50 ms (Align sets it). "
                                         "Earlier: the plugin reports a latency that the host compensates");
+        addKnob (ids::phase, "Phase", "Phase rotation of this sound (Align sets it): the same frequencies, shifted in their cycle, "
+                                      "so the waveform changes (180: upside down)");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
         addKnob (ids::volume, "Volume", "Volume (dB)");
@@ -2044,7 +2052,7 @@ namespace dovaky::sampler
             const auto shown = envelope.shownWave();
             const int edited = processor.getEditLayer();
             waveLayer.setButtonText (edited == 0 ? "B" : "A");
-            alignButton.setEnabled (shown != SamplerProcessor::WaveSource::own);
+            alignButton.setEnabled (processor.getLayerPlayedSample (edited) != nullptr);
             waveLayer.setToggleState (shown == SamplerProcessor::WaveSource::otherLayer, dontSendNotification);
             waveSidechain.setToggleState (shown == SamplerProcessor::WaveSource::sidechain, dontSendNotification);
             waveLayer.setEnabled (processor.getLayerPlayedSample (1 - edited) != nullptr);
@@ -2368,20 +2376,22 @@ namespace dovaky::sampler
         const int split = curveBlock.getRight() - playWidth;
         separator = { split, row.getY() + 6, 1, row.getHeight() - 12 };
         {
-            // Colles a droite de ces reglages : Offset, la forme d'onde ajoutee (B / A ou SC), Align
-            constexpr int offsetWidth = 52, waveWidth = 72, alignWidth = 52, trackHeight = 28, gapA = 4, gapB = 6;
-            constexpr int groupWidth = offsetWidth + gapA + waveWidth + gapB + alignWidth;
+            // Colles a droite de ces reglages : Offset, Phase, puis la forme d'onde ajoutee (B / A ou SC) sur Align
+            constexpr int knobW = 52, columnWidth = 72, trackHeight = 24, alignHeight = 20, gapA = 4, gapB = 6;
+            constexpr int groupWidth = 2 * knobW + gapA + gapB + columnWidth;
             auto group = Rectangle<int> (split - 8 - groupWidth, row.getY(), groupWidth, row.getHeight());
-            placeKnob (ids::offset, group.removeFromLeft (offsetWidth));
+            placeKnob (ids::offset, group.removeFromLeft (knobW));
             group.removeFromLeft (gapA);
-            auto wave = group.removeFromLeft (waveWidth);
-            waveLabel.setBounds (wave.removeFromTop (13));
-            waveTrack = wave.withSizeKeepingCentre (waveWidth, trackHeight).withY (wave.getY() + 6);
+            placeKnob (ids::phase, group.removeFromLeft (knobW));
+            group.removeFromLeft (gapB);
+            auto column = group.removeFromLeft (columnWidth);
+            waveLabel.setBounds (column.removeFromTop (13));
+            waveTrack = column.removeFromTop (trackHeight);
             auto inner = waveTrack.reduced (2);
             waveLayer.setBounds (inner.removeFromLeft (inner.getWidth() / 2));
             waveSidechain.setBounds (inner);
-            group.removeFromLeft (gapB);
-            alignButton.setBounds (group.withHeight (trackHeight).withY (waveTrack.getY()));
+            column.removeFromTop (3);
+            alignButton.setBounds (column.removeFromTop (alignHeight));
         }
         auto right = Rectangle<int> (split + 1, row.getY(), curveBlock.getRight() - 10 - split - 1, row.getHeight());
         const int w = (right.getWidth() - 13) / 4;

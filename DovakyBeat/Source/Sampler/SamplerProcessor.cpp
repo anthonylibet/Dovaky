@@ -43,6 +43,15 @@ namespace dovaky::sampler
             });
         }
 
+        juce::AudioParameterFloatAttributes degrees()
+        {
+            return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+            {
+                const bool whole = std::abs (v - std::round (v)) < 0.05f;
+                return juce::String (v, whole ? 0 : 1) + juce::String::fromUTF8 ("\xc2\xb0");
+            });
+        }
+
         juce::NormalisableRange<float> frequencyRange()
         {
             return juce::NormalisableRange<float> (Settings::minFilterHz, Settings::maxFilterHz,
@@ -90,6 +99,7 @@ namespace dovaky::sampler
             addFloat (ids::pitchMix, "Pitch mix", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 100.0f, pc);
             addFloat (ids::pitchTimeScale, "Pitch time", timeScaleRange(), 1.0f, timeScale());
             addFloat (ids::offset, "Offset", NormalisableRange<float> (-maxOffsetMs, maxOffsetMs, 0.01f), 0.0f, ms());
+            addFloat (ids::phase, "Phase", NormalisableRange<float> (-180.0f, 180.0f, 0.1f), 0.0f, degrees());
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::mode), prefix + "Mode", StringArray { "One-shot", "Gate" }, 1));
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::voices), prefix + "Voices", StringArray { "Mono", "Poly" }, 0));
             layout.add (std::make_unique<AudioParameterInt> (pid (ids::root), prefix + "Root note", 0, 127, 60,
@@ -558,6 +568,11 @@ namespace dovaky::sampler
         return L().partsOf != nullptr && L().partsOf == getSample().get() ? L().parts : SeparatedParts();
     }
 
+    float SamplerProcessor::phaseDegrees (int layer) const
+    {
+        return apvts.getRawParameterValue (paramId (ids::phase, layer))->load();
+    }
+
     bool SamplerProcessor::updateParts()
     {
         bool any = false;
@@ -569,35 +584,78 @@ namespace dovaky::sampler
                 const juce::SpinLock::ScopedLockType sl (sampleLock);
                 source = l.sample;
             }
+            auto setPlayed = [&] (SampleData::Ptr p)
+            {
+                if (l.played == p)
+                    return;
+                const juce::SpinLock::ScopedLockType sl (sampleLock);
+                l.played = p;
+                any = true;
+            };
+            auto setUnrotated = [&] (SampleData::Ptr p)
+            {
+                if (l.unrotated == p)
+                    return;
+                const juce::SpinLock::ScopedLockType sl (sampleLock);
+                l.unrotated = p;
+            };
             auto wanted = partsFor (i);
-            const bool neutral = ! wanted.on || wanted.isNeutral() || source == nullptr;
-            if (neutral)
+            const float phase = wrapDegrees (phaseDegrees (i));
+            const bool rotate = std::abs (phase) >= 0.05f;
+            const bool partsNeutral = ! wanted.on || wanted.isNeutral();
+            if (source == nullptr || (partsNeutral && ! rotate))
             {
                 // Rien a changer : le son d'origine, exactement
-                if (l.played != nullptr)
+                setPlayed (nullptr);
+                setUnrotated (nullptr);
+                l.mixed = nullptr;
+                l.renderedParts = {};
+                l.renderedPhase = 0.0f;
+                continue;
+            }
+
+            // Le son avant la rotation : celui d'origine, ou avec les reglages des parties
+            SampleData::Ptr base = source;
+            if (partsNeutral)
+            {
+                l.mixed = nullptr;
+                l.renderedParts = {};
+            }
+            else
+            {
+                if (l.partsOf != source.get())
                 {
-                    const juce::SpinLock::ScopedLockType sl (sampleLock);
-                    l.played = nullptr;
-                    any = true;
+                    l.parts = separateParts (*source);
+                    l.partsOf = source.get();
+                    l.mixed = nullptr;
                 }
-                l.renderedParts = {};
+                if (l.mixed == nullptr || wanted != l.renderedParts)
+                {
+                    l.mixed = mixParts (l.parts, wanted);
+                    l.renderedParts = wanted;
+                }
+                if (l.mixed != nullptr)
+                    base = l.mixed;
+            }
+            setUnrotated (base == source ? nullptr : base);
+            if (! rotate)
+            {
+                setPlayed (base);
+                l.renderedPhase = 0.0f;
                 continue;
             }
-            if (l.partsOf != source.get())
+
+            // La rotation de phase : H du son calcule une fois, puis x cos - H sin a chaque reglage
+            if (l.hilbertBase != base)
             {
-                l.parts = separateParts (*source);
-                l.partsOf = source.get();
-                l.renderedParts = {};
+                l.hilbert = hilbert (*base);
+                l.hilbertBase = base;
+                l.renderedPhase = 0.0f;
             }
-            if (l.played != nullptr && wanted == l.renderedParts)
+            if (l.played != nullptr && l.played != base && juce::approximatelyEqual (phase, l.renderedPhase))
                 continue;
-            auto mixed = mixParts (l.parts, wanted);
-            {
-                const juce::SpinLock::ScopedLockType sl (sampleLock);
-                l.played = mixed;
-            }
-            l.renderedParts = wanted;
-            any = true;
+            setPlayed (rotatePhase (*base, *l.hilbert, phase));
+            l.renderedPhase = phase;
         }
         return any;
     }
@@ -827,6 +885,13 @@ namespace dovaky::sampler
         }
     }
 
+    SampleData::Ptr SamplerProcessor::getLayerUnrotatedSample (int layer) const
+    {
+        const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
+        const juce::SpinLock::ScopedLockType sl (sampleLock);
+        return l.unrotated != nullptr ? l.unrotated : l.sample;
+    }
+
     SampleData::Ptr SamplerProcessor::getLayerPlayedSample (int layer) const
     {
         const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
@@ -854,10 +919,14 @@ namespace dovaky::sampler
             const juce::SpinLock::ScopedLockType sl (sampleLock);
             l.sample = s;
             l.played = nullptr;   // les parties du nouveau son sont rejouees par le minuteur
+            l.unrotated = nullptr;
         }
         l.parts = {};
         l.partsOf = nullptr;
         l.renderedParts = {};
+        l.mixed = nullptr;
+        l.hilbertBase = nullptr;
+        l.hilbert = nullptr;
         l.sampleFile = file;
         l.soundName = name;
         status = {};

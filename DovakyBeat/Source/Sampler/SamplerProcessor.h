@@ -42,6 +42,8 @@ namespace dovaky::sampler
         inline constexpr const char* pitchTimeScale = "ptscale";   // x0.25 .. x4 ("ptime" : l'ancien parametre)
         // Decalage du son (ms) : positif plus tard, negatif plus tot (le plugin annonce alors une latence a l'hote)
         inline constexpr const char* offset = "offset";
+        // Rotation de phase du son (degres, -180..180) : la forme d'onde change, le spectre d'amplitude reste
+        inline constexpr const char* phase = "phase";
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
         inline constexpr const char* voices = "voices";    // 0 Mono, 1 Poly
         inline constexpr const char* root = "root";
@@ -220,8 +222,8 @@ namespace dovaky::sampler
         Settings currentSettings() const { return settingsFor (editLayer); }
         Settings settingsFor (int layer) const;
         PartsSettings partsFor (int layer) const;
-        /** Parties tonale / bruit : separe le son (une fois) et le rejoue avec leurs reglages, si besoin.
-            Appele par le minuteur ; true si le son joue a change. */
+        /** Parties tonale / bruit : separe le son (une fois) et le rejoue avec leurs reglages, si besoin,
+            puis la rotation de phase (Phase). Appele par le minuteur ; true si le son joue a change. */
         bool updateParts();
         /** Les parties separees du son edite (nullptr tant qu'elles ne sont pas demandees). */
         SeparatedParts getParts() const;
@@ -234,6 +236,8 @@ namespace dovaky::sampler
         void setWaveSource (WaveSource w) { waveSource = w; }
         /** Le sample joue par ce son (A ou B), nullptr s'il n'en a pas. */
         SampleData::Ptr getLayerPlayedSample (int layer) const;
+        /** Le son d'un layer avant la rotation de phase (avec les reglages des parties). */
+        SampleData::Ptr getLayerUnrotatedSample (int layer) const;
         /** L'entree sidechain est branchee (l'hote l'a activee). */
         bool isSidechainConnected() const { return sidechainConnected.load(); }
         /** L'audio du sidechain depuis la derniere note jouee : min / max par tranche de sidechainBinSamples
@@ -249,6 +253,8 @@ namespace dovaky::sampler
         /** Recalcule la latence annoncee (le plus grand Offset negatif des sons joues) ; thread message. */
         void updateLatency();
         float offsetMs (int layer) const;
+        /** Rotation de phase du son (degres). */
+        float phaseDegrees (int layer) const;
         /** Positions de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
         std::vector<double> playPositions() const;
 
@@ -284,6 +290,10 @@ namespace dovaky::sampler
             SeparatedParts parts;              // separees a la demande (thread message)
             const SampleData* partsOf = nullptr;
             PartsSettings renderedParts;
+            SampleData::Ptr mixed;             // le son avec les reglages des parties (thread message)
+            SampleData::Ptr hilbertBase, hilbert;   // H(hilbertBase), pour la rotation de phase (thread message)
+            float renderedPhase = 0.0f;
+            SampleData::Ptr unrotated;         // le son avant la rotation ; nullptr : le son d'origine (sampleLock)
             juce::File sampleFile;
             juce::String soundName;
             juce::Colour colour { 0xff9b87ff };
