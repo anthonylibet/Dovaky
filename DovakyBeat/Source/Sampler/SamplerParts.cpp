@@ -4,40 +4,41 @@
 
 namespace dovaky::sampler
 {
-    using Complex = std::complex<float>;
-
-    void fft (std::vector<Complex>& a, bool inverse)
+    namespace
     {
-        const size_t n = a.size();
-        for (size_t i = 1, j = 0; i < n; ++i)
+        using Complex = std::complex<float>;
+
+        /** FFT complexe en place (taille puissance de 2). inverse : sans la division par n. */
+        void fft (std::vector<Complex>& a, bool inverse)
         {
-            size_t bit = n >> 1;
-            for (; (j & bit) != 0; bit >>= 1)
-                j ^= bit;
-            j ^= bit;
-            if (i < j)
-                std::swap (a[i], a[j]);
-        }
-        for (size_t len = 2; len <= n; len <<= 1)
-        {
-            const double angle = (inverse ? 2.0 : -2.0) * juce::MathConstants<double>::pi / (double) len;
-            const Complex step ((float) std::cos (angle), (float) std::sin (angle));
-            for (size_t i = 0; i < n; i += len)
+            const size_t n = a.size();
+            for (size_t i = 1, j = 0; i < n; ++i)
             {
-                Complex w (1.0f, 0.0f);
-                for (size_t k = 0; k < len / 2; ++k)
+                size_t bit = n >> 1;
+                for (; (j & bit) != 0; bit >>= 1)
+                    j ^= bit;
+                j ^= bit;
+                if (i < j)
+                    std::swap (a[i], a[j]);
+            }
+            for (size_t len = 2; len <= n; len <<= 1)
+            {
+                const double angle = (inverse ? 2.0 : -2.0) * juce::MathConstants<double>::pi / (double) len;
+                const Complex step ((float) std::cos (angle), (float) std::sin (angle));
+                for (size_t i = 0; i < n; i += len)
                 {
-                    const Complex u = a[i + k], v = a[i + k + len / 2] * w;
-                    a[i + k] = u + v;
-                    a[i + k + len / 2] = u - v;
-                    w *= step;
+                    Complex w (1.0f, 0.0f);
+                    for (size_t k = 0; k < len / 2; ++k)
+                    {
+                        const Complex u = a[i + k], v = a[i + k + len / 2] * w;
+                        a[i + k] = u + v;
+                        a[i + k + len / 2] = u - v;
+                        w *= step;
+                    }
                 }
             }
         }
-    }
 
-    namespace
-    {
         float smoothStep (float lo, float hi, float x)
         {
             const float t = juce::jlimit (0.0f, 1.0f, (x - lo) / (hi - lo));

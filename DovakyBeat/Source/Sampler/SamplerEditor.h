@@ -17,7 +17,7 @@ namespace dovaky::sampler
         explicit EnvelopeView (SamplerProcessor& p);
 
         enum class Handle { none, start, attack, attackCurve, decay, decayCurve, end, noteOff, release, releaseCurve,
-                            pitchAmount, pitchTime, pitchCurve, freeze };
+                            pitchAmount, pitchTime, pitchCurve };
 
         /** Ce qui est dessine : la note racine jouee depuis le debut du son. Temps "entendu" = echantillons
             apres le debut, a la vitesse de la note ; positions "source" = echantillons du sample. */
@@ -88,11 +88,6 @@ namespace dovaky::sampler
         /** Vue Pitch : la hauteur du sample au fil du temps et l'enveloppe de hauteur (sinon : volume). */
         void setPitchView (bool on);
         bool isPitchView() const { return pitchView; }
-        /** Vue Harm : les harmoniques de la resynthese au fil du temps (et son bruit, en gris). */
-        void setHarmonicsView (bool on);
-        bool isHarmonicsView() const { return harmView; }
-        /** Resynthese : le bouton Freeze (visible quand elle est allumee) suit le parametre. */
-        void refreshResynth();
         std::function<void()> onViewChanged;   // Amp <-> Pitch : l'editeur montre les potards de cette enveloppe
         /** Hauteur du sample (calculee une fois par son). */
         const std::vector<PitchPoint>& pitchTrack() const;
@@ -110,7 +105,6 @@ namespace dovaky::sampler
         void updatePeaks (const SampleData&, double from, double length, int columns) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
-        void paintHarmonics (juce::Graphics&, const Geometry&) const;
         void paintHandles (juce::Graphics&, const Geometry&, std::initializer_list<Handle> points, std::initializer_list<Handle> curves) const;
         void setParam (const char* id, float value);
         float param (const char* id) const;
@@ -124,16 +118,7 @@ namespace dovaky::sampler
         Handle hover = Handle::none, dragging = Handle::none;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
-        bool pitchView = false, harmView = false;
-        struct HarmonicsImage
-        {
-            const ResynthModel* model = nullptr;
-            double from = 0.0, length = 0.0;
-            juce::Rectangle<int> size;
-            juce::Colour colour;
-            juce::Image image;
-        };
-        mutable HarmonicsImage harmImage;
+        bool pitchView = false;
         mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir
         mutable std::vector<PitchPoint> track;
         mutable const SampleData* trackedSample = nullptr;
@@ -142,7 +127,7 @@ namespace dovaky::sampler
         void applySelection (bool noteValues);
         float curveAtDown = 0.0f;
         juce::String dragText;
-        juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" }, harmButton { "HARM" }, freezeButton { "Freeze" };
+        juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" };
     };
 
     /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages).
@@ -255,7 +240,6 @@ namespace dovaky::sampler
         std::map<juce::String, Knob> knobs;
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
-        juce::TextButton sampleMode { "Sample" }, resynthMode { "Resynth" };   // Resynth : analyse le son au clic
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
@@ -267,7 +251,7 @@ namespace dovaky::sampler
 
         // Ce que paint() dessine sous les composants (calcule dans resized)
         juce::Rectangle<int> curveBlock, tabsBlock, playBlock, selectedTab, separator, innerSeparator, curveLine, tabLine;
-        std::array<juce::Rectangle<int>, 4> playTracks;          // fonds des quatre selecteurs (duree, jeu, voix, sample / resynthese)
+        std::array<juce::Rectangle<int>, 3> playTracks;          // fonds des trois selecteurs (duree, jeu, voix)
         std::array<juce::Rectangle<int>, 3> filterIcons;         // low cut, high cut, key tracking
         std::array<juce::Rectangle<int>, 2> partTitles;          // "TONAL" et "NOISE" au-dessus de leurs reglages
         bool dragHover = false;

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "../SampleData.h"
-#include "SamplerResynth.h"
 
 namespace dovaky::sampler
 {
@@ -38,8 +37,6 @@ namespace dovaky::sampler
         float noiseColour = 0.0f;         // -1 sombre .. +1 brillant
         float noiseBass = 0.5f;           // 0 : l'amplitude suivie ignore les basses (au-dessus de ~250 Hz), 1 : tout le son
         bool noisePostFilter = false;
-        // Resynthese (harmoniques + bruit) : le son rejoue par des oscillateurs, reglable piece par piece
-        ResynthSettings resynth;
 
         static constexpr float minFilterHz = 20.0f, maxFilterHz = 20000.0f;
         static constexpr float minVolumeDb = -60.0f;   // tout en bas : -inf (silence)
@@ -113,20 +110,10 @@ namespace dovaky::sampler
         bool hpfOn = false, lpfOn = false;
         StateVariableFilter hpf, lpf;
         NoiseLayer noise;
-        // Resynthese : le debut (transitoire) est lu dans le sample, puis la resynthese prend le relais (fondu)
-        ResynthModel::Ptr resynthModel;
-        ResynthSettings resynthSettings;
-        const ResynthNoiseBank* resynthBank = nullptr;
-        ResynthVoice resynth;
-        int resynthAt = 0, resynthFade = 0;    // echantillons de sortie
-        double outputRate = 44100.0;
 
         bool isActive() const { return sample != nullptr; }
         bool isReleasing() const { return releaseLeft >= 0 || chokeLeft >= 0; }
-        bool isResynth() const { return resynthModel != nullptr; }
-        /** Position de lecture (echantillons du sample) : dans le sample, ou dans le modele une fois la resynthese partie. */
-        double playPosition() const { return resynth.isActive() ? resynth.position : position; }
-        void stop() { sample = nullptr; releaseLeft = chokeLeft = -1; resynthModel = nullptr; resynth.stop(); }
+        void stop() { sample = nullptr; releaseLeft = chokeLeft = -1; }
         void release();
         void choke (int numSamples);
         /** Gain de l'enveloppe a ce point de la voix (sans le gain de la note) ; avance d'un echantillon. */
@@ -146,11 +133,8 @@ namespace dovaky::sampler
     public:
         static constexpr int numVoices = 16;
 
-        Engine() { bank.setup (sampleRate); }
-        void setSampleRate (double rate) { sampleRate = rate; bank.setup (rate); }
-        /** model : la resynthese du son (nullptr : le son est lu tel quel). */
-        void noteOn (int note, float velocity, const SampleData::Ptr& sample, const Settings& s, double bpm,
-                     const ResynthModel::Ptr& model = nullptr);
+        void setSampleRate (double rate) { sampleRate = rate; }
+        void noteOn (int note, float velocity, const SampleData::Ptr& sample, const Settings& s, double bpm);
         void noteOff (int note, const Settings& s);
         void allNotesOff();
         /** Reglages qui suivent les potards pendant que les notes jouent (filtre, bruit). */
@@ -165,9 +149,7 @@ namespace dovaky::sampler
         static float gainFor (float velocity, const Settings& s);
         /** Prepare une voix pour cette note (aussi pour dessiner l'enveloppe). */
         static void configure (Voice& v, int note, float velocity, const SampleData::Ptr& sample, const Settings& s,
-                               double bpm, double outputRate, const ResynthModel::Ptr& model = nullptr);
-        /** Echantillons du sample lus par echantillon de sortie une fois la resynthese partie (Time, sans la hauteur). */
-        static double resynthStep (const Settings& s, double sourceRate, double outputRate);
+                               double bpm, double outputRate);
         /** Filtre et bruit d'une voix (frequences suivant sa note). */
         static void setupTone (Voice& v, const Settings& s, double outputRate);
         /** Frequence de coupure pour cette note (suivi de note depuis la racine), limitee sous Nyquist. */
@@ -177,7 +159,6 @@ namespace dovaky::sampler
         std::array<Voice, numVoices> voices;
         int current = 0;
         double sampleRate = 44100.0;
-        ResynthNoiseBank bank;
     };
 
     /** Passage a zero le plus proche de position (echantillons du sample), a moins de maxDistance ; sinon position. */

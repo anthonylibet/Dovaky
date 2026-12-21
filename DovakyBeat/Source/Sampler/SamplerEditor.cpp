@@ -62,8 +62,7 @@ namespace dovaky::sampler
         ampButton.setTooltip ("Volume envelope");
         pitchButton.setTooltip (fr ("Pitch: the pitch of the sample over time (grey), what the root note plays (colour) "
                                     "and the pitch envelope (white, drag its points)"));
-        harmButton.setTooltip (fr ("Harmonics of the resynthesis over time (the noise in grey)"));
-        for (auto* b : { &ampButton, &pitchButton, &harmButton })
+        for (auto* b : { &ampButton, &pitchButton })
         {
             b->setRadioGroupId (1);
             b->setClickingTogglesState (true);
@@ -72,80 +71,33 @@ namespace dovaky::sampler
         ampButton.setToggleState (true, dontSendNotification);
         ampButton.onClick = [this] { setPitchView (false); };
         pitchButton.onClick = [this] { setPitchView (true); };
-        harmButton.onClick = [this] { setHarmonicsView (true); };
         ampButton.setConnectedEdges (Button::ConnectedOnRight);
-        pitchButton.setConnectedEdges (Button::ConnectedOnLeft | Button::ConnectedOnRight);
-        harmButton.setConnectedEdges (Button::ConnectedOnLeft);
-        freezeButton.setTooltip (fr ("Freeze: the resynthesis holds the moment under the Freeze line as long as the note lasts"));
-        freezeButton.setColour (TextButton::textColourOnId, Colours::black);
-        freezeButton.onClick = [this]
-        {
-            if (auto* freeze = processor.apvts.getParameter (processor.pid (ids::rsFreeze)))
-            {
-                freeze->beginChangeGesture();
-                freeze->setValueNotifyingHost (param (ids::rsFreeze) > 0.5f ? 0.0f : 1.0f);
-                freeze->endChangeGesture();
-            }
-            refreshResynth();
-            repaint();
-        };
-        for (auto* b : { &zeroSnap, &ampButton, &pitchButton, &harmButton, &freezeButton })
+        pitchButton.setConnectedEdges (Button::ConnectedOnLeft);
+        for (auto* b : { &zeroSnap, &ampButton, &pitchButton })
         {
             b->setWantsKeyboardFocus (false);
             addAndMakeVisible (*b);
         }
         refreshButtons();
-        refreshResynth();
     }
 
     void EnvelopeView::resized()
     {
         auto top = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
         zeroSnap.setBounds (top.removeFromRight (44));
-        top.removeFromRight (6);
-        freezeButton.setBounds (top.removeFromRight (54));
         ampButton.setBounds (top.removeFromLeft (44));
         pitchButton.setBounds (top.removeFromLeft (50));
-        harmButton.setBounds (top.removeFromLeft (48));
     }
 
     void EnvelopeView::setPitchView (bool on)
     {
         pitchView = on;
-        harmView = false;
         ampButton.setToggleState (! on, dontSendNotification);
         pitchButton.setToggleState (on, dontSendNotification);
-        harmButton.setToggleState (false, dontSendNotification);
         hover = Handle::none;
         repaint();
         if (onViewChanged != nullptr)
             onViewChanged();
-    }
-
-    void EnvelopeView::setHarmonicsView (bool on)
-    {
-        if (! on)
-        {
-            setPitchView (false);
-            return;
-        }
-        pitchView = false;
-        harmView = true;
-        ampButton.setToggleState (false, dontSendNotification);
-        pitchButton.setToggleState (false, dontSendNotification);
-        harmButton.setToggleState (true, dontSendNotification);
-        hover = Handle::none;
-        repaint();
-        if (onViewChanged != nullptr)
-            onViewChanged();
-    }
-
-    void EnvelopeView::refreshResynth()
-    {
-        const bool on = param (ids::resynth) > 0.5f;
-        if (freezeButton.isVisible() != on)
-            freezeButton.setVisible (on);
-        freezeButton.setToggleState (param (ids::rsFreeze) > 0.5f, dontSendNotification);
     }
 
     const std::vector<PitchPoint>& EnvelopeView::pitchTrack() const
@@ -191,7 +143,7 @@ namespace dovaky::sampler
             zoomStart = zoomLength = 0.0;
         }
         zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
-        for (auto* b : { &zeroSnap, &ampButton, &pitchButton, &harmButton, &freezeButton })
+        for (auto* b : { &zeroSnap, &ampButton, &pitchButton })
             b->setColour (TextButton::buttonOnColourId, processor.getColour());
     }
 
@@ -213,7 +165,7 @@ namespace dovaky::sampler
         }
         const auto s = processor.currentSettings();
         // Le temps entendu est compte a la frequence du sample : 1 echantillon entendu = 1 / rate seconde.
-        Engine::configure (voice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate, processor.getResynthModel());
+        Engine::configure (voice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
     }
 
     EnvelopeView::Geometry EnvelopeView::computeGeometry() const
@@ -233,12 +185,7 @@ namespace dovaky::sampler
         g.attackEnd = voice.shape.fadeIn;
         g.decayEnd = g.attackEnd + voice.decayLength;
         g.sustain = (voice.decayLength > 0 || voice.sustain < 1.0f) ? voice.sustain : 1.0f;
-        if (voice.isResynth())
-        {
-            // Resynthese : le son avance au rythme de Time, quelle que soit la hauteur (enveloppe de hauteur comprise)
-            g.increment = Engine::resynthStep (s, g.rate, g.rate);
-        }
-        else if (voice.pitchLength > 0 && std::abs (voice.pitchAmount) > 1.0e-6f)
+        if (voice.pitchLength > 0 && std::abs (voice.pitchAmount) > 1.0e-6f)
         {
             // Temps "a vitesse normale" sous l'enveloppe de hauteur (somme des vitesses)
             constexpr int steps = 256;
@@ -361,7 +308,6 @@ namespace dovaky::sampler
             case Handle::pitchAmount:
             case Handle::pitchTime:    return pitchView;
             case Handle::pitchCurve:   return pitchView && std::abs (voice.pitchAmount) > 0.05f && wide (0.0, voice.pitchLength);
-            case Handle::freeze:       return ! pitchView && param (ids::resynth) > 0.5f && param (ids::rsFreeze) > 0.5f;
             case Handle::none:         return false;
             default:                   return true;
         }
@@ -392,7 +338,6 @@ namespace dovaky::sampler
                 const double at = voice.pitchLength * 0.5;
                 return { g.xForHeard (at), g.yForNote (g.basePitch + voice.pitchSemitones (at)) };
             }
-            case Handle::freeze:       return { g.xForSource (param (ids::rsFreezePos) * 0.001 * g.rate), g.area.getY() + 9.0f };
             case Handle::none:
             default:                   return {};
         }
@@ -406,13 +351,12 @@ namespace dovaky::sampler
         // Les losanges d'abord (petits), puis les points, puis les lignes (debut, fin, note d'exemple)
         const bool gateMode = g.noteOff >= 0.0;
         const auto points = pitchView ? std::initializer_list<Handle> { Handle::pitchCurve, Handle::pitchAmount, Handle::pitchTime }
-                          : harmView  ? std::initializer_list<Handle> { Handle::end }
                                       : std::initializer_list<Handle> { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve,
                                                                         Handle::end, Handle::attack, Handle::decay, Handle::release };
         for (auto h : points)
             if ((h != Handle::end || gateMode) && isAvailable (g, h) && handlePosition (g, h).getDistanceFrom (p) <= pointGrab)
                 return h;
-        for (auto h : { Handle::freeze, Handle::start, Handle::end })
+        for (auto h : { Handle::start, Handle::end })
             if ((h != Handle::end || ! gateMode) && isAvailable (g, h)
                 && std::abs (handlePosition (g, h).x - p.x) <= lineGrab && g.area.expanded (0.0f, 6.0f).contains (p))
                 return h;
@@ -451,7 +395,6 @@ namespace dovaky::sampler
                 return fr ("Pitch envelope ") + (v > 0.0f ? "+" : "") + String (v, 1) + fr (" st   (Shift: semitones)");
             }
             case Handle::pitchTime: return fr ("Pitch envelope time ") + msText (param (ids::pitchTime));
-            case Handle::freeze:    return "Freeze at " + msText (param (ids::rsFreezePos));
             case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve: case Handle::pitchCurve:
                 return "Curve " + curveText (param (curveParam (h)));
             case Handle::none:
@@ -537,9 +480,6 @@ namespace dovaky::sampler
             }
             case Handle::pitchTime:
                 setParam (ids::pitchTime, juce::jmax (1.0f, toMs (heard)));
-                break;
-            case Handle::freeze:
-                setParam (ids::rsFreezePos, toMs (juce::jlimit (0.0, (double) voice.sample->buffer.getNumSamples(), g.sourceAt (p.x))));
                 break;
             case Handle::attackCurve: case Handle::decayCurve: case Handle::releaseCurve: case Handle::pitchCurve:
             {
@@ -645,8 +585,7 @@ namespace dovaky::sampler
         if (auto* id = curveParam (dragging))
             curveAtDown = param (id);
         for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve,
-                          ids::rsFreezePos })
+                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->beginChangeGesture();
         dragText = describe (dragging);
@@ -709,8 +648,7 @@ namespace dovaky::sampler
         if (dragging == Handle::none)
             return;
         for (auto* id : { ids::start, ids::attack, ids::decay, ids::sustain, ids::length, ids::lengthMs, ids::release,
-                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve,
-                          ids::rsFreezePos })
+                          ids::attackCurve, ids::decayCurve, ids::releaseCurve, ids::pitchEnv, ids::pitchTime, ids::pitchCurve })
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->endChangeGesture();
         dragging = Handle::none;
@@ -1001,130 +939,6 @@ namespace dovaky::sampler
         }
     }
 
-    void EnvelopeView::paintHarmonics (Graphics& g, const Geometry& geo) const
-    {
-        const auto& area = geo.area;
-        g.setColour (colours::panel.withAlpha (0.9f));
-        g.fillRect (area);
-        const auto model = processor.getResynthModel();
-        const auto state = processor.getResynthState();
-        if (state == SamplerProcessor::ResynthState::off || model == nullptr)
-        {
-            g.setColour (colours::textDim);
-            g.setFont (FontOptions (13.0f));
-            g.drawText (state == SamplerProcessor::ResynthState::analysing ? fr ("Analysing the harmonics…")
-                        : state == SamplerProcessor::ResynthState::unavailable ? fr ("The analysis failed")
-                                                                               : fr ("Switch Resynth on (RESYNTH tab) to see the harmonics"),
-                        area, Justification::centred);
-            return;
-        }
-
-        // Hauteur de la vue : les frequences (log) de 30 Hz a 16 kHz
-        const float lowHz = 30.0f, highHz = (float) jmin (16000.0, model->sampleRate * 0.5);
-        const float span = std::log (highHz / lowHz);
-        auto yForHz = [&] (float hz, float height) { return height - std::log (hz / lowHz) / span * height; };
-
-        const auto size = Rectangle<int> (0, 0, jmax (1, roundToInt (area.getWidth())), jmax (1, roundToInt (area.getHeight())));
-        const auto colour = processor.getColour();
-        auto& cache = harmImage;
-        if (cache.model != model.get() || ! exactlyEqual (cache.from, geo.viewStart) || ! exactlyEqual (cache.length, geo.viewLength) || cache.size != size || cache.colour != colour)
-        {
-            cache.model = model.get();
-            cache.from = geo.viewStart;
-            cache.length = geo.viewLength;
-            cache.size = size;
-            cache.colour = colour;
-            const int w = size.getWidth(), h = size.getHeight();
-            std::vector<float> tone ((size_t) (w * h), 0.0f), air ((size_t) (w * h), 0.0f);
-
-            // Le plus fort du son : le haut de l'echelle (60 dB en dessous : rien)
-            float top = 1.0e-6f, noiseTop = 1.0e-6f;
-            for (float a : model->amp)
-                top = jmax (top, a);
-            for (float n : model->noise)
-                noiseTop = jmax (noiseTop, n);
-            constexpr float rangeDb = 60.0f;
-            auto level = [&] (float v, float ref) { return v > 0.0f ? jlimit (0.0f, 1.0f, 1.0f + Decibels::gainToDecibels (v / ref, -200.0f) / rangeDb) : 0.0f; };
-
-            std::array<std::pair<int, int>, ResynthModel::numBands> bandRows {};
-            for (int b = 0; b < ResynthModel::numBands; ++b)
-            {
-                const float y0 = yForHz (jlimit (lowHz, highHz, model->bandEdges[(size_t) b + 1]), (float) h);
-                const float y1 = yForHz (jlimit (lowHz, highHz, model->bandEdges[(size_t) b]), (float) h);
-                bandRows[(size_t) b] = { jlimit (0, h, (int) std::floor (y0)), jlimit (0, h, (int) std::ceil (y1)) };
-            }
-            for (int x = 0; x < w; ++x)
-            {
-                const double pos = geo.viewStart + ((double) x + 0.5) / w * geo.viewLength;
-                if (pos < 0.0 || pos >= model->length)
-                    continue;
-                const int frame = jlimit (0, model->numFrames - 1, (int) std::lround (pos / model->hop));
-                const float* noise = model->noiseAt (frame);
-                for (int b = 0; b < ResynthModel::numBands; ++b)
-                {
-                    const float v = level (noise[b], noiseTop) * 0.55f;
-                    for (int y = bandRows[(size_t) b].first; y < bandRows[(size_t) b].second; ++y)
-                        air[(size_t) (y * w + x)] = v;
-                }
-                if (! model->pitched)
-                    continue;
-                const float f0 = model->f0[(size_t) frame];
-                const float* amp = model->ampAt (frame);
-                for (int k = 0; k < model->harmonics[(size_t) frame]; ++k)
-                {
-                    const float hz = f0 * (float) (k + 1);
-                    if (hz > highHz)
-                        break;
-                    const float v = level (amp[k], top);
-                    if (hz < lowHz || v <= 0.0f)
-                        continue;
-                    const float y = yForHz (hz, (float) h);
-                    const int y0 = (int) std::floor (y);
-                    const float frac = y - (float) y0;
-                    for (auto [row, weight] : { std::pair<int, float> { y0, 1.0f - frac }, { y0 + 1, frac } })
-                        if (row >= 0 && row < h)
-                        {
-                            auto& t = tone[(size_t) (row * w + x)];
-                            t = jmax (t, v * (0.35f + 0.65f * weight));
-                        }
-                }
-            }
-            cache.image = Image (Image::ARGB, w, h, true);
-            Image::BitmapData data (cache.image, Image::BitmapData::writeOnly);
-            const auto grey = colours::textDim;
-            for (int y = 0; y < h; ++y)
-                for (int x = 0; x < w; ++x)
-                {
-                    const float t = tone[(size_t) (y * w + x)], n = air[(size_t) (y * w + x)];
-                    if (t <= 0.0f && n <= 0.0f)
-                        continue;
-                    const auto c = t > 0.0f ? colour.interpolatedWith (Colours::white, t * t * 0.6f).withAlpha (jmin (1.0f, 0.25f + t))
-                                            : grey.withAlpha (n * 0.5f);
-                    data.setPixelColour (x, y, c);
-                }
-        }
-
-        // Reperes de frequence
-        g.setFont (FontOptions (10.0f));
-        for (float hz : { 100.0f, 1000.0f, 10000.0f })
-            if (hz < highHz)
-            {
-                const float y = area.getY() + yForHz (hz, area.getHeight());
-                g.setColour (Colours::white.withAlpha (0.06f));
-                g.fillRect (area.getX(), y, area.getWidth(), 1.0f);
-                g.setColour (colours::textDim.withAlpha (0.7f));
-                g.drawText (hz >= 1000.0f ? String (roundToInt (hz / 1000.0f)) + "k" : String (roundToInt (hz)),
-                            Rectangle<float> (area.getRight() - 30.0f, y - 12.0f, 26.0f, 11.0f), Justification::centredRight);
-            }
-        g.drawImage (cache.image, area);
-        if (! model->pitched)
-        {
-            g.setColour (colours::textDim);
-            g.setFont (FontOptions (12.0f));
-            g.drawText (fr ("No pitch found: the resynthesis plays the noise only"), area.withTrimmedTop (6.0f), Justification::centredTop);
-        }
-    }
-
     void EnvelopeView::paint (Graphics& g)
     {
         auto bounds = getLocalBounds().toFloat();
@@ -1187,10 +1001,6 @@ namespace dovaky::sampler
                     g.fillRect (area);
                     paintPitch (g, geo);
                 }
-                else if (harmView)
-                {
-                    paintHarmonics (g, geo);
-                }
                 else
                 {
                     // L'enveloppe de volume
@@ -1249,19 +1059,6 @@ namespace dovaky::sampler
             vline (Handle::start, accent, false);
             if (! gateMode)
                 vline (Handle::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
-            if (isAvailable (geo, Handle::freeze))
-            {
-                // Freeze : la tranche tenue, une ligne en pointilles avec son nom
-                const auto c = Colour (0xff8fd3ff);
-                vline (Handle::freeze, c, true);
-                const auto p = handlePosition (geo, Handle::freeze);
-                const auto label = Rectangle<float> (p.x + 7.0f, p.y - 7.5f, 42.0f, 15.0f);
-                g.setColour (colours::background.withAlpha (0.85f));
-                g.fillRoundedRectangle (label, 4.0f);
-                g.setColour (c);
-                g.setFont (FontOptions (11.0f));
-                g.drawText ("freeze", label, Justification::centred);
-            }
 
             if (selecting && std::abs (selectTo - selectFrom) >= 4.0f)
             {
@@ -1274,7 +1071,7 @@ namespace dovaky::sampler
             // Points et losanges
             if (pitchView)
                 paintHandles (g, geo, { Handle::pitchAmount, Handle::pitchTime }, { Handle::pitchCurve });
-            else if (! harmView)
+            else
             {
                 paintHandles (g, geo, { Handle::attack, Handle::decay, Handle::release },
                               { Handle::attackCurve, Handle::decayCurve, Handle::releaseCurve });
@@ -1305,22 +1102,11 @@ namespace dovaky::sampler
 
         // Entre AMP / PITCH et Snap : les messages du sampler (et le zoom)
         auto header = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
-        header.setLeft (harmButton.getRight() + 12);
-        header.setRight ((freezeButton.isVisible() ? freezeButton.getX() : zeroSnap.getX()) - 10);
+        header.setLeft (pitchButton.getRight() + 12);
+        header.setRight (zeroSnap.getX() - 10);
         g.setFont (FontOptions (11.5f));
         g.setColour (colours::textDim);
         String info = processor.getStatus();
-        if (info.isEmpty())
-        {
-            using State = SamplerProcessor::ResynthState;
-            switch (processor.getResynthState())
-            {
-                case State::analysing:   info = fr ("Resynth: analysing the sound…"); break;
-                case State::noPitch:     info = fr ("Resynth: no pitch found, noise only"); break;
-                case State::unavailable: info = fr ("Resynth: the analysis failed (the original sound plays)"); break;
-                case State::ready: case State::off: default: break;
-            }
-        }
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
         g.drawText (info, header, Justification::centredLeft, true);
@@ -1425,17 +1211,10 @@ namespace dovaky::sampler
         setupToggle (gate, ids::mode, 1, "The end of the MIDI note starts the release (or the end of the length, if it comes first)");
         setupToggle (mono, ids::voices, 0, "Each note cuts the previous one (like a Dovaky Beat track)");
         setupToggle (poly, ids::voices, 1, "Several notes at once (chords)");
-        setupToggle (sampleMode, ids::resynth, 0, "Plays the sample");
-        setupToggle (resynthMode, ids::resynth, 1, "Resynthesis: analyses this sound (only when you click), then plays it with oscillators");
-        resynthMode.onClick = [this]
-        {
-            setChoice (ids::resynth, 1);
-            showSection (SamplerProcessor::resynthSection);   // ses reglages
-        };
         // Selecteurs facon iOS : un fond clair commun, le choix en couleur
         for (auto& b : lengthButtons)
             b.setColour (TextButton::buttonColourId, Colours::transparentBlack);
-        for (auto* b : { &oneShot, &gate, &mono, &poly, &sampleMode, &resynthMode })
+        for (auto* b : { &oneShot, &gate, &mono, &poly })
             b->setColour (TextButton::buttonColourId, Colours::transparentBlack);
 
         addKnob (ids::start, "Start", "Start of the sound in the sample (ms)");
@@ -1468,14 +1247,6 @@ namespace dovaky::sampler
         addKnob (ids::noiseLow, "Low", "Noise part: lows (200 Hz)");
         addKnob (ids::noiseMid, "Mid", "Noise part: mids (1.5 kHz)");
         addKnob (ids::noiseHigh, "High", "Noise part: highs (6 kHz)");
-        addKnob (ids::rsTime, "Time", "Resynth: length of the sound, at the same pitch (200 %: twice as long)");
-        addKnob (ids::rsFormant, "Formant", "Resynth: moves the timbre (the resonances) up or down, without changing the note (semitones)");
-        addKnob (ids::rsBright, "Bright", "Resynth: tilts the harmonics, darker (left) or brighter (right)");
-        addKnob (ids::rsOddEven, "Odd/Even", "Resynth: only the even harmonics (left, hollow) or only the odd ones (right, square)");
-        addKnob (ids::rsStabilize, "Stabilize", "Resynth: pulls the pitch of the sound towards its main note (removes the drops and the vibrato)");
-        addKnob (ids::rsTransient, "Transient", "Resynth: the start played by the original sample (the exact attack), then the resynthesis (ms)");
-        addKnob (ids::rsHarmonics, "Harmonics", "Resynth: volume of the harmonics (the notes)");
-        addKnob (ids::rsNoise, "Noise", "Resynth: volume of the noise (breath, grain)");
         setupToggle (preFilter, ids::noiseRoute, 0, "The noise goes through the filter");
         setupToggle (postFilter, ids::noiseRoute, 1, "The noise is added after the filter");
         // Les EQ des parties : petits faders verticaux depuis 0 dB
@@ -1520,16 +1291,14 @@ namespace dovaky::sampler
         noiseSolo.onClick = [this] { setChoice (ids::noiseSolo, noiseSolo.getToggleState() ? 0 : 1); };
 
         // Onglets sous la courbe : un toujours affiche ; une diode allume / coupe le filtre, le bruit et les parties
-        const char* tabNames[] = { "FILTER", "NOISE", "TONAL / NOISE", "RESYNTH", "KEYS" };
+        const char* tabNames[] = { "FILTER", "NOISE", "TONAL / NOISE", "KEYS" };
         const char* tabTips[] = { "Low cut / high cut filter that follows the notes",
                                   "White noise that follows the volume of the sound",
                                   "Split the sound into its tonal part and its noise part, each with its volume and EQ",
-                                  "Resynthesis: the sound rebuilt from its harmonics and its noise, to stretch it, freeze it, change its timbre",
                                   "Keyboard (a click on the curve also plays the root note)" };
         const char* ledTips[] = { "Filter on / off (the settings are kept)",
                                   "Noise on / off (the settings are kept)",
-                                  "Split on / off (computed when you switch it on)",
-                                  "Resynthesis on / off (the sound is analysed when you switch it on)" };
+                                  "Split on / off (computed when you switch it on)" };
         for (int i = 0; i < (int) sectionTabs.size(); ++i)
         {
             auto& b = sectionTabs[(size_t) i];
@@ -1548,8 +1317,7 @@ namespace dovaky::sampler
             auto& led = sectionLeds[(size_t) i];
             led.setTooltip (ledTips[i]);
             led.onClick = [this, i] { toggleSection (i); };
-            addChildComponent (led);
-            led.setVisible (i != SamplerProcessor::resynthSection);   // la resynthese : un mode (Sample | Resynth), pas une diode
+            addAndMakeVisible (led);
         }
 
         // Volumes de A et B, a regler en direct quel que soit le son edite
@@ -1605,12 +1373,10 @@ namespace dovaky::sampler
         k.slider.setTextValueSuffix (key == ids::start || key == ids::attack || key == ids::decay || key == ids::lengthMs || key == ids::release
                                      || key == ids::pitchTime || key == ids::glide ? " ms"
                                      : key == ids::sustain || key == ids::velocity ? " %"
-                                     : key == ids::hpfRes || key == ids::lpfRes || key == ids::keyTrack || key == ids::noise || key == ids::noiseBass
-                                       || key == ids::rsTime || key == ids::rsBright || key == ids::rsOddEven || key == ids::rsStabilize ? " %"
-                                     : key == ids::rsTransient ? " ms" : key == ids::rsFormant ? " st"
+                                     : key == ids::hpfRes || key == ids::lpfRes || key == ids::keyTrack || key == ids::noise || key == ids::noiseBass ? " %"
                                      : key == ids::volume || key == ids::tonalLevel || key == ids::tonalLow || key == ids::tonalMid
                                        || key == ids::tonalHigh || key == ids::noiseLevel || key == ids::noiseLow || key == ids::noiseMid
-                                       || key == ids::noiseHigh || key == ids::rsHarmonics || key == ids::rsNoise ? " dB"
+                                       || key == ids::noiseHigh ? " dB"
                                      : key == ids::transpose || key == ids::pitchEnv ? " st" : key == ids::fine ? " ct" : "");
         k.label.setText (name, dontSendNotification);
         k.label.setJustificationType (Justification::centred);
@@ -1690,7 +1456,7 @@ namespace dovaky::sampler
         shownColour = colour;
         for (auto& [id, k] : knobs)
             k.slider.setColour (Slider::rotarySliderFillColourId, colour);
-        for (auto* b : { &oneShot, &gate, &mono, &poly, &sampleMode, &resynthMode, &rootOnC, &preFilter, &postFilter, &tonalSolo, &noiseSolo })
+        for (auto* b : { &oneShot, &gate, &mono, &poly, &rootOnC, &preFilter, &postFilter, &tonalSolo, &noiseSolo })
             b->setColour (TextButton::buttonOnColourId, colour);
         for (auto& b : lengthButtons)
             b.setColour (TextButton::buttonOnColourId, colour);
@@ -1835,17 +1601,6 @@ namespace dovaky::sampler
         sectionLeds[0].setLed (filterOn, filterOn && (raw (ids::hpf) > Settings::minFilterHz * 1.001f || raw (ids::lpf) < Settings::maxFilterHz * 0.999f), colour);
         sectionLeds[1].setLed (noiseOn, noiseOn && raw (ids::noise) > 0.0f, colour);
         sectionLeds[2].setLed (parts.on, parts.on, colour);
-        const bool resynthOn = raw (ids::resynth) > 0.5f;
-        sectionLeds[3].setLed (resynthOn, resynthOn, colour);   // cachee : le mode se choisit en bas a droite
-        sampleMode.setToggleState (! resynthOn, dontSendNotification);
-        resynthMode.setToggleState (resynthOn, dontSendNotification);
-        const auto analysing = resynthOn && processor.getResynthState() == SamplerProcessor::ResynthState::analysing;
-        const String resynthText = analysing ? fr ("Analysing…") : String ("Resynth");
-        if (resynthMode.getButtonText() != resynthText)
-            resynthMode.setButtonText (resynthText);
-        for (auto* id : { ids::rsTime, ids::rsFormant, ids::rsBright, ids::rsOddEven, ids::rsStabilize, ids::rsTransient, ids::rsHarmonics, ids::rsNoise })
-            knob (id).slider.setAlpha (resynthOn ? 1.0f : 0.45f);
-        envelope.refreshResynth();
         undoButton.setEnabled (processor.canUndo());
         redoButton.setEnabled (processor.canRedo());
     }
@@ -2047,8 +1802,7 @@ namespace dovaky::sampler
     {
         auto isOn = [this] (const char* id) { return processor.apvts.getRawParameterValue (processor.pid (id))->load() > 0.5f; };
         const char* id = section == SamplerProcessor::filterSection ? ids::filterOn
-                       : section == SamplerProcessor::noiseSection ? ids::noiseOn
-                       : section == SamplerProcessor::resynthSection ? ids::resynth : ids::parts;
+                       : section == SamplerProcessor::noiseSection ? ids::noiseOn : ids::parts;
         setChoice (id, isOn (id) ? 0 : 1);
         showSection (section);
     }
@@ -2129,9 +1883,9 @@ namespace dovaky::sampler
         bottomRow.removeFromRight (gap);
         tabsBlock = bottomRow;
         {
-            constexpr int h = 25, space = 6;
+            constexpr int h = 28, space = 8;
             auto inner = playBlock.reduced (12, 0);
-            inner = inner.withSizeKeepingCentre (inner.getWidth(), 4 * h + 3 * space);
+            inner = inner.withSizeKeepingCentre (inner.getWidth(), 3 * h + 2 * space);
             for (auto& track : playTracks)
             {
                 track = inner.removeFromTop (h);
@@ -2157,9 +1911,6 @@ namespace dovaky::sampler
             auto voices = playTracks[2].reduced (2);
             mono.setBounds (voices.removeFromLeft (voices.getWidth() / 2));
             poly.setBounds (voices);
-            auto sound = playTracks[3].reduced (2);
-            sampleMode.setBounds (sound.removeFromLeft (sound.getWidth() / 2));
-            resynthMode.setBounds (sound);
         }
 
         auto tabs = tabsBlock;
@@ -2169,7 +1920,7 @@ namespace dovaky::sampler
         for (int i = 0; i < (int) sectionTabs.size(); ++i)
         {
             const int left = bar.getX();
-            if (i < (int) sectionLeds.size() && i != SamplerProcessor::resynthSection)
+            if (i < (int) sectionLeds.size())
                 sectionLeds[(size_t) i].setBounds (bar.removeFromLeft (16).withSizeKeepingCentre (16, 16));
             auto& b = sectionTabs[(size_t) i];
             const int textWidth = GlyphArrangement::getStringWidthInt (look.getTextButtonFont (b, 24), b.getButtonText());
@@ -2234,15 +1985,6 @@ namespace dovaky::sampler
                 for (int j = 1; j < 4; ++j)
                     placeKnob (part[i][j], area.removeFromLeft (band));
             }
-        }
-        else if (shown == SamplerProcessor::resynthSection)
-        {
-            // Duree, timbre (formant, brillance, impaires / paires), hauteur, attaque d'origine, volumes
-            const char* resynthIds[] = { ids::rsTime, ids::rsFormant, ids::rsBright, ids::rsOddEven, ids::rsStabilize,
-                                         ids::rsTransient, ids::rsHarmonics, ids::rsNoise };
-            const int each = content.getWidth() / (int) std::size (resynthIds);
-            for (auto* id : resynthIds)
-                placeKnob (id, content.removeFromLeft (each).withTrimmedTop (4));
         }
         else
         {
