@@ -314,7 +314,7 @@ namespace dovaky
             bool samePack = false;
             bool favouritesOnly = false;
             bool gateNotes = false, rootOnC = false;   // reglages d'export (par defaut selon le type)
-            bool useSampler = false;                   // export : Dovaky Sampler au lieu du Simpler
+            bool useSampler = true;                    // export : Dovaky Sampler (par defaut) ou Simpler
             juce::File similarRef;                 // mode similaire : son de reference (vide = coupe)
             std::array<juce::File, 2> modeFiles;   // dernier son one-shot / boucle (retrouve en changeant de mode)
         };

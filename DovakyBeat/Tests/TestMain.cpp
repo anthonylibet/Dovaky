@@ -623,6 +623,16 @@ public:
             expect (restored.getLinkedTrackNames() == juce::StringArray { "Kick", "Hat" });
             restored.unlinkAll();
             expect (! restored.hasLinks());
+
+            // Par defaut, l'export se fait avec des Dovaky Sampler ; le choix Simpler est garde dans le projet
+            for (int l = 0; l < numLanes; ++l)
+                expect (proc.isUseSampler (l), "Dovaky Sampler par defaut");
+            proc.setUseSampler (1, false);
+            juce::MemoryBlock withSimpler;
+            proc.getStateInformation (withSimpler);
+            DovakyBeatProcessor reopened;
+            reopened.setStateInformation (withSimpler.getData(), (int) withSimpler.getSize());
+            expect (reopened.isUseSampler (0) && ! reopened.isUseSampler (1));
         }
 
         beginTest ("rien a exporter");

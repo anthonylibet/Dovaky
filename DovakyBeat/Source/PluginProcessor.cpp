@@ -1625,7 +1625,7 @@ namespace dovaky
             lanes[(size_t) l].favouritesOnly = e->getBoolAttribute ("favOnly");
             lanes[(size_t) l].gateNotes = e->getBoolAttribute ("gate", defaultGateNotes (lanes[(size_t) l].category));
             lanes[(size_t) l].rootOnC = e->getBoolAttribute ("rootC", defaultRootOnC (lanes[(size_t) l].category));
-            lanes[(size_t) l].useSampler = e->getBoolAttribute ("sampler", false);
+            lanes[(size_t) l].useSampler = e->getBoolAttribute ("sampler", true);
             const auto similarRef = e->getStringAttribute ("similarRef");
             lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
             if (! undoing)
