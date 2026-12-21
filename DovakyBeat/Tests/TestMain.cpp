@@ -4170,7 +4170,7 @@ struct SamplerTests : public juce::UnitTest
             EnvelopeView view (p);
             view.setSize (800, 300);
             expect (view.alignPhase(), "rien d'affiche en plus : la rotation la plus symetrique");
-            expectEquals (p.offsetMs (0), 0.0f, "sans decaler le son");
+            expectWithinAbsoluteError (p.offsetMs (0), 0.0f, 1.0e-4f, "sans decaler le son");
             set (p, ids::phase, 0.0f);
             p.updateParts();
             set (p, "b_offset", 5.0f);
@@ -4278,6 +4278,12 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (p.apvts.getParameter (ids::phase)->getCurrentValueAsText(), juce::String::fromUTF8 ("0\xc2\xb0"));
             set (p, ids::phase, 90.0f);
             expectEquals (p.apvts.getParameter (ids::phase)->getCurrentValueAsText(), juce::String::fromUTF8 ("90\xc2\xb0"));
+            {
+                auto* phaseParam = p.apvts.getParameter (ids::phase);
+                expectEquals (phaseParam->getText (phaseParam->convertTo0to1 (2.7e-6f), 0), juce::String::fromUTF8 ("0\xc2\xb0"), "un zero a l'arrondi pres");
+                expectEquals (phaseParam->getText (phaseParam->convertTo0to1 (-0.01f), 0), juce::String::fromUTF8 ("0\xc2\xb0"));
+                expectEquals (phaseParam->getText (phaseParam->convertTo0to1 (37.4f), 0), juce::String::fromUTF8 ("37.4\xc2\xb0"));
+            }
             expect (p.updateParts(), "le son joue change");
             const auto turned = p.getPlayedSample();
             expect (turned != p.getSample(), "la forme d'onde affichee est celle du son tourne");
@@ -4364,7 +4370,7 @@ struct SamplerTests : public juce::UnitTest
                 expect (view.alignPhase());
                 expect (std::abs (p.phaseDegrees (0)) > 1.0f, "tourne");
                 expectLessThan (peakOf(), before * 0.995f, "des cretes plus basses");
-                expectEquals (p.offsetMs (0), 0.0f);
+                expectWithinAbsoluteError (p.offsetMs (0), 0.0f, 1.0e-4f);
                 p.setWaveSource (Wave::otherLayer);
             }
             for (const auto& [degrees, later] : { std::pair<float, float> { 70.0f, 0.0f }, { -120.0f, 3.0f }, { 160.0f, -7.5f } })

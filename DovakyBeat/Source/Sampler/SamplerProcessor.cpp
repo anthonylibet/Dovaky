@@ -47,8 +47,9 @@ namespace dovaky::sampler
         {
             return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
             {
+                // Entier : sans decimale (et jamais "-0" ni 2.7e-06 pour un zero a l'arrondi pres)
                 const bool whole = std::abs (v - std::round (v)) < 0.05f;
-                return juce::String (v, whole ? 0 : 1) + juce::String::fromUTF8 ("\xc2\xb0");
+                return (whole ? juce::String (juce::roundToInt (v)) : juce::String (v, 1)) + juce::String::fromUTF8 ("\xc2\xb0");
             });
         }
 
