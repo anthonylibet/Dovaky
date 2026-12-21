@@ -4090,7 +4090,8 @@ struct SamplerTests : public juce::UnitTest
             float quieter = 0.0f;
             for (float v : view.renderedLayer (1, g))
                 quieter = juce::jmax (quieter, std::abs (v));
-            expectWithinAbsoluteError (quieter / loud, juce::Decibels::decibelsToGain (-12.0f), 0.02f, "rejoue quand un reglage de B change");
+            expectWithinAbsoluteError (quieter / loud, juce::Decibels::decibelsToGain (-12.0f - Settings::defaultVolumeDb), 0.02f,
+                                       "rejoue quand un reglage de B change");
             expect (view.renderedLayer (1, g).size() == before);
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin de B");
             p.setEditLayer (1);
@@ -4543,6 +4544,8 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (juce::roundToInt (p.apvts.getRawParameterValue (ids::mode)->load()), 1, "Gate par defaut");
             auto* volume = p.apvts.getParameter (ids::volume);
             expectEquals (volume->getText (0.0f, 8), juce::String ("-inf"));
+            expectWithinAbsoluteError (p.settingsFor (0).volumeDb, -6.0f, 0.01f, "un nouveau sampler joue a -6 dB");
+            expectWithinAbsoluteError (p.settingsFor (1).volumeDb, -6.0f, 0.01f, "B aussi");
             for (auto* id : { ids::tonalLevel, ids::noiseLevel })
             {
                 auto* level = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (id));
@@ -4671,7 +4674,7 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (p.pid (ids::volume), juce::String ("b_volume"));
             setParam (p, "b_volume", -6.0f);
             expectWithinAbsoluteError (p.currentSettings().volumeDb, -6.0f, 0.05f);
-            expectWithinAbsoluteError (p.settingsFor (0).volumeDb, 0.0f, 0.05f);
+            expectWithinAbsoluteError (p.settingsFor (0).volumeDb, Settings::defaultVolumeDb, 0.05f);
             p.setEditLayer (0);
             expect (p.getSampleFile() == wav, "A garde son son");
 

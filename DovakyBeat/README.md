@@ -321,7 +321,7 @@ toujours là ; on peut y ajouter, en **contour** (son volume au fil du temps), u
 
 À droite, toujours
 visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky
-Beat) et **Volume** (tout en bas : **−inf**, silence). La note racine est C3. Par défaut : volume plat à 100 %
+Beat) et **Volume** (**−6 dB** par défaut sur un nouveau sampler ; tout en bas : **−inf**, silence). La note racine est C3. Par défaut : volume plat à 100 %
 et pas d'enveloppe de hauteur (le son de la piste tel quel).
 
 En bas à droite, trois rangées en un clic : les durées (**1/32, 1/16, 1/8, 1/4, 1/2, Full**), **One-shot /

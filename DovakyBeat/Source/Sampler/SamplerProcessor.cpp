@@ -97,7 +97,7 @@ namespace dovaky::sampler
             layout.add (std::make_unique<AudioParameterInt> (pid (ids::transpose), prefix + "Transpose", -48, 48, 0,
                                                              AudioParameterIntAttributes().withLabel ("st")));
             addFloat (ids::fine, "Fine", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("ct"));
-            addFloat (ids::volume, "Volume", NormalisableRange<float> (Settings::minVolumeDb, 24.0f, 0.01f, 2.0f), 0.0f,
+            addFloat (ids::volume, "Volume", NormalisableRange<float> (Settings::minVolumeDb, 24.0f, 0.01f, 2.0f), Settings::defaultVolumeDb,
                       AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int)
                       {
                           return v <= Settings::minVolumeDb + 0.005f ? String ("-inf") : String (v, 1);
