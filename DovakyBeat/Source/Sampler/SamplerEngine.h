@@ -214,7 +214,9 @@ namespace dovaky::sampler
         static double trackedCutoff (float baseHz, int note, const Settings& s, double outputRate);
 
     private:
-        std::array<Voice, numVoices> voices;
+        // Sur le tas (une fois, a la creation) : chaque voix porte deux enveloppes de 32 points, et un moteur
+        // sur la pile (tests, plugin cree par l'hote) depasserait vite la pile de 1 Mo de Windows.
+        std::vector<Voice> voices = std::vector<Voice> ((size_t) numVoices);
         int current = 0;
         double sampleRate = 44100.0;
     };
