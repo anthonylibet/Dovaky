@@ -3956,10 +3956,6 @@ struct SamplerTests : public juce::UnitTest
             amp = p.getEnvelope (Env::amp);
             expectWithinAbsoluteError (amp[1].ms, amp[2].ms, 1.0e-9, "un point ne passe pas son voisin");
             view.dragHandleTo (Handle::point (1), { g.xForHeard (0.1 * g.rate), g.yFor (0.5f) });
-            g = view.computeGeometry();
-            expect (view.isAvailable (g, Handle::segment (0)));
-            view.dragHandleTo (Handle::segment (0), view.handlePosition (g, Handle::segment (0)).translated (0.0f, -40.0f));
-            expectGreaterThan (p.getEnvelope (Env::amp)[0].curve, 0.2f, "losange vers le haut : bombe");
             expect (p.currentSettings().amp == p.getEnvelope (Env::amp), "le son suit la courbe");
             g = view.computeGeometry();
             expectLessThan (view.envelopeAt (g, 0.01 * g.rate), view.envelopeAt (g, 0.1 * g.rate), "la courbe monte");
@@ -4000,13 +3996,12 @@ struct SamplerTests : public juce::UnitTest
             expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "le 2e clic d'un double-clic ne change pas le type");
             click (pointAt, 1, false, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
             expect (p.getEnvelope (Env::amp)[1].type == PointType::smooth, "Alt + clic : type suivant");
-            view.setPointTypeOf (1, PointType::step);
             g = view.computeGeometry();
-            expect (! view.isAvailable (g, Handle::segment (1)), "pas de poignee de courbe apres un palier");
+            expectGreaterThan (view.envelopeAt (g, g.heardForMs (p.getEnvelope (Env::amp)[1].ms)), 0.4f,
+                               "Smooth (creux a 30 %) : la courbe s'etire vers le point sans l'atteindre");
+            view.setPointTypeOf (1, PointType::step);
             click (pointAt, 1, false);
             expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "clic sur un palier : Hard");
-            g = view.computeGeometry();
-            expect (view.isAvailable (g, Handle::segment (1)), "Hard : la poignee revient");
             view.removePoint (1);
             view.resetEnvelope();
 
@@ -4069,15 +4064,31 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[1].ms, 60.0, 3.0 * msPerPixel());
             expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[1].value, 0.0f, 0.15f);
             expect (p.getEnvelope (Env::amp).isFlatAt (1.0f), "vue Pitch : le volume ne bouge pas");
-            // Le debut est lu plus vite : la position dans le sample suit l'enveloppe, et l'aller-retour tombe juste
+            // Vue Pitch : un axe de temps fixe. Monter un point ne fait pas glisser les autres sur le cote
+            g = view.computeGeometry();
+            const float xOfPoint = view.handlePosition (g, Handle::point (1)).x;
+            view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch + 12.0f) }, true);
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (view.handlePosition (g, Handle::point (1)).x, xOfPoint, 0.5f, "le point suivant ne bouge pas");
+            expectWithinAbsoluteError (g.sourceForHeard (0.03 * g.rate) - g.start, 0.03 * g.rate * g.increment, 0.5);
+
+            // Grid (allume par defaut) : un double-clic pose le point sur la grille et sur un demi-ton entier
+            g = view.computeGeometry();
+            const double grid = view.gridStep (g);
+            expectLessOrEqual (grid, 60.0 / 120.0 * g.rate, "au plus une noire");
+            const int added = view.addPoint ({ g.xForHeard (2.3 * grid), g.yForNote (g.basePitch + 3.4f) }, true);
+            expectGreaterThan (added, 0);
+            const auto placed = p.getEnvelope (Env::pitch)[added];
+            expectWithinAbsoluteError (g.heardForMs (placed.ms) / grid, 2.0, 1.0e-6, "sur la grille");
+            expectWithinAbsoluteError (placed.value, 3.0f, 1.0e-4f, "sur un demi-ton");
+
+            // Vue Amp : la forme d'onde comme on l'entend (le debut, plus aigu, est lu plus vite)
+            view.setPitchView (false);
             g = view.computeGeometry();
             expectGreaterThan (g.sourceForHeard (0.03 * g.rate) - g.start, 0.03 * g.rate * g.increment * 1.1);
             for (double h : { 0.0, 100.0, 0.02 * g.rate, 0.06 * g.rate, 0.2 * g.rate })
                 expectWithinAbsoluteError (g.heardForSource (g.sourceForHeard (h)), h, 0.5);
-            expect (view.isAvailable (g, Handle::segment (0)));
-            const auto diamond = view.handlePosition (g, Handle::segment (0));
-            view.dragHandleTo (Handle::segment (0), diamond.translated (0.0f, -30.0f));
-            expectGreaterThan (p.getEnvelope (Env::pitch)[0].curve, 0.1f);
+            view.setPitchView (true);
             view.resetEnvelope();
             expect (p.getEnvelope (Env::pitch).isFlatAt (0.0f));
             view.setPitchView (false);
@@ -4772,14 +4783,15 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
         auto add = [&e] (double ms, float v, float c, Type t = Type::sharp) { e[e.count++] = { ms, v, c, t }; };
         if (pitchView)
         {
-            add (0.0, 12.0f, -0.5f); add (110.0, 0.0f, 0.0f); add (230.0, 0.0f, 0.5f);
-            add (275.0, 0.6f, 0.0f, Type::smooth); add (365.0, -0.6f, -0.5f, Type::smooth); add (410.0, 0.0f, 0.0f);
+            // Une chute de 808 arrondie par un point Smooth, puis un petit vibrato (deux Smooth)
+            add (0.0, 12.0f, 0.0f); add (20.0, 0.0f, 0.0f, Type::smooth); add (125.0, 0.0f, 0.0f); add (250.0, 0.0f, 0.0f);
+            add (300.0, 0.8f, 0.0f, Type::smooth); add (400.0, -0.8f, 0.0f, Type::smooth); add (450.0, 0.0f, 0.0f);
             proc.setEnvelope (sampler::SamplerProcessor::Env::pitch, e);
         }
         else
         {
             // Les trois types de points : Hard (angle), Step (palier), Smooth (la courbe s'etire vers lui)
-            add (0.0, 0.0f, 0.6f); add (25.0, 1.0f, -0.6f); add (70.0, 0.5f, 0.0f, Type::step);
+            add (0.0, 0.0f, 0.0f); add (25.0, 1.0f, 0.0f); add (70.0, 0.5f, 0.0f, Type::step);
             add (110.0, 0.9f, 0.0f); add (170.0, 0.1f, 0.0f, Type::smooth); add (230.0, 0.75f, 0.0f); add (400.0, 0.3f, 0.0f);
             proc.setEnvelope (sampler::SamplerProcessor::Env::amp, e);
         }

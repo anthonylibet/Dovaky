@@ -251,29 +251,27 @@ continuent là où la piste en était.
 **Dessiner les enveloppes sur la courbe, comme dans ShaperBox.** La forme d'onde (haute définition : vrais
 minimum / maximum et RMS de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce
 qu'on entend, avec l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
-sont **libres** : autant de points que tu veux (jusqu'à 32), chaque segment avec sa courbe. Comme dans
-ShaperBox : une ligne de la couleur du son, des **ronds blancs** pour les points et de **petits points gris**
-pour courber les segments.
+sont **libres** : autant de points que tu veux (jusqu'à 32). Comme dans ShaperBox : une ligne de la couleur du
+son, des **ronds blancs** pour les points, et **pas de poignée de courbe** : ce sont les points **Smooth** qui
+courbent la ligne.
 Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en Gate) lance le **release**.
 
 - **double-clic** sur la courbe ou dans le vide : **ajoute un point** ; double-clic sur un point : **l'enlève**
   (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
-- **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins). Avec **Maj** : sur la
-  grille des doubles croches au tempo (et, en vue Pitch, en demi-tons entiers) ;
-- tirer un **petit point gris** (au milieu de chaque segment) vers le haut ou le bas **courbe le segment**
-  (vers le haut : il se bombe vers le haut, qu'il monte ou qu'il descende) ; **double-clic** : droit ;
+- **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins) ;
+- **Grid** (en haut, allumé par défaut) : les points se calent sur la **grille au tempo** (de la noire à la
+  quadruple croche : plus on zoome, plus elle est fine) et, en vue **Pitch**, sur les **demi-tons entiers**.
+  Maintiens **Maj** pour placer un point librement (ou, Grid éteint, pour le caler) ;
 - **un clic sur un point** le fait passer de **Hard** (rond plein : la courbe passe par lui, avec un **angle**) à
   **Smooth** (anneau : comme dans ShaperBox, la courbe **s'étire vers le point sans passer par lui**, tout en
   douceur ; le point reste dans le vide, et la courbe ne va jamais au-delà), et inversement. Deux Smooth de
   suite : la courbe passe entre eux, en vague. Un troisième type, **Step** (rond barré : un **palier**, la
   valeur reste jusqu'au point suivant puis saute), se choisit au **clic droit** (*Hard / Smooth / Step point*)
-  ou avec **Alt + clic** (les trois types tour à tour). Les nouveaux points sont Hard ; les segments autour
-  d'un Smooth n'ont pas de poignée de courbe (c'est le point qui la donne). Après le dernier point, la valeur
-  reste (un dernier point à 0 % arrête la note) ;
-- **clic droit** : type du point, supprimer un point, remettre un segment droit, ajouter un point,
-  *Reset (flat)* ;
+  ou avec **Alt + clic** (les trois types tour à tour). Les nouveaux points sont Hard. Après le dernier point,
+  la valeur reste (un dernier point à 0 % arrête la note) ;
+- **clic droit** : type du point, supprimer un point, ajouter un point, *Reset (flat)* ;
 - tirer **le début** (ligne de gauche), **la fin** (ligne de droite : durée libre en ms ; avec **Maj**, la valeur
-  de note la plus proche) et **la fin du release** (point blanc du bas ; son petit point courbe le release) ;
+  de note la plus proche) et **la fin du release** (point blanc du bas) ;
 - **glisser dans le vide** sélectionne une **zone** : son bord gauche devient le **début**, son bord droit
   la **fin** (le note off en Gate ; avec **Maj**, la valeur de note la plus proche) ;
 - en **Gate**, la fin de la durée **est** le note off : un **point blanc sur la courbe**, là où
@@ -285,7 +283,8 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
   hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est
   bien sur C. L'**enveloppe de hauteur** (ligne blanche, en demi-tons autour de la note, ±48) se dessine
-  avec les mêmes gestes. Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, et l'échelle s'agrandit
+  avec les mêmes gestes. Ici, l'axe est un **temps fixe** : monter ou descendre un point ne fait pas glisser
+  les autres sur le côté (la vue Amp, elle, montre le son tel qu'on l'entend, lu plus vite quand il monte). Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, et l'échelle s'agrandit
   pendant qu'on tire (on voit bien +24 st) ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
@@ -293,7 +292,7 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   le projet (chaque son, A et B, a les siennes). Un ancien projet (attaque, decay, sustain, enveloppe de
   hauteur) est converti en points, à l'identique. Dovaky Beat envoie l'attaque de la piste comme les deux
   premiers points du volume ;
-- la grille des doubles croches suit le tempo. Un clic sur la forme d'onde ne joue pas le son
+- la grille suit le tempo (les temps plus marqués). Un clic sur la forme d'onde ne joue pas le son
   (▶ en haut pour l'écouter).
 
 Juste sous la courbe, dans le même bloc : **Start, Release** (vue **Amp**) ; en vue **Pitch** :

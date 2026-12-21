@@ -7,8 +7,8 @@
 namespace dovaky::sampler
 {
     /** Forme d'onde haute definition du son et ses enveloppes libres (facon ShaperBox), qu'on dessine sur la courbe :
-        double-clic : ajouter un point (sur un point : l'enlever) ; tirer un point ; tirer un losange vers le haut / le
-        bas pour courber son segment (double-clic : droit) ; clic droit : menu (boucle, formes toutes faites...).
+        double-clic : ajouter un point (sur un point : l'enlever) ; tirer un point ; un clic sur un point : Hard <-> Smooth
+        (la courbe s'etire vers les points Smooth : c'est eux qui courbent) ; clic droit : menu (Step, supprimer, reset).
         Maj : sur la grille du tempo (et en demi-tons en vue Pitch). Debut, fin (duree) et release restent des lignes /
         points a part. Molette : zoom (autour de la souris) ; Maj + molette : defiler ; Fit : tout le son.
         Snap : debut et fin sur un passage a zero. */
@@ -17,16 +17,15 @@ namespace dovaky::sampler
     public:
         explicit EnvelopeView (SamplerProcessor& p);
 
-        /** Ce qu'on attrape : une ligne (debut, fin), le release, ou un point / un segment (losange) de l'enveloppe. */
-        enum class Kind { none, start, end, release, releaseCurve, point, segment };
+        /** Ce qu'on attrape : une ligne (debut, fin), le release, ou un point de l'enveloppe. */
+        enum class Kind { none, start, end, release, point };
         struct Handle
         {
             Kind kind = Kind::none;
-            int index = -1;   // point, ou segment (du point index au suivant)
+            int index = -1;   // le point
             bool operator== (const Handle& o) const { return kind == o.kind && index == o.index; }
             bool operator!= (const Handle& o) const { return ! operator== (o); }
             static Handle point (int i) { return { Kind::point, i }; }
-            static Handle segment (int i) { return { Kind::segment, i }; }
         };
         static Handle handle (Kind k) { return { k, -1 }; }
 
@@ -91,6 +90,8 @@ namespace dovaky::sampler
         /** Ajouter un point de l'enveloppe affichee la (pixels de la vue) ; son index, -1 si impossible. */
         int addPoint (juce::Point<float>, bool snap = false);
         void removePoint (int index);
+        /** Pas de la grille au tempo a ce zoom (echantillons entendus) : de la noire a la quadruple croche. */
+        double gridStep (const Geometry&) const;
         /** Type d'un point (Hard, Smooth, Step). Un clic sur un point : Hard <-> Smooth (comme ShaperBox). */
         void setPointTypeOf (int index, Envelope::Type);
         void togglePointType (int index);
@@ -157,9 +158,10 @@ namespace dovaky::sampler
         bool selecting = false;              // glisser dans le vide : une zone = debut et fin (note off en Gate)
         float selectFrom = 0.0f, selectTo = 0.0f;
         void applySelection (bool noteValues);
-        float curveAtDown = 0.0f;
         juce::String dragText;
-        juce::TextButton zeroSnap { "Snap" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
+        juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
+        /** Les points se calent : Grid allume, sauf avec Maj (et inversement). */
+        bool snapsToGrid (const juce::MouseEvent& e) const { return gridButton.getToggleState() != e.mods.isShiftDown(); }
     };
 
     /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages).
