@@ -308,16 +308,25 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
 - **Time** : étire ou resserre toute l'enveloppe, de **x0.25** à **x4** (x2 = deux fois plus lente) ; x1 au
   milieu du potard. Les points se déplacent sur la courbe ; la grille reste celle du tempo.
 
-À droite de ces potards, **Wave** choisit ce qui est dessiné sous la courbe. La forme d'onde du son édité est
-toujours là ; on peut y ajouter, en **contour** (son volume au fil du temps), une deuxième forme d'onde :
-- **A** (ou **B** si tu édites B) : la forme d'onde du son édité seule (par défaut).
-- **+B** (ou **+A**) : l'autre son, **tel qu'on l'entend** (joué par le sampler sur la note racine : ses
-  enveloppes, sa durée, son filtre…) ; pratique pour caler l'enveloppe de A sur l'attaque ou la fin de B.
-- **+SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, enregistré à partir de la
-  dernière note jouée (par exemple le kick d'une autre piste, pour sculpter une basse autour). L'entrée
-  sidechain est coupée tant que l'hôte n'y envoie rien : route une piste vers le sidechain du plugin
-  (si ton logiciel le permet), puis joue une note. Le sidechain sert seulement à l'affichage : il ne
-  change pas le son.
+À droite de ces potards, collés au séparateur : **Offset**, **Wave** et **Align**.
+- **Wave** ajoute, en **contour** (son volume au fil du temps) par-dessus la forme d'onde du son édité, une
+  deuxième forme d'onde. Aucun bouton allumé : le son édité seul (par défaut) ; un clic sur le bouton allumé
+  l'éteint.
+  - **B** (ou **A** si tu édites B) : l'autre son, **tel qu'on l'entend** (joué par le sampler sur la note
+    racine : ses enveloppes, sa durée, son filtre…) ; pratique pour caler l'enveloppe de A sur l'attaque ou la
+    fin de B.
+  - **SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, enregistré à partir de la
+    dernière note jouée (par exemple le kick d'une autre piste, pour sculpter une basse autour). L'entrée
+    sidechain est coupée tant que l'hôte n'y envoie rien : route une piste vers le sidechain du plugin (si ton
+    logiciel le permet), puis joue une note. Le sidechain sert seulement à l'affichage et à Align : il ne
+    s'entend pas.
+- **Offset** décale le son édité par rapport à la note, de **−50 à +50 ms** (chaque son a le sien). Positif :
+  plus tard. Négatif : **plus tôt** ; le plugin annonce alors à l'hôte une **latence** égale à la plus grande
+  avance (des sons joués), et l'hôte la compense (Ableton, Logic… le font tout seuls) : le son sort vraiment
+  en avance sur la note. Sans Offset négatif, pas de latence. Le contour de B / SC suit l'Offset.
+- **Align** cale le son édité **en phase** avec ce que Wave montre (B / A ou SC) : il cherche, entre −50 et
+  +50 ms, le décalage où les deux se ressemblent le plus sur les 150 premières ms (corrélation), et le met
+  dans Offset. Pour SC, joue d'abord une note avec le sidechain qui arrive.
 
 À droite, toujours
 visibles : **Transpose, Fine**, puis **Velocity** (part du volume qui suit la vélocité ; 100 % = comme Dovaky

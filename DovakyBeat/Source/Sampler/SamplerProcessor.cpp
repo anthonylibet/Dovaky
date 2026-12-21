@@ -89,6 +89,7 @@ namespace dovaky::sampler
             addFloat (ids::ampTime, "Amp time", timeScaleRange(), 1.0f, timeScale());
             addFloat (ids::pitchMix, "Pitch mix", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 100.0f, pc);
             addFloat (ids::pitchTimeScale, "Pitch time", timeScaleRange(), 1.0f, timeScale());
+            addFloat (ids::offset, "Offset", NormalisableRange<float> (-maxOffsetMs, maxOffsetMs, 0.01f), 0.0f, ms());
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::mode), prefix + "Mode", StringArray { "One-shot", "Gate" }, 1));
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::voices), prefix + "Voices", StringArray { "Mono", "Poly" }, 0));
             layout.add (std::make_unique<AudioParameterInt> (pid (ids::root), prefix + "Root note", 0, 127, 60,
@@ -425,6 +426,10 @@ namespace dovaky::sampler
         sidechainCopy.setSize (2, juce::jmax (maximumBlock, 4096));
         sidechainRate = sampleRate;
         sidechainWritten = -1;
+        sidechainRawWritten = 0;
+        for (auto& layer : layers)
+            layer.pendingCount = 0;
+        updateLatency();
         for (auto& layer : layers)
         {
             layer.engine.setSampleRate (sampleRate);
@@ -620,7 +625,10 @@ namespace dovaky::sampler
 
         const bool layerOn = isLayerOn();
         if (layerWasOn && ! layerOn)
+        {
             layers[1].engine.allNotesOff();   // B se tait (sans clic)
+            layers[1].pendingCount = 0;
+        }
         layerWasOn = layerOn;
         const int playing = layerOn ? numLayers : 1;
 
@@ -641,56 +649,84 @@ namespace dovaky::sampler
         const double tempo = bpm.load();
         const int numSamples = buffer.getNumSamples();
 
+        // Chaque son recoit les notes avec son retard : la latence annoncee + son Offset (jamais negatif)
+        std::array<int, numLayers> delays {};
+        for (int i = 0; i < numLayers; ++i)
+            delays[(size_t) i] = juce::jmax (0, latency.load() + (int) std::round (offsetMs (i) * 0.001 * rate));
+        auto schedule = [&] (int kind, int note, float velocity, int at)
+        {
+            for (int i = 0; i < numLayers; ++i)
+            {
+                auto& l = layers[(size_t) i];
+                if ((kind == 0 && i >= playing) || l.pendingCount >= maxPendingEvents)
+                    continue;
+                const DelayedEvent e { sampleClock + at + delays[(size_t) i], kind, note, velocity };
+                int k = l.pendingCount++;
+                for (; k > 0 && l.pending[(size_t) k - 1].time > e.time; --k)
+                    l.pending[(size_t) k] = l.pending[(size_t) k - 1];
+                l.pending[(size_t) k] = e;
+            }
+        };
         auto noteOn = [&] (int note, float velocity, int at)
         {
             sidechainNoteAt = at;
-            for (int i = 0; i < playing; ++i)
-                layers[(size_t) i].engine.noteOn (note, velocity, current[(size_t) i], s[(size_t) i], tempo);
+            schedule (0, note, velocity, at);
         };
-        auto noteOff = [&] (int note)
-        {
-            for (int i = 0; i < numLayers; ++i)
-                layers[(size_t) i].engine.noteOff (note, s[(size_t) i]);
-        };
-        auto render = [&] (int from, int count)
-        {
-            for (int i = 0; i < numLayers; ++i)
-                layers[(size_t) i].engine.render (buffer, from, count);
-        };
+        auto noteOff = [&] (int note, int at) { schedule (1, note, 0.0f, at); };
 
         // Ecoute (bouton, clavier de l'interface) : une note tenue 0,4 s
         if (const int note = previewRequest.exchange (-1); note >= 0)
         {
             if (previewNoteOn >= 0)
-                noteOff (previewNoteOn);
+                noteOff (previewNoteOn, 0);
             noteOn (note, 1.0f, 0);
             previewNoteOn = note;
             previewLeft = (int) (rate * 0.4);
         }
 
         keyboard.processNextMidiBuffer (midi, 0, numSamples, true);
-        int done = 0;
         for (const auto meta : midi)
         {
             const auto m = meta.getMessage();
             const int at = juce::jlimit (0, numSamples, meta.samplePosition);
-            render (done, at - done);
-            done = at;
             if (m.isNoteOn())
                 noteOn (m.getNoteNumber(), m.getFloatVelocity(), at);
             else if (m.isNoteOff())
-                noteOff (m.getNoteNumber());
+                noteOff (m.getNoteNumber(), at);
             else if (m.isAllNotesOff() || m.isAllSoundOff())
-                for (auto& layer : layers)
-                    layer.engine.allNotesOff();
+                schedule (2, 0, 0.0f, at);
         }
-        render (done, numSamples - done);
+
+        // Chaque son joue ses notes arrivees a echeance dans ce bloc
+        for (int i = 0; i < numLayers; ++i)
+        {
+            auto& l = layers[(size_t) i];
+            int done = 0, used = 0;
+            for (; used < l.pendingCount && l.pending[(size_t) used].time < sampleClock + numSamples; ++used)
+            {
+                const auto& e = l.pending[(size_t) used];
+                const int at = (int) juce::jlimit ((juce::int64) 0, (juce::int64) numSamples, e.time - sampleClock);
+                l.engine.render (buffer, done, at - done);
+                done = at;
+                if (e.kind == 0)
+                    l.engine.noteOn (e.note, e.velocity, current[(size_t) i], s[(size_t) i], tempo);
+                else if (e.kind == 1)
+                    l.engine.noteOff (e.note, s[(size_t) i]);
+                else
+                    l.engine.allNotesOff();
+            }
+            l.engine.render (buffer, done, numSamples - done);
+            for (int k = used; k < l.pendingCount; ++k)
+                l.pending[(size_t) (k - used)] = l.pending[(size_t) k];
+            l.pendingCount -= used;
+        }
 
         if (sidechainChannels > 0)
         {
             if (sidechainNoteAt >= 0)
             {
                 sidechainWritten = 0;
+                sidechainRawWritten = 0;
                 binFill = 0;
             }
             const int from = juce::jmax (0, sidechainNoteAt);
@@ -709,9 +745,10 @@ namespace dovaky::sampler
 
         if (previewNoteOn >= 0 && (previewLeft -= numSamples) <= 0)
         {
-            noteOff (previewNoteOn);
+            noteOff (previewNoteOn, numSamples);
             previewNoteOn = -1;
         }
+        sampleClock += numSamples;
 
         std::vector<double> positionsNow;
         for (auto& layer : layers)
@@ -726,6 +763,10 @@ namespace dovaky::sampler
     {
         int written = sidechainWritten.load();
         const auto* data = input.getReadPointer (0);
+        int raw = sidechainRawWritten.load();
+        for (int i = from; i < from + count && raw < sidechainRawSamples; ++i)
+            sidechainRaw[(size_t) raw++].store (data[i], std::memory_order_relaxed);
+        sidechainRawWritten.store (raw, std::memory_order_release);
         for (int i = from; i < from + count && written < sidechainBins; ++i)
         {
             const float v = data[i];
@@ -754,6 +795,36 @@ namespace dovaky::sampler
             maxs[i] = sidechainMax[i].load (std::memory_order_relaxed);
         }
         return written >= 0;
+    }
+
+    bool SamplerProcessor::readSidechainSamples (std::vector<float>& samples, double& rate) const
+    {
+        const int written = sidechainWritten.load (std::memory_order_acquire) >= 0 ? sidechainRawWritten.load (std::memory_order_acquire) : -1;
+        rate = sidechainRate.load();
+        samples.resize ((size_t) juce::jmax (0, written));
+        for (size_t i = 0; i < samples.size(); ++i)
+            samples[i] = sidechainRaw[i].load (std::memory_order_relaxed);
+        return written > 0;
+    }
+
+    float SamplerProcessor::offsetMs (int layer) const
+    {
+        return apvts.getRawParameterValue (paramId (ids::offset, layer))->load();
+    }
+
+    void SamplerProcessor::updateLatency()
+    {
+        // L'avance la plus grande parmi les sons joues : tout est retarde d'autant, l'hote compense
+        const double rate = getSampleRate() > 0.0 ? getSampleRate() : 44100.0;
+        float advance = juce::jmax (0.0f, -offsetMs (0));
+        if (isLayerOn())
+            advance = juce::jmax (advance, -offsetMs (1));
+        const int samples = (int) std::round (advance * 0.001 * rate);
+        if (samples != latency.load())
+        {
+            latency = samples;
+            setLatencySamples (samples);
+        }
     }
 
     SampleData::Ptr SamplerProcessor::getLayerPlayedSample (int layer) const
@@ -920,6 +991,7 @@ namespace dovaky::sampler
             tryClaimPatch();
         if (updateParts())
             changed();
+        updateLatency();
         pollHistory (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown());
     }
 

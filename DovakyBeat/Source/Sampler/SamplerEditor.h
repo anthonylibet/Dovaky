@@ -123,7 +123,11 @@ namespace dovaky::sampler
         SamplerProcessor::WaveSource shownWave() const;
         /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
             que ses reglages ne changent pas). */
-        const std::vector<float>& renderedLayer (int layer, const Geometry&) const;
+        const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0) const;
+        /** Cale le son edite en phase avec ce qui est affiche en plus (l'autre son ou le sidechain) : son Offset
+            devient le decalage ou les deux se ressemblent le plus (correlation, sur le debut du son). false : rien
+            a quoi se caler. */
+        bool alignPhase();
         /** Hauteur du sample (calculee une fois par son). */
         const std::vector<PitchPoint>& pitchTrack() const;
 
@@ -161,10 +165,15 @@ namespace dovaky::sampler
         mutable Voice voice;                 // la note racine, configuree comme le moteur
         mutable Voice drawnVoice;            // pareil, sans le Mix des enveloppes : la ligne passe par les points
         mutable Peaks peaks;
-        mutable std::vector<float> layerWave, sidechainMins, sidechainMaxs;
-        mutable juce::String layerWaveKey;
-        mutable bool layerWaveComplete = false;
-        mutable float layerWavePeak = 0.0f;
+        struct LayerWave
+        {
+            std::vector<float> samples;
+            juce::String key;
+            bool complete = false;
+            float peak = 0.0f;
+        };
+        mutable std::array<LayerWave, 2> layerWaves;   // A et B joues par le moteur (garde tant que rien ne change)
+        mutable std::vector<float> sidechainMins, sidechainMaxs;
         Handle hover, dragging;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
@@ -293,7 +302,7 @@ namespace dovaky::sampler
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
         // Sous la courbe : la forme d'onde du son edite seule, ou avec l'autre son, ou avec le sidechain
-        juce::TextButton waveOwn { "A" }, waveLayer { "+B" }, waveSidechain { "+SC" };
+        juce::TextButton waveLayer { "B" }, waveSidechain { "SC" }, alignButton { "Align" };
         juce::Label waveLabel;
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;

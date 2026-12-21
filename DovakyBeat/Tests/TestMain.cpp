@@ -4098,6 +4098,118 @@ struct SamplerTests : public juce::UnitTest
             expect (view.shownWave() == Wave::otherLayer, "en editant B : l'autre son, c'est A");
         }
 
+        beginTest ("Offset : decaler un son plus tard ou plus tot (latence), Align");
+        {
+            using Wave = SamplerProcessor::WaveSource;
+            auto set = [] (SamplerProcessor& proc, const juce::String& id, float v)
+            {
+                auto* param = proc.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            // Une note au debut du premier bloc ; le premier echantillon qui s'entend, pour chaque canal de sortie
+            auto onset = [] (SamplerProcessor& proc)
+            {
+                proc.setRateAndBufferSizeDetails (48000.0, 512);
+                proc.prepareToPlay (48000.0, 512);   // coupe la note precedente (un court fondu)
+                juce::AudioBuffer<float> out (2, 8192), block (2, 512);
+                out.clear();
+                for (int k = 0; k < 8; ++k)
+                {
+                    juce::MidiBuffer none;
+                    proc.processBlock (block, none);
+                }
+                for (int pos = 0; pos < 8192; pos += 512)
+                {
+                    juce::MidiBuffer midi;
+                    if (pos == 0)
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), 0);
+                    block.clear();
+                    proc.processBlock (block, midi);
+                    out.copyFrom (0, pos, block, 0, 0, 512);
+                }
+                for (int i = 0; i < 8192; ++i)
+                    if (std::abs (out.getSample (0, i)) > 1.0e-4f)
+                        return i;
+                return -1;
+            };
+
+            SamplerProcessor p;
+            expect (p.loadSampleFile (wav));
+            const int base = onset (p);
+            expectGreaterThan (base + 1, 0, "le son s'entend");
+            expectEquals (p.getLatencySamples(), 0, "pas de latence par defaut");
+
+            set (p, ids::offset, 10.0f);
+            expectEquals (onset (p) - base, 480, "+10 ms : 480 echantillons plus tard");
+            expectEquals (p.getLatencySamples(), 0, "plus tard : toujours pas de latence");
+
+            set (p, ids::offset, -10.0f);
+            p.updateLatency();
+            expectEquals (p.getLatencySamples(), 480, "plus tot : une latence de 10 ms pour l'hote");
+            expectEquals (onset (p) - base, 0, "joue des la note, l'hote le recale 10 ms plus tot");
+
+            // Deux sons : B en avance de 10 ms, A a l'heure -> A est retarde de la latence
+            p.setEditLayer (1);
+            expect (p.loadSampleFile (wav));
+            p.setEditLayer (0);
+            set (p, ids::offset, 0.0f);
+            set (p, "b_offset", -10.0f);
+            set (p, ids::layer, 1.0f);
+            p.updateLatency();
+            expectEquals (p.getLatencySamples(), 480);
+            expectEquals (onset (p) - base, 0, "B joue des la note");
+            set (p, "b_volume", -60.0f);   // B muet : on entend A seul
+            expectEquals (onset (p) - base, 480, "A, a l'heure, sort apres la latence");
+            set (p, ids::layer, 0.0f);
+            p.updateLatency();
+            expectEquals (p.getLatencySamples(), 0, "B coupe : son avance ne compte plus");
+            set (p, "b_volume", -6.0f);
+            set (p, ids::layer, 1.0f);
+
+            // Align avec B : B (le meme son) 5 ms plus tard -> A se cale 5 ms plus tard aussi
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            expect (! view.alignPhase(), "rien d'affiche en plus : rien a caler");
+            set (p, "b_offset", 5.0f);
+            p.setWaveSource (Wave::otherLayer);
+            expect (view.alignPhase());
+            expectWithinAbsoluteError (p.offsetMs (0), 5.0f, 0.05f, "cale sur B");
+            set (p, "b_offset", -7.5f);
+            expect (view.alignPhase());
+            expectWithinAbsoluteError (p.offsetMs (0), -7.5f, 0.05f, "et en avance");
+            expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
+
+            // Align avec le sidechain : le son de A qui arrive 3 ms apres la note
+            set (p, ids::layer, 0.0f);
+            set (p, ids::offset, 0.0f);
+            const auto g = view.computeGeometry();
+            const auto own = view.renderedLayer (0, g, 0.2 * g.rate);
+            expect (p.enableAllBuses());
+            p.prepareToPlay (g.rate, 512);
+            const int delay = juce::roundToInt (0.003 * g.rate);
+            juce::AudioBuffer<float> block (2, 512);
+            for (int pos = 0; pos < 0.2 * g.rate; pos += 512)
+            {
+                block.clear();
+                for (int i = 0; i < 512; ++i)
+                    if (const int k = pos + i - delay; k >= 0 && k < (int) own.size())
+                        for (int c = 0; c < 2; ++c)
+                            block.setSample (c, i, own[(size_t) k]);
+                juce::MidiBuffer midi;
+                if (pos == 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), 0);
+                p.processBlock (block, midi);
+            }
+            std::vector<float> raw;
+            double rawRate = 0.0;
+            expect (p.readSidechainSamples (raw, rawRate));
+            expectGreaterThan ((int) raw.size(), delay + 1000);
+            p.setWaveSource (Wave::sidechain);
+            expect (view.alignPhase());
+            expectWithinAbsoluteError (p.offsetMs (0), 3.0f, 1000.0f / (float) g.rate + 0.01f, "cale sur le sidechain");
+            p.releaseResources();
+        }
+
         beginTest ("Enveloppe reglee directement sur la courbe");
         {
             SamplerProcessor p;

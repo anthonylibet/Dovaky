@@ -40,6 +40,8 @@ namespace dovaky::sampler
         inline constexpr const char* ampTime = "atime";        // x0.25 .. x4
         inline constexpr const char* pitchMix = "pmix";        // % -100..100 (negatif : inversee)
         inline constexpr const char* pitchTimeScale = "ptscale";   // x0.25 .. x4 ("ptime" : l'ancien parametre)
+        // Decalage du son (ms) : positif plus tard, negatif plus tot (le plugin annonce alors une latence a l'hote)
+        inline constexpr const char* offset = "offset";
         inline constexpr const char* mode = "mode";        // 0 One-shot, 1 Gate
         inline constexpr const char* voices = "voices";    // 0 Mono, 1 Poly
         inline constexpr const char* root = "root";
@@ -238,6 +240,15 @@ namespace dovaky::sampler
             echantillons (binsPerSecond tranches par seconde) ; false si aucune note n'a encore ete enregistree. */
         bool readSidechain (std::vector<float>& mins, std::vector<float>& maxs, double& binsPerSecond) const;
         static constexpr int sidechainBinSamples = 32, sidechainBins = 1 << 17;
+        /** Les premiers echantillons du sidechain depuis la derniere note (mono, a rate), pour caler la phase. */
+        bool readSidechainSamples (std::vector<float>& samples, double& rate) const;
+        static constexpr int sidechainRawSamples = 1 << 18;   // plus d'une seconde, meme a 192 kHz
+
+        // ---- decalage des sons (Offset) : un son en avance fait annoncer une latence a l'hote, qui la compense
+        static constexpr float maxOffsetMs = 50.0f;
+        /** Recalcule la latence annoncee (le plus grand Offset negatif des sons joues) ; thread message. */
+        void updateLatency();
+        float offsetMs (int layer) const;
         /** Positions de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
         std::vector<double> playPositions() const;
 
@@ -253,6 +264,16 @@ namespace dovaky::sampler
         void updatePitch();
         void applyRootOnC();
         juce::Array<juce::File> candidates (bool& restrictedToPack);
+
+        // Notes en attente de chaque son (Offset et latence) ; temps en echantillons depuis le debut
+        struct DelayedEvent
+        {
+            juce::int64 time = 0;
+            int kind = 0;   // 0 note on, 1 note off, 2 tout arreter
+            int note = 0;
+            float velocity = 0.0f;
+        };
+        static constexpr int maxPendingEvents = 512;
 
         /** Un son : sample, recherche dans la bibliotheque, moteur. */
         struct Layer
@@ -276,6 +297,8 @@ namespace dovaky::sampler
             float detectedPitch = -1.0f;
             Envelope amp = Envelope::flat (1.0f), pitch = Envelope::flat (0.0f);   // envelopeLock
             std::array<std::atomic<double>, Engine::numVoices> positions;
+            std::array<DelayedEvent, maxPendingEvents> pending {};   // fil audio
+            int pendingCount = 0;
         };
         Layer& L() { return layers[(size_t) editLayer]; }
         const Layer& L() const { return layers[(size_t) editLayer]; }
@@ -332,6 +355,11 @@ namespace dovaky::sampler
         float binMin = 0.0f, binMax = 0.0f;
         int binFill = 0;
         juce::AudioBuffer<float> sidechainCopy;     // l'entree du bloc (le buffer est ensuite efface pour la sortie)
+        std::unique_ptr<std::atomic<float>[]> sidechainRaw { new std::atomic<float>[(size_t) sidechainRawSamples] };
+        std::atomic<int> sidechainRawWritten { 0 };
+
+        juce::int64 sampleClock = 0;
+        std::atomic<int> latency { 0 };   // echantillons (la meme que setLatencySamples)
         std::atomic<int> previewRequest { -1 };
         int previewNoteOn = -1, previewLeft = 0;
         bool stateRestored = false;

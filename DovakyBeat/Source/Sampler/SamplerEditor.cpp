@@ -895,14 +895,14 @@ namespace dovaky::sampler
         return w;
     }
 
-    const std::vector<float>& EnvelopeView::renderedLayer (int layer, const Geometry& g) const
+    const std::vector<float>& EnvelopeView::renderedLayer (int layer, const Geometry& g, double atLeast) const
     {
+        auto& cache = layerWaves[(size_t) jlimit (0, 1, layer)];
         const auto sample = processor.getLayerPlayedSample (layer);
         if (sample == nullptr || g.rate <= 0.0)
         {
-            layerWave.clear();
-            layerWaveKey.clear();
-            return layerWave;
+            cache = {};
+            return cache.samples;
         }
         // Rejoue seulement si un reglage de ce son a change (ou s'il faut aller plus loin)
         const auto s = processor.settingsFor (layer);
@@ -911,40 +911,126 @@ namespace dovaky::sampler
             << " " << s.amp.toString() << " " << s.pitch.toString();
         for (auto* p : processor.getParameters())
             if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (p))
-                if (withId->paramID.startsWith ("b_") == (layer == 1) && withId->paramID != ids::layer)
+                if (withId->paramID.startsWith ("b_") == (layer == 1) && withId->paramID != ids::layer
+                    && ! withId->paramID.endsWith (ids::offset))
                     key << " " << p->getValue();
         constexpr double maxSeconds = 30.0;
-        const double needed = jlimit (1.0, maxSeconds * g.rate, g.heardAt (g.area.getRight()) + 2.0);
-        if (key == layerWaveKey && (layerWaveComplete || (double) layerWave.size() >= needed))
-            return layerWave;
+        const double needed = jlimit (1.0, maxSeconds * g.rate, jmax (atLeast, g.heardAt (g.area.getRight()) + 2.0));
+        if (key == cache.key && (cache.complete || (double) cache.samples.size() >= needed))
+            return cache.samples;
 
-        layerWaveKey = key;
-        layerWave.clear();
-        layerWaveComplete = false;
-        layerWavePeak = 0.0f;
+        cache = {};
+        cache.key = key;
         Engine engine;
         engine.setSampleRate (g.rate);
         engine.noteOn (s.rootNote, 1.0f, sample, s, processor.getBpm());
         constexpr int block = 1024;
         AudioBuffer<float> buffer (2, block);
         const double target = jmin (maxSeconds * g.rate, needed * 2.0);   // un peu d'avance pour le dezoom
-        while ((double) layerWave.size() < target)
+        while ((double) cache.samples.size() < target)
         {
             buffer.clear();
             engine.render (buffer, 0, block);
             for (int i = 0; i < block; ++i)
             {
                 const float v = 0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i));
-                layerWave.push_back (v);
-                layerWavePeak = jmax (layerWavePeak, std::abs (v));
+                cache.samples.push_back (v);
+                cache.peak = jmax (cache.peak, std::abs (v));
             }
             if (engine.activeVoices() == 0)
             {
-                layerWaveComplete = true;   // le son est fini : le reste est silencieux
+                cache.complete = true;   // le son est fini : le reste est silencieux
                 break;
             }
         }
-        return layerWave;
+        return cache.samples;
+    }
+
+    bool EnvelopeView::alignPhase()
+    {
+        const auto shown = shownWave();
+        if (shown == SamplerProcessor::WaveSource::own)
+            return false;
+        const auto g = computeGeometry();
+        if (g.rate <= 0.0)
+            return false;
+        const int edited = processor.getEditLayer(), other = 1 - edited;
+        const double rate = g.rate;
+        const int maxLag = (int) std::round (SamplerProcessor::maxOffsetMs * 0.001 * rate);
+        const int window = (int) std::round (0.15 * rate);   // le debut du son : l'attaque, la ou la phase compte
+
+        const auto own = renderedLayer (edited, g, window);
+        if (own.empty())
+            return false;
+        const int length = jmin (window, (int) own.size());
+
+        // La reference en temps "compense" (0 : la note), de -maxLag a length + maxLag
+        std::vector<float> reference ((size_t) (length + 2 * maxLag), 0.0f);
+        auto at = [&] (int t) -> float& { return reference[(size_t) (t + maxLag)]; };
+        if (shown == SamplerProcessor::WaveSource::otherLayer)
+        {
+            const auto& wave = renderedLayer (other, g, length + 2.0 * maxLag);
+            const int shift = (int) std::round (processor.offsetMs (other) * 0.001 * rate);
+            for (int t = -maxLag; t < length + maxLag; ++t)
+                if (const int k = t - shift; k >= 0 && k < (int) wave.size())
+                    at (t) = wave[(size_t) k];
+        }
+        else
+        {
+            std::vector<float> sc;
+            double scRate = rate;
+            if (! processor.readSidechainSamples (sc, scRate) || scRate <= 0.0)
+                return false;
+            for (int t = 0; t < length + maxLag; ++t)
+            {
+                const double pos = t * scRate / rate;
+                const auto k = (size_t) pos;
+                if (k + 1 >= sc.size())
+                    break;
+                const float f = (float) (pos - (double) k);
+                at (t) = sc[k] + f * (sc[k + 1] - sc[k]);
+            }
+        }
+
+        // Le decalage d (le son edite joue d echantillons apres la note) ou il ressemble le plus a la reference
+        auto score = [&] (int d)
+        {
+            double dot = 0.0, energy = 1.0e-12;
+            for (int h = 0; h < length; ++h)
+            {
+                const double r = at (h + d);
+                dot += (double) own[(size_t) h] * r;
+                energy += r * r;
+            }
+            return dot / std::sqrt (energy);
+        };
+        int best = 0;
+        double bestScore = -1.0e300;
+        constexpr int coarse = 4;
+        for (int d = -maxLag; d <= maxLag; d += coarse)
+            if (const double v = score (d); v > bestScore)
+            {
+                bestScore = v;
+                best = d;
+            }
+        for (int d = jmax (-maxLag, best - coarse); d <= jmin (maxLag, best + coarse); ++d)
+            if (const double v = score (d); v > bestScore)
+            {
+                bestScore = v;
+                best = d;
+            }
+        if (bestScore <= 0.0)
+            return false;   // rien de ressemblant (silence...)
+
+        if (auto* p = processor.apvts.getParameter (processor.pid (ids::offset)))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (best / rate * 1000.0)));
+            p->endChangeGesture();
+        }
+        processor.updateLatency();
+        repaint();
+        return true;
     }
 
     void EnvelopeView::paintOtherWave (Graphics& g, const Geometry& geo, float scale) const
@@ -955,6 +1041,8 @@ namespace dovaky::sampler
         const float* maxs = nullptr;
         size_t count = 0;
         double perHeard = 1.0;   // valeurs par echantillon entendu
+        // Le son edite joue a son Offset apres la note : son temps h correspond au temps h + Offset de la reference
+        double shift = processor.offsetMs (processor.getEditLayer()) * 0.001 * geo.rate;
         float peak = 0.0f;
         Colour colour;
         if (sidechain)
@@ -988,7 +1076,8 @@ namespace dovaky::sampler
             const auto& wave = renderedLayer (other, geo);
             mins = maxs = wave.data();
             count = wave.size();
-            peak = layerWavePeak;
+            peak = layerWaves[(size_t) other].peak;
+            shift -= processor.offsetMs (other) * 0.001 * geo.rate;
             colour = processor.getLayerColour (other).interpolatedWith (Colours::white, 0.35f);
         }
         if (count == 0 || peak < 1.0e-5f)
@@ -1025,7 +1114,7 @@ namespace dovaky::sampler
         {
             const float x = area.getX() + (float) c * w;
             const double h1 = geo.heardAt (x + w);
-            const double from = jmax (0.0, h0) * perHeard, to = jmax (0.0, h1) * perHeard;
+            const double from = jmax (0.0, h0 + shift) * perHeard, to = jmax (0.0, h1 + shift) * perHeard;
             h0 = h1;
             if (to <= 0.0)
             {
@@ -1577,7 +1666,8 @@ namespace dovaky::sampler
         for (auto* b : { &oneShot, &gate, &mono, &poly })
             b->setColour (TextButton::buttonColourId, Colours::transparentBlack);
 
-        // Sous la courbe : la forme d'onde du son edite seule, ou avec l'autre son (tel qu'on l'entend), ou avec le sidechain
+        // Sous la courbe : la forme d'onde du son edite, plus (en contour) l'autre son ou le sidechain ; un clic sur
+        // le bouton allume revient au son seul
         auto setupWave = [this] (TextButton& b, const String& tip, SamplerProcessor::WaveSource source)
         {
             b.setTooltip (tip);
@@ -1585,18 +1675,28 @@ namespace dovaky::sampler
             b.setColour (TextButton::textColourOnId, Colours::black);
             b.onClick = [this, source]
             {
-                processor.setWaveSource (source);
+                processor.setWaveSource (envelope.shownWave() == source ? SamplerProcessor::WaveSource::own : source);
                 refreshControls();
                 envelope.repaint();
             };
             addAndMakeVisible (b);
         };
-        setupWave (waveOwn, fr ("Only the waveform of the edited sound"), SamplerProcessor::WaveSource::own);
-        setupWave (waveLayer, fr ("Adds the other sound (A or B) as you hear it, outlined over the waveform"),
+        setupWave (waveLayer, fr ("Shows the other sound (A or B) as you hear it, outlined over the waveform (click again: off)"),
                    SamplerProcessor::WaveSource::otherLayer);
-        setupWave (waveSidechain, fr ("Adds the sidechain input, outlined over the waveform, from the start of the last note "
-                                      "(to shape this sound around another track, a kick…)"),
+        setupWave (waveSidechain, fr ("Shows the sidechain input, outlined over the waveform, from the start of the last note "
+                                      "(to shape this sound around another track, a kick…; click again: off)"),
                    SamplerProcessor::WaveSource::sidechain);
+        alignButton.setTooltip (fr ("Puts this sound in phase with the sound shown (B / A or SC): moves it (Offset) to where "
+                                    "they match best, from -50 to +50 ms. Ahead of the note: the plugin reports a latency "
+                                    "that the host compensates"));
+        alignButton.setColour (TextButton::buttonColourId, Colours::white.withAlpha (0.06f));
+        alignButton.onClick = [this]
+        {
+            if (! envelope.alignPhase())
+                alignButton.setTooltip (fr ("Nothing to align with: play a note with the sidechain, or give the other sound a sample"));
+            refreshControls();
+        };
+        addAndMakeVisible (alignButton);
         waveLabel.setText ("Wave", dontSendNotification);
         waveLabel.setJustificationType (Justification::centred);
         waveLabel.setFont (FontOptions (10.0f));
@@ -1610,6 +1710,8 @@ namespace dovaky::sampler
         addKnob (ids::ampTime, "Time", "Stretches the volume envelope: x2 = twice as slow, x0.5 = twice as fast");
         addKnob (ids::pitchMix, "Mix", "How much of the pitch envelope you hear (negative: upside down)");
         addKnob (ids::pitchTimeScale, "Time", "Stretches the pitch envelope: x2 = twice as slow, x0.5 = twice as fast");
+        addKnob (ids::offset, "Offset", "Moves this sound later (+) or earlier (-) than the note, up to 50 ms (Align sets it). "
+                                        "Earlier: the plugin reports a latency that the host compensates");
         addKnob (ids::transpose, "Transpose", "Semitones");
         addKnob (ids::fine, "Fine", "Cents");
         addKnob (ids::volume, "Volume", "Volume (dB)");
@@ -1756,6 +1858,7 @@ namespace dovaky::sampler
         k.attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (processor.apvts, processor.pid (id), k.slider);
         const String key (id);
         k.slider.setTextValueSuffix (key == ids::start || key == ids::lengthMs || key == ids::release || key == ids::glide ? " ms"
+                                     : key == ids::offset ? " ms"
                                      : key == ids::velocity || key == ids::ampMix || key == ids::pitchMix ? " %"
                                      : key == ids::hpfRes || key == ids::lpfRes || key == ids::keyTrack || key == ids::noise || key == ids::noiseBass ? " %"
                                      : key == ids::volume || key == ids::tonalLevel || key == ids::tonalLow || key == ids::tonalMid
@@ -1844,7 +1947,6 @@ namespace dovaky::sampler
             b->setColour (TextButton::buttonOnColourId, colour);
         for (auto& b : lengthButtons)
             b.setColour (TextButton::buttonOnColourId, colour);
-        waveOwn.setColour (TextButton::buttonOnColourId, colour);
         waveLayer.setColour (TextButton::buttonOnColourId, processor.getLayerColour (1 - processor.getEditLayer()));
         waveSidechain.setColour (TextButton::buttonOnColourId, colours::text);
         category.setColour (ComboBox::textColourId, colour);
@@ -1938,12 +2040,11 @@ namespace dovaky::sampler
     {
         const auto s = processor.currentSettings();
         {
-            // Les boutons portent les noms des sons : en editant B, « B », « +A », « +SC »
+            // Le bouton du layer porte le nom de l'autre son : « B » en editant A, « A » en editant B
             const auto shown = envelope.shownWave();
             const int edited = processor.getEditLayer();
-            waveOwn.setButtonText (edited == 0 ? "A" : "B");
-            waveLayer.setButtonText (edited == 0 ? "+B" : "+A");
-            waveOwn.setToggleState (shown == SamplerProcessor::WaveSource::own, dontSendNotification);
+            waveLayer.setButtonText (edited == 0 ? "B" : "A");
+            alignButton.setEnabled (shown != SamplerProcessor::WaveSource::own);
             waveLayer.setToggleState (shown == SamplerProcessor::WaveSource::otherLayer, dontSendNotification);
             waveSidechain.setToggleState (shown == SamplerProcessor::WaveSource::sidechain, dontSendNotification);
             waveLayer.setEnabled (processor.getLayerPlayedSample (1 - edited) != nullptr);
@@ -2267,16 +2368,20 @@ namespace dovaky::sampler
         const int split = curveBlock.getRight() - playWidth;
         separator = { split, row.getY() + 6, 1, row.getHeight() - 12 };
         {
-            // Le choix de la forme d'onde, colle a droite de ces reglages
-            constexpr int waveWidth = 108, trackHeight = 28;
-            auto wave = Rectangle<int> (split - 14 - waveWidth, row.getY(), waveWidth, row.getHeight());
+            // Colles a droite de ces reglages : Offset, la forme d'onde ajoutee (B / A ou SC), Align
+            constexpr int offsetWidth = 52, waveWidth = 72, alignWidth = 52, trackHeight = 28, gapA = 4, gapB = 6;
+            constexpr int groupWidth = offsetWidth + gapA + waveWidth + gapB + alignWidth;
+            auto group = Rectangle<int> (split - 8 - groupWidth, row.getY(), groupWidth, row.getHeight());
+            placeKnob (ids::offset, group.removeFromLeft (offsetWidth));
+            group.removeFromLeft (gapA);
+            auto wave = group.removeFromLeft (waveWidth);
             waveLabel.setBounds (wave.removeFromTop (13));
             waveTrack = wave.withSizeKeepingCentre (waveWidth, trackHeight).withY (wave.getY() + 6);
             auto inner = waveTrack.reduced (2);
-            const int each = inner.getWidth() / 3;
-            waveOwn.setBounds (inner.removeFromLeft (each));
-            waveLayer.setBounds (inner.removeFromLeft (each));
+            waveLayer.setBounds (inner.removeFromLeft (inner.getWidth() / 2));
             waveSidechain.setBounds (inner);
+            group.removeFromLeft (gapB);
+            alignButton.setBounds (group.withHeight (trackHeight).withY (waveTrack.getY()));
         }
         auto right = Rectangle<int> (split + 1, row.getY(), curveBlock.getRight() - 10 - split - 1, row.getHeight());
         const int w = (right.getWidth() - 13) / 4;
