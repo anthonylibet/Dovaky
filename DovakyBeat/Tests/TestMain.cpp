@@ -4015,6 +4015,88 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (g.timeScale, 0.5, 1.0e-3);
         }
 
+        beginTest ("Forme d'onde sous la courbe : A, B ou sidechain");
+        {
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (wav));
+            using Wave = SamplerProcessor::WaveSource;
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            expect (view.shownWave() == Wave::own, "par defaut : le son edite");
+            p.setWaveSource (Wave::otherLayer);
+            expect (view.shownWave() == Wave::own, "B sans son : on garde A");
+            p.setWaveSource (Wave::sidechain);
+            expect (view.shownWave() == Wave::sidechain);
+            expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin sans sidechain branche");
+
+            // Sidechain : coupe par defaut ; branche, il est enregistre a partir de la note
+            expect (! p.isSidechainConnected());
+            expect (p.getBusCount (true) == 1 && ! p.getBus (true, 0)->isEnabled());
+            expect (p.enableAllBuses());
+            p.prepareToPlay (48000.0, 512);
+            std::vector<float> mins, maxs;
+            double binsPerSecond = 0.0;
+            expect (! p.readSidechain (mins, maxs, binsPerSecond), "pas encore de note");
+            juce::AudioBuffer<float> buffer (2, 512);
+            juce::MidiBuffer midi;
+            auto block = [&] (float level, int noteAt)
+            {
+                for (int c = 0; c < 2; ++c)
+                    buffer.clear (c, 0, 512);
+                for (int i = 0; i < 512; ++i)
+                    for (int c = 0; c < 2; ++c)
+                        buffer.setSample (c, i, (i % 2 == 0 ? level : -level));
+                midi.clear();
+                if (noteAt >= 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), noteAt);
+                p.processBlock (buffer, midi);
+            };
+            block (0.5f, -1);
+            expect (p.isSidechainConnected());
+            expect (! p.readSidechain (mins, maxs, binsPerSecond), "le sidechain n'est enregistre qu'a partir d'une note");
+            block (0.5f, 128);
+            expect (p.readSidechain (mins, maxs, binsPerSecond));
+            expectEquals ((int) mins.size(), (512 - 128) / SamplerProcessor::sidechainBinSamples, "depuis la note");
+            expectWithinAbsoluteError (binsPerSecond, 48000.0 / SamplerProcessor::sidechainBinSamples, 1.0e-9);
+            expectWithinAbsoluteError (maxs[0], 0.5f, 1.0e-6f);
+            expectWithinAbsoluteError (mins[0], -0.5f, 1.0e-6f);
+            block (0.25f, -1);
+            expect (p.readSidechain (mins, maxs, binsPerSecond));
+            expectEquals ((int) mins.size(), (1024 - 128) / SamplerProcessor::sidechainBinSamples, "la suite s'ajoute");
+            expectWithinAbsoluteError (maxs.back(), 0.25f, 1.0e-6f);
+            block (0.1f, 0);
+            expect (p.readSidechain (mins, maxs, binsPerSecond));
+            expectEquals ((int) mins.size(), 512 / SamplerProcessor::sidechainBinSamples, "une nouvelle note repart de zero");
+            expectWithinAbsoluteError (maxs[0], 0.1f, 1.0e-6f);
+            expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin du sidechain");
+            p.releaseResources();
+
+            // L'autre son : joue par le moteur (tel qu'on l'entend), a la place de la forme d'onde de A
+            p.setEditLayer (1);
+            expect (p.loadLibrarySample (wav));
+            p.setEditLayer (0);
+            p.setWaveSource (Wave::otherLayer);
+            expect (view.shownWave() == Wave::otherLayer);
+            const auto g = view.computeGeometry();
+            const auto& b = view.renderedLayer (1, g);
+            expectGreaterThan ((int) b.size(), 0);
+            float loud = 0.0f;
+            for (float v : b)
+                loud = juce::jmax (loud, std::abs (v));
+            expectGreaterThan (loud, 0.01f, "B s'entend");
+            const auto before = b.size();
+            auto* volume = p.apvts.getParameter ("b_volume");
+            volume->setValueNotifyingHost (volume->convertTo0to1 (-12.0f));
+            float quieter = 0.0f;
+            for (float v : view.renderedLayer (1, g))
+                quieter = juce::jmax (quieter, std::abs (v));
+            expectWithinAbsoluteError (quieter / loud, juce::Decibels::decibelsToGain (-12.0f), 0.02f, "rejoue quand un reglage de B change");
+            expect (view.renderedLayer (1, g).size() == before);
+            expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin de B");
+            p.setEditLayer (1);
+            expect (view.shownWave() == Wave::otherLayer, "en editant B : l'autre son, c'est A");
+        }
+
         beginTest ("Enveloppe reglee directement sur la courbe");
         {
             SamplerProcessor p;
@@ -4846,8 +4928,9 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
 }
 
 /** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee.
-    --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur). */
-static int snapshotSampler (const juce::File& png, bool pitchView = false)
+    --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur).
+    --snapshot-sampler-wave : la forme d'onde de B sous l'enveloppe de A. */
+static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
@@ -4931,6 +5014,8 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false)
         if (auto* param = proc.apvts.getParameter (sampler::ids::layer))
             param->setValueNotifyingHost (1.0f);
         proc.setShownSection (sampler::SamplerProcessor::partsSection);   // une section ouverte (les autres : onglets)
+        if (otherWave)
+            proc.setWaveSource (sampler::SamplerProcessor::WaveSource::otherLayer);
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
@@ -4961,8 +5046,8 @@ int main (int argc, char** argv)
         mode = mode.upToLastOccurrenceOf ("-classic", false, false);
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
-        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch")
-            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch");
+        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave")
+            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch", mode == "--snapshot-sampler-wave");
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

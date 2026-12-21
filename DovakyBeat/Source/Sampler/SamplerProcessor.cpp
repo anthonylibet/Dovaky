@@ -151,7 +151,8 @@ namespace dovaky::sampler
     }
 
     SamplerProcessor::SamplerProcessor()
-        : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+        : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
           apvts (*this, nullptr, "Params", createLayout())
     {
         formats.registerBasicFormats();
@@ -412,11 +413,18 @@ namespace dovaky::sampler
     bool SamplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     {
         const auto out = layouts.getMainOutputChannelSet();
-        return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+        if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono())
+            return false;
+        // Le sidechain (pour l'affichage) : absent, coupe, mono ou stereo
+        const auto in = layouts.inputBuses.isEmpty() ? juce::AudioChannelSet::disabled() : layouts.inputBuses.getReference (0);
+        return in.isDisabled() || in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
     }
 
-    void SamplerProcessor::prepareToPlay (double sampleRate, int)
+    void SamplerProcessor::prepareToPlay (double sampleRate, int maximumBlock)
     {
+        sidechainCopy.setSize (2, juce::jmax (maximumBlock, 4096));
+        sidechainRate = sampleRate;
+        sidechainWritten = -1;
         for (auto& layer : layers)
         {
             layer.engine.setSampleRate (sampleRate);
@@ -592,6 +600,18 @@ namespace dovaky::sampler
     void SamplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
     {
         juce::ScopedNoDenormals noDenormals;
+        // Le sidechain partage les canaux de la sortie : le garder avant de les effacer
+        int sidechainChannels = 0;
+        if (getBusCount (true) > 0 && getBus (true, 0)->isEnabled())
+        {
+            const auto in = getBusBuffer (buffer, true, 0);
+            sidechainChannels = juce::jmin (in.getNumChannels(), sidechainCopy.getNumChannels());
+            const int n = juce::jmin (in.getNumSamples(), sidechainCopy.getNumSamples());
+            for (int c = 0; c < sidechainChannels; ++c)
+                sidechainCopy.copyFrom (c, 0, in, c, 0, n);
+        }
+        sidechainConnected = sidechainChannels > 0;
+        int sidechainNoteAt = -1;   // derniere note du bloc : l'enregistrement repart de la
         buffer.clear();
         if (auto* head = getPlayHead())
             if (auto pos = head->getPosition())
@@ -621,8 +641,9 @@ namespace dovaky::sampler
         const double tempo = bpm.load();
         const int numSamples = buffer.getNumSamples();
 
-        auto noteOn = [&] (int note, float velocity)
+        auto noteOn = [&] (int note, float velocity, int at)
         {
+            sidechainNoteAt = at;
             for (int i = 0; i < playing; ++i)
                 layers[(size_t) i].engine.noteOn (note, velocity, current[(size_t) i], s[(size_t) i], tempo);
         };
@@ -642,7 +663,7 @@ namespace dovaky::sampler
         {
             if (previewNoteOn >= 0)
                 noteOff (previewNoteOn);
-            noteOn (note, 1.0f);
+            noteOn (note, 1.0f, 0);
             previewNoteOn = note;
             previewLeft = (int) (rate * 0.4);
         }
@@ -656,7 +677,7 @@ namespace dovaky::sampler
             render (done, at - done);
             done = at;
             if (m.isNoteOn())
-                noteOn (m.getNoteNumber(), m.getFloatVelocity());
+                noteOn (m.getNoteNumber(), m.getFloatVelocity(), at);
             else if (m.isNoteOff())
                 noteOff (m.getNoteNumber());
             else if (m.isAllNotesOff() || m.isAllSoundOff())
@@ -664,6 +685,27 @@ namespace dovaky::sampler
                     layer.engine.allNotesOff();
         }
         render (done, numSamples - done);
+
+        if (sidechainChannels > 0)
+        {
+            if (sidechainNoteAt >= 0)
+            {
+                sidechainWritten = 0;
+                binFill = 0;
+            }
+            const int from = juce::jmax (0, sidechainNoteAt);
+            const int n = juce::jmin (numSamples, sidechainCopy.getNumSamples());
+            if (sidechainWritten.load() >= 0 && n > from)
+            {
+                // en mono : la moyenne des canaux
+                if (sidechainChannels > 1)
+                {
+                    sidechainCopy.addFrom (0, from, sidechainCopy, 1, from, n - from);
+                    sidechainCopy.applyGain (0, from, n - from, 0.5f);
+                }
+                captureSidechain (sidechainCopy, from, n - from);
+            }
+        }
 
         if (previewNoteOn >= 0 && (previewLeft -= numSamples) <= 0)
         {
@@ -678,6 +720,47 @@ namespace dovaky::sampler
             for (size_t i = 0; i < layer.positions.size(); ++i)
                 layer.positions[i] = i < positionsNow.size() ? positionsNow[i] : -1.0;
         }
+    }
+
+    void SamplerProcessor::captureSidechain (const juce::AudioBuffer<float>& input, int from, int count)
+    {
+        int written = sidechainWritten.load();
+        const auto* data = input.getReadPointer (0);
+        for (int i = from; i < from + count && written < sidechainBins; ++i)
+        {
+            const float v = data[i];
+            binMin = binFill == 0 ? v : juce::jmin (binMin, v);
+            binMax = binFill == 0 ? v : juce::jmax (binMax, v);
+            if (++binFill == sidechainBinSamples)
+            {
+                sidechainMin[(size_t) written].store (binMin, std::memory_order_relaxed);
+                sidechainMax[(size_t) written].store (binMax, std::memory_order_relaxed);
+                ++written;
+                binFill = 0;
+            }
+        }
+        sidechainWritten.store (written, std::memory_order_release);
+    }
+
+    bool SamplerProcessor::readSidechain (std::vector<float>& mins, std::vector<float>& maxs, double& binsPerSecond) const
+    {
+        const int written = sidechainWritten.load (std::memory_order_acquire);
+        binsPerSecond = sidechainRate.load() / sidechainBinSamples;
+        mins.resize ((size_t) juce::jmax (0, written));
+        maxs.resize (mins.size());
+        for (size_t i = 0; i < mins.size(); ++i)
+        {
+            mins[i] = sidechainMin[i].load (std::memory_order_relaxed);
+            maxs[i] = sidechainMax[i].load (std::memory_order_relaxed);
+        }
+        return written >= 0;
+    }
+
+    SampleData::Ptr SamplerProcessor::getLayerPlayedSample (int layer) const
+    {
+        const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
+        const juce::SpinLock::ScopedLockType sl (sampleLock);
+        return l.played != nullptr ? l.played : l.sample;
     }
 
     std::vector<double> SamplerProcessor::playPositions() const

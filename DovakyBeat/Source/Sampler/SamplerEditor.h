@@ -119,6 +119,11 @@ namespace dovaky::sampler
         bool isPitchView() const { return pitchView; }
         std::function<void()> onViewChanged;      // Amp <-> Pitch : l'editeur montre les reglages de cette enveloppe
         std::function<void()> onEnvelopeChanged;  // l'enveloppe affichee a change
+        /** La forme d'onde dessinee : celle du son edite, de l'autre son (s'il en a un) ou du sidechain. */
+        SamplerProcessor::WaveSource shownWave() const;
+        /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
+            que ses reglages ne changent pas). */
+        const std::vector<float>& renderedLayer (int layer, const Geometry&) const;
         /** Hauteur du sample (calculee une fois par son). */
         const std::vector<PitchPoint>& pitchTrack() const;
 
@@ -137,6 +142,9 @@ namespace dovaky::sampler
         void updatePeaks (const SampleData&, double from, double length, int columns) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
+        /** La forme d'onde de l'autre son (tel qu'on l'entend) ou du sidechain, a la place de celle du son edite. */
+        void paintOtherWave (juce::Graphics&, const Geometry&, float scale) const;
+
         void paintEnvelopeHandles (juce::Graphics&, const Geometry&) const;
         void paintDot (juce::Graphics&, juce::Point<float>, juce::Colour, bool big) const;
         void paintPoint (juce::Graphics&, juce::Point<float>, Envelope::Type, bool big) const;
@@ -153,6 +161,10 @@ namespace dovaky::sampler
         mutable Voice voice;                 // la note racine, configuree comme le moteur
         mutable Voice drawnVoice;            // pareil, sans le Mix des enveloppes : la ligne passe par les points
         mutable Peaks peaks;
+        mutable std::vector<float> layerWave, sidechainMins, sidechainMaxs;
+        mutable juce::String layerWaveKey;
+        mutable bool layerWaveComplete = false;
+        mutable float layerWavePeak = 0.0f;
         Handle hover, dragging;
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
@@ -280,6 +292,8 @@ namespace dovaky::sampler
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
+        juce::TextButton waveA { "A" }, waveB { "B" }, waveSidechain { "SC" };   // la forme d'onde sous la courbe
+        juce::Label waveLabel;
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
         std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)
@@ -291,6 +305,7 @@ namespace dovaky::sampler
         // Ce que paint() dessine sous les composants (calcule dans resized)
         juce::Rectangle<int> curveBlock, tabsBlock, playBlock, selectedTab, separator, innerSeparator, curveLine, tabLine;
         std::array<juce::Rectangle<int>, 3> playTracks;          // fonds des trois selecteurs (duree, jeu, voix)
+        juce::Rectangle<int> waveTrack;                          // fond du selecteur de forme d'onde
         std::array<juce::Rectangle<int>, 3> filterIcons;         // low cut, high cut, key tracking
         std::array<juce::Rectangle<int>, 2> partTitles;          // "TONAL" et "NOISE" au-dessus de leurs reglages
         bool dragHover = false;

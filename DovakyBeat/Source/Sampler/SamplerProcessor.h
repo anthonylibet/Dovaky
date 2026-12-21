@@ -225,6 +225,19 @@ namespace dovaky::sampler
         SeparatedParts getParts() const;
         double getBpm() const { return bpm.load(); }
         void previewNote (int note) { previewRequest = note; }
+
+        // ---- forme d'onde affichee sous les enveloppes : celle du son edite, de l'autre son, ou du sidechain
+        enum class WaveSource { own, otherLayer, sidechain };
+        WaveSource getWaveSource() const { return waveSource; }
+        void setWaveSource (WaveSource w) { waveSource = w; }
+        /** Le sample joue par ce son (A ou B), nullptr s'il n'en a pas. */
+        SampleData::Ptr getLayerPlayedSample (int layer) const;
+        /** L'entree sidechain est branchee (l'hote l'a activee). */
+        bool isSidechainConnected() const { return sidechainConnected.load(); }
+        /** L'audio du sidechain depuis la derniere note jouee : min / max par tranche de sidechainBinSamples
+            echantillons (binsPerSecond tranches par seconde) ; false si aucune note n'a encore ete enregistree. */
+        bool readSidechain (std::vector<float>& mins, std::vector<float>& maxs, double& binsPerSecond) const;
+        static constexpr int sidechainBinSamples = 32, sidechainBins = 1 << 17;
         /** Positions de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
         std::vector<double> playPositions() const;
 
@@ -307,6 +320,18 @@ namespace dovaky::sampler
         juce::String status;
 
         std::atomic<double> bpm { 120.0 };
+
+        // Sidechain : enregistre (en min / max) a partir de chaque note, pour l'affichage
+        void captureSidechain (const juce::AudioBuffer<float>& input, int from, int count);
+        WaveSource waveSource = WaveSource::own;
+        std::atomic<bool> sidechainConnected { false };
+        std::unique_ptr<std::atomic<float>[]> sidechainMin { new std::atomic<float>[(size_t) sidechainBins] },
+                                              sidechainMax { new std::atomic<float>[(size_t) sidechainBins] };
+        std::atomic<int> sidechainWritten { -1 };   // tranches pretes ; -1 : pas encore de note
+        std::atomic<double> sidechainRate { 44100.0 };
+        float binMin = 0.0f, binMax = 0.0f;
+        int binFill = 0;
+        juce::AudioBuffer<float> sidechainCopy;     // l'entree du bloc (le buffer est ensuite efface pour la sortie)
         std::atomic<int> previewRequest { -1 };
         int previewNoteOn = -1, previewLeft = 0;
         bool stateRestored = false;
