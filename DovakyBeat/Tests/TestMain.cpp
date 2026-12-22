@@ -4228,6 +4228,46 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (played.last().value, 0.8f, 1.0e-6f);
         }
 
+        beginTest ("Forme d'onde : on voit les cycles (une sinus monte puis descend)");
+        {
+            const auto file = dir.getChildFile ("Cycles.wav");
+            {
+                // 20 cycles : une vingtaine de pixels chacun dans la vue
+                juce::AudioBuffer<float> b (2, 19200);
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                        b.setSample (ch, i, 0.8f * (float) std::sin (juce::MathConstants<double>::twoPi * 50.0 * i / 48000.0));
+                writeWav (file, b, 48000.0);
+            }
+            SamplerProcessor p;
+            expect (p.loadSampleFile (file));
+            p.setZeroSnap (false);
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            auto look = [&]
+            {
+                const auto g = view.computeGeometry();
+                const auto image = view.createComponentSnapshot (view.getLocalBounds());
+                // Au sommet d'un cycle, la couleur du son est au-dessus du zero et pas en dessous ; au creux, l'inverse
+                auto lit = [&] (double seconds, float level)
+                {
+                    const auto c = image.getPixelAt (juce::roundToInt (g.xForHeard (seconds * g.rate)), juce::roundToInt (g.area.getCentreY() - level * 0.5f * g.area.getHeight()));
+                    return c.getSaturation() > 0.3f && c.getBrightness() > 0.35f;
+                };
+                int good = 0;
+                for (int k = 4; k < 12; ++k)
+                {
+                    good += lit (k * 0.02 + 0.005, 0.5f) && ! lit (k * 0.02 + 0.005, -0.5f) ? 1 : 0;
+                    good += lit (k * 0.02 + 0.015, -0.5f) && ! lit (k * 0.02 + 0.015, 0.5f) ? 1 : 0;
+                }
+                return good;
+            };
+            expectEquals (look(), 16, "vue d'ensemble");
+            view.zoomBy (1.6, 200.0f);
+            expect (view.isZoomed());
+            view.zoomToFit();
+        }
+
         beginTest ("Vue Pitch : la hauteur se calcule a la demande, les notes restent en place");
         {
             SamplerProcessor p;
@@ -5097,9 +5137,16 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, 7.3f, 0.01f, "Grid ne touche pas a la hauteur");
             expectEquals (p.getEnvelope (Env::pitch)[0].ms, 0.0, "hauteur : le premier point reste au debut de la note");
             view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch + 7.3f) }, false, true);
+            expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, 7.0f, 1.0e-4f, "Cmd : un demi-ton entier");
+            view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch - 2.6f) }, false, true);
+            expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, -3.0f, 1.0e-4f);
             {
-                const float note = g.basePitch + p.getEnvelope (Env::pitch)[0].value;
-                expectWithinAbsoluteError (note, std::round (g.basePitch + 7.3f), 1.0e-3f, "Cmd : pile sur une note");
+                // Pareil quand le son n'est pas accorde (Fine) : l'ecart reste entier
+                setParam (p, ids::fine, 37.0f);
+                const auto detuned = view.computeGeometry();
+                view.dragHandleTo (Handle::point (0), { 200.0f, detuned.yForNote (detuned.basePitch + 5.2f) }, false, true);
+                expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, 5.0f, 1.0e-4f, "Cmd : entier meme avec Fine");
+                setParam (p, ids::fine, 0.0f);
             }
             g = view.computeGeometry();
             view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch + 7.3f) });
@@ -5359,6 +5406,27 @@ struct SamplerTests : public juce::UnitTest
             const double flat = energy (play (s, tone1k, n), 4800, n);
             s.lpfResonance = 0.8f;
             expect (db (energy (play (s, tone1k, n), 4800, n), flat) > 12.0, "la resonance accentue la coupure");
+
+            // Pente : 12, 24, 36, 48 dB par octave ; toujours -3 dB a la coupure et plat avant
+            for (bool isHigh : { false, true })
+                for (int slope = 0; slope < Settings::numSlopes; ++slope)
+                {
+                    const juce::String what = juce::String (isHigh ? "low cut " : "high cut ") + juce::String (12 * (slope + 1)) + " dB";
+                    s = Settings();
+                    (isHigh ? s.hpfHz : s.lpfHz) = 1000.0f;
+                    (isHigh ? s.hpfSlope : s.lpfSlope) = slope;
+                    auto gainAt = [&] (double hz)
+                    {
+                        const auto tone = sine (hz, n);
+                        return db (energy (play (s, tone, n), 9600, n), energy (play (Settings(), tone, n), 9600, n));
+                    };
+                    expectWithinAbsoluteError (gainAt (1000.0), -3.0, 0.1, what + " : la coupure");
+                    expectWithinAbsoluteError (gainAt (isHigh ? 8000.0 : 125.0), 0.0, 0.1, what + " : le reste passe");
+                    const double octave = isHigh ? gainAt (500.0) - gainAt (250.0) : gainAt (2000.0) - gainAt (4000.0);
+                    expectWithinAbsoluteError (octave, 12.0 * (slope + 1), 1.5, what + " : par octave");
+                    (isHigh ? s.hpfResonance : s.lpfResonance) = 1.0f;
+                    expectWithinAbsoluteError (gainAt (1000.0), 26.0, 0.5, what + " : la meme resonance");
+                }
         }
 
         beginTest ("Bruit : suit l'amplitude du son, part des basses, avant ou apres le filtre");
@@ -5578,6 +5646,19 @@ struct SamplerTests : public juce::UnitTest
             setRaw (ids::filterOn, 1.0f);
             setRaw (ids::noiseOn, 1.0f);
             expect (p.currentSettings().hpfOn(), "rallume : le meme filtre");
+            // La pente : 12 dB par defaut, gardee dans le projet, propre a A et a B
+            expectEquals (p.currentSettings().hpfSlope + p.currentSettings().lpfSlope, 0);
+            setRaw (ids::lpfSlope, 3.0f);
+            setRaw ("b_hpslope", 2.0f);
+            {
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved);
+                SamplerProcessor r;
+                r.setStateInformation (saved.getData(), (int) saved.getSize());
+                expectEquals (r.settingsFor (0).lpfSlope, 3);
+                expectEquals (r.settingsFor (0).hpfSlope, 0);
+                expectEquals (r.settingsFor (1).hpfSlope, 2);
+            }
             setRaw (ids::hpf, Settings::minFilterHz);
             setRaw (ids::noise, 0.0f);
             expect (! q.canUndo(), "un projet ouvert : rien a annuler");

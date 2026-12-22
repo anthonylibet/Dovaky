@@ -57,6 +57,8 @@ namespace dovaky::sampler
         inline constexpr const char* hpfRes = "hpres";         // %
         inline constexpr const char* lpf = "lpf";              // Hz, 20000 : pas de filtre
         inline constexpr const char* lpfRes = "lpres";
+        inline constexpr const char* hpfSlope = "hpslope";     // 0..3 : 12, 24, 36, 48 dB / octave
+        inline constexpr const char* lpfSlope = "lpslope";
         inline constexpr const char* keyTrack = "keytrack";    // %
         inline constexpr const char* filterOn = "filteron";    // le filtre allume (sinon : aucun filtre, reglages gardes)
         // Bruit qui suit l'amplitude du son

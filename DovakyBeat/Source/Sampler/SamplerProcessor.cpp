@@ -131,6 +131,9 @@ namespace dovaky::sampler
             addFloat (ids::hpfRes, "Low cut resonance", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
             addFloat (ids::lpf, "High cut", frequencyRange(), Settings::maxFilterHz, hz (false));
             addFloat (ids::lpfRes, "High cut resonance", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
+            const StringArray slopes { "12 dB", "24 dB", "36 dB", "48 dB" };
+            layout.add (std::make_unique<AudioParameterChoice> (pid (ids::hpfSlope), prefix + "Low cut slope", slopes, 0));
+            layout.add (std::make_unique<AudioParameterChoice> (pid (ids::lpfSlope), prefix + "High cut slope", slopes, 0));
             addFloat (ids::keyTrack, "Key tracking", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pc);
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::filterOn), prefix + "Filter on", false));
 
@@ -556,6 +559,8 @@ namespace dovaky::sampler
         s.hpfResonance = value (ids::hpfRes) / 100.0f;
         s.lpfHz = value (ids::lpf);
         s.lpfResonance = value (ids::lpfRes) / 100.0f;
+        s.hpfSlope = juce::roundToInt (value (ids::hpfSlope));
+        s.lpfSlope = juce::roundToInt (value (ids::lpfSlope));
         s.keyTrack = value (ids::keyTrack) / 100.0f;
         s.noiseLevel = value (ids::noise) / 100.0f;
         s.noiseColour = value (ids::noiseColour) / 100.0f;

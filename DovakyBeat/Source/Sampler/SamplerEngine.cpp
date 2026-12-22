@@ -345,12 +345,25 @@ namespace dovaky::sampler
     }
 
     // ---------------------------------------------------------------- voix
-    void StateVariableFilter::setup (double cutoffHz, float resonance, double sampleRate, bool isHighPass)
+    void SlopeFilter::setup (double cutoffHz, float resonance, int slope, double sampleRate, bool isHighPass)
+    {
+        const int wanted = juce::jlimit (0, Settings::numSlopes - 1, slope) + 1;
+        for (int i = count; i < wanted; ++i)
+            stages[(size_t) i].reset();
+        count = wanted;
+        // La resonance se partage entre les etages : la meme bosse a la coupure (jusqu'a +26 dB), quelle que soit la pente
+        const double boost = std::pow (20.0 / 0.70710678, (double) juce::jlimit (0.0f, 1.0f, resonance) / count);
+        for (int i = 0; i < count; ++i)
+        {
+            const double butterworth = 0.5 / std::cos (juce::MathConstants<double>::pi * (2 * i + 1) / (4.0 * count));
+            stages[(size_t) i].setup (cutoffHz, butterworth * boost, sampleRate, isHighPass);
+        }
+    }
+
+    void StateVariableFilter::setup (double cutoffHz, double q, double sampleRate, bool isHighPass)
     {
         const double fc = juce::jlimit (10.0, sampleRate * 0.45, cutoffHz);
         const double g = std::tan (juce::MathConstants<double>::pi * fc / sampleRate);
-        // Resonance 0 : Q de Butterworth (0,707) ; 1 : Q de 20, sans auto-oscillation
-        const double q = 0.70710678 * std::pow (20.0 / 0.70710678, (double) juce::jlimit (0.0f, 1.0f, resonance));
         const double kk = 1.0 / q;
         const double b1 = 1.0 / (1.0 + g * (g + kk));
         a1 = (float) b1;
@@ -670,9 +683,9 @@ namespace dovaky::sampler
         v.hpfOn = s.hpfOn();
         v.lpfOn = s.lpfOn();
         if (v.hpfOn)
-            v.hpf.setup (trackedCutoff (s.hpfHz, v.note, s, outputRate), s.hpfResonance, outputRate, true);
+            v.hpf.setup (trackedCutoff (s.hpfHz, v.note, s, outputRate), s.hpfResonance, s.hpfSlope, outputRate, true);
         if (v.lpfOn)
-            v.lpf.setup (trackedCutoff (s.lpfHz, v.note, s, outputRate), s.lpfResonance, outputRate, false);
+            v.lpf.setup (trackedCutoff (s.lpfHz, v.note, s, outputRate), s.lpfResonance, s.lpfSlope, outputRate, false);
         v.noise.setup (s, outputRate);
     }
 

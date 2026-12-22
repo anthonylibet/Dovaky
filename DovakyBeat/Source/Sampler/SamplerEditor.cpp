@@ -33,10 +33,36 @@ namespace dovaky::sampler
 
         String percentText (float v) { return String (roundToInt (v * 100.0f)) + " %"; }
 
+        /** Une forme d'onde, une colonne par pixel physique : le trait suit le son (un cycle monte puis descend) et un
+            fond leger la remplit jusqu'au zero. Tres serree, elle devient un bloc plein, comme dans un sequenceur. */
+        struct WaveTrace
+        {
+            WaveTrace (Rectangle<float> a, float columnWidth) : area (a), w (columnWidth) {}
+            void add (int column, float low, float high)   // points au-dessus du zero
+            {
+                constexpr float half = 0.6f;
+                const float x = area.getX() + (float) column * w, midY = area.getCentreY();
+                line.addWithoutMerging ({ x, midY - high - half, w, high - low + 2.0f * half });
+                const float top = jmax (0.0f, high), bottom = jmin (0.0f, low);
+                if (top - bottom > half)
+                    body.addWithoutMerging ({ x, midY - top, w, top - bottom });
+            }
+            void paint (Graphics& g, Colour fill, Colour stroke) const
+            {
+                g.setColour (fill);
+                g.fillRectList (body);
+                g.setColour (stroke);
+                g.fillRectList (line);
+            }
+            Rectangle<float> area;
+            float w;
+            RectangleList<float> line, body;
+        };
+
         String semitoneText (float v)
         {
             const bool whole = std::abs (v - std::round (v)) < 0.005f;
-            return (v > 0.0f ? "+" : "") + String (v, whole ? 0 : 2) + " st";
+            return (v > 0.0f && ! (whole && roundToInt (v) == 0) ? "+" : "") + (whole ? String (roundToInt (v)) : String (v, 2)) + " st";
         }
 
         /** Les parametres que les lignes et le release reglent (un geste chacun pour l'hote). */
@@ -568,7 +594,7 @@ namespace dovaky::sampler
                 if (! pitchView)
                     return text + percentText (pt.value) + fr ("   (Shift: grid)");
                 return text + semitoneText (pt.value) + " (" + MidiMessage::getMidiNoteName (roundToInt (computeGeometry().basePitch + pt.value), true, true, 3)
-                       + ")" + fr ("   (Cmd: on a note)");
+                       + ")" + fr ("   (Cmd: whole semitones)");
             }
             case Kind::releaseCurve:
             case Kind::attackCurve:
@@ -708,7 +734,7 @@ namespace dovaky::sampler
                         pt.ms = 0.0;   // tire de haut en bas : toujours pas d'attaque
                 }
                 const float v = valueAtY (g, p.y);
-                pt.value = onNote && pitchView ? onNearestNote (g, v) : v;
+                pt.value = onNote && pitchView ? onSemitone (v) : v;
                 setShown (env);
                 break;
             }
@@ -764,7 +790,7 @@ namespace dovaky::sampler
         const double heard = juce::jmax (0.0, g.heardAt (p.x));
         const double at = snap ? snapHeardToGrid (g, heard) : heard;
         const float v = valueAtY (g, p.y);
-        return insertPoint (g, at, onNote && pitchView ? onNearestNote (g, v) : v);
+        return insertPoint (g, at, onNote && pitchView ? onSemitone (v) : v);
     }
 
     int EnvelopeView::insertPoint (const Geometry& g, double heard, float value)
@@ -839,10 +865,9 @@ namespace dovaky::sampler
         return std::abs (curve) < 0.04f ? 0.0f : curve;   // la ligne droite s'attrape facilement
     }
 
-    float EnvelopeView::onNearestNote (const Geometry& g, float value)
+    float EnvelopeView::onSemitone (float value)
     {
-        const float note = std::round (g.basePitch + value);
-        return jlimit (-SamplerProcessor::maxPitchEnv, SamplerProcessor::maxPitchEnv, note - g.basePitch);
+        return jlimit (-SamplerProcessor::maxPitchEnv, SamplerProcessor::maxPitchEnv, std::round (value));
     }
 
     std::optional<EnvelopeView::CurveSpot> EnvelopeView::closestOnLine (const Geometry& g, Point<float> p, float from, float to) const
@@ -1109,7 +1134,7 @@ namespace dovaky::sampler
                 dragging = handle (Kind::attackCurve);
             }
             else if (const int index = spot.has_value() ? insertPoint (computeGeometry(), spot->heard, e.mods.isCommandDown() && pitchView
-                                                                           ? onNearestNote (computeGeometry(), spot->value) : spot->value)
+                                                                           ? onSemitone (spot->value) : spot->value)
                                                         : addPoint (e.position, snapsToGrid (e), e.mods.isCommandDown()); index >= 0)
             {
                 dragging = hover = Handle::point (index);
@@ -1204,11 +1229,10 @@ namespace dovaky::sampler
         const int columns = (int) peaks.edges.size() - 1;
         peaks.mins.assign ((size_t) columns, 0.0f);
         peaks.maxs.assign ((size_t) columns, 0.0f);
-        peaks.rms.assign ((size_t) columns, 0.0f);
 
         const auto& b = sample.buffer;
         const int frames = b.getNumSamples(), channels = b.getNumChannels();
-        // Vrais minimum / maximum et RMS de chaque colonne de pixels (physiques)
+        // Vrais minimum / maximum de chaque colonne de pixels (physiques), canaux melanges
         for (int c = 0; c < columns; ++c)
         {
             const double from = peaks.edges[(size_t) c], until = peaks.edges[(size_t) c + 1];
@@ -1221,21 +1245,19 @@ namespace dovaky::sampler
             if (to <= 0)
                 continue;
             const int lo0 = jmax (0, a);
-            float lo = 1.0f, hi = -1.0f;
-            double squares = 0.0;
-            for (int ch = 0; ch < channels; ++ch)
+            // (avec le premier echantillon de la colonne suivante : le trait est continu)
+            float lo = 0.0f, hi = 0.0f;
+            for (int i = lo0; i <= jmin (to, frames - 1); ++i)
             {
-                const float* d = b.getReadPointer (ch);
-                for (int i = lo0; i < to; ++i)
-                {
-                    lo = jmin (lo, d[i]);
-                    hi = jmax (hi, d[i]);
-                    squares += (double) d[i] * d[i];
-                }
+                float v = 0.0f;
+                for (int ch = 0; ch < channels; ++ch)
+                    v += b.getSample (ch, i);
+                v /= (float) channels;
+                lo = i == lo0 ? v : jmin (lo, v);
+                hi = i == lo0 ? v : jmax (hi, v);
             }
             peaks.mins[(size_t) c] = lo * peaks.displayGain;
             peaks.maxs[(size_t) c] = hi * peaks.displayGain;
-            peaks.rms[(size_t) c] = (float) std::sqrt (squares / jmax (1, (to - lo0) * channels)) * peaks.displayGain;
         }
     }
 
@@ -1507,7 +1529,7 @@ namespace dovaky::sampler
         if (sidechain)
         {
             double binsPerSecond = 1.0;
-            const bool recorded = processor.readSidechain (sidechainMins, sidechainMaxs, binsPerSecond);
+            processor.readSidechain (sidechainMins, sidechainMaxs, binsPerSecond);
             mins = sidechainMins.data();
             maxs = sidechainMaxs.data();
             count = sidechainMins.size();
@@ -1515,19 +1537,6 @@ namespace dovaky::sampler
             for (size_t i = 0; i < count; ++i)
                 peak = jmax (peak, std::abs (mins[i]), std::abs (maxs[i]));
             colour = colours::text;
-            String message;
-            if (! processor.isSidechainConnected())
-                message = fr ("Sidechain: send a track to the sidechain input of Dovaky Sampler");
-            else if (! recorded)
-                message = fr ("Sidechain: play a note, what comes in is drawn from the start of the note");
-            else if (peak < 1.0e-5f)
-                message = fr ("Sidechain: silence since the last note");
-            if (message.isNotEmpty())
-            {
-                g.setColour (colours::textDim);
-                g.setFont (FontOptions (12.0f));
-                g.drawText (message, area.reduced (12.0f, 8.0f).withHeight (18.0f), Justification::centredRight);
-            }
         }
         else
         {
@@ -1542,58 +1551,45 @@ namespace dovaky::sampler
         if (count == 0 || peak < 1.0e-5f)
             return;
 
-        // Une colonne par pixel physique : le volume (crete) autour du temps entendu qu'elle couvre, dessine en
-        // contour symetrique avec un fond leger, pour laisser voir la forme d'onde du son edite
-        const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f * 0.92f / peak;
+        // Une colonne par pixel physique, comme la forme d'onde du son edite : on voit les cycles, donc la phase.
+        // Un peu transparente, pour laisser voir le son edite derriere
+        const float halfH = area.getHeight() * 0.5f * 0.92f / peak;
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
         const float w = 1.0f / scale;
-        const double smoothing = 0.005 * geo.rate * perHeard;   // valeurs par 5 ms
-        std::vector<Point<float>> tops, bottoms;
-        auto flush = [&]
-        {
-            if (tops.size() >= 2)
-            {
-                Path outline;
-                outline.startNewSubPath (tops.front());
-                for (size_t i = 1; i < tops.size(); ++i)
-                    outline.lineTo (tops[i]);
-                for (auto it = bottoms.rbegin(); it != bottoms.rend(); ++it)
-                    outline.lineTo (*it);
-                outline.closeSubPath();
-                g.setColour (colour.withAlpha (0.16f));
-                g.fillPath (outline);
-                g.setColour (colour.withAlpha (0.9f));
-                g.strokePath (outline, PathStrokeType (1.1f, PathStrokeType::curved, PathStrokeType::rounded));
-            }
-            tops.clear();
-            bottoms.clear();
-        };
+        WaveTrace trace (area, w);
         double h0 = geo.heardAt (area.getX());
         for (int c = 0; c < columns; ++c)
         {
-            const float x = area.getX() + (float) c * w;
-            const double h1 = geo.heardAt (x + w);
-            const double from = jmax (0.0, h0 + shift) * perHeard, to = jmax (0.0, h1 + shift) * perHeard;
+            const double h1 = geo.heardAt (area.getX() + (float) (c + 1) * w);
+            const double from = (h0 + shift) * perHeard, to = (h1 + shift) * perHeard;
             h0 = h1;
             if (to <= 0.0)
+                continue;
+            if (from >= (double) count)
+                break;
+            if (to - from < 1.0)
             {
-                flush();
+                // Moins d'une valeur par colonne : la droite entre deux valeurs
+                const auto valueAt = [&] (const float* data, double at)
+                {
+                    const double p = jlimit (0.0, (double) (count - 1), at);
+                    const size_t i = (size_t) p, next = jmin (count - 1, i + 1);
+                    return data[i] + (float) (p - (double) i) * (data[next] - data[i]);
+                };
+                trace.add (c, jmin (valueAt (mins, from), valueAt (mins, to)) * halfH, jmax (valueAt (maxs, from), valueAt (maxs, to)) * halfH);
                 continue;
             }
-            // Le volume (crete) sur au moins ~5 ms autour de la colonne : le contour du son, pas ses oscillations
-            const double half = 0.5 * jmax (to - from, smoothing), centre = 0.5 * (from + to);
-            const size_t a = (size_t) jmax (0.0, std::floor (centre - half)), b = jmin (count, (size_t) jmax ((double) a + 1.0, std::ceil (centre + half)));
-            if (a >= count)
-                break;
-            float level = 0.0f;
+            // (avec la premiere valeur de la colonne suivante : le trait est continu)
+            const size_t a = (size_t) jmax (0.0, from), b = jmin (count, (size_t) to + 1);
+            float lo = mins[a], hi = maxs[a];
             for (size_t i = a; i < b; ++i)
-                level = jmax (level, std::abs (mins[i]), std::abs (maxs[i]));
-            level = jmax (level * halfH, 0.5f);
-            const float cx = x + 0.5f * w;
-            tops.push_back ({ cx, midY - level });
-            bottoms.push_back ({ cx, midY + level });
+            {
+                lo = jmin (lo, mins[i]);
+                hi = jmax (hi, maxs[i]);
+            }
+            trace.add (c, lo * halfH, hi * halfH);
         }
-        flush();
+        trace.paint (g, colour.withAlpha (0.08f), colour.withAlpha (0.6f));
     }
 
     void EnvelopeView::paintWave (Graphics& g, const Geometry& geo, const SampleData& sample, float scale) const
@@ -1601,6 +1597,9 @@ namespace dovaky::sampler
         const auto accent = processor.getColour();
         const auto& area = geo.area;
         const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f;
+        // Le fichier d'origine, en gris, reste en retrait ; ce qu'on entend, dans la couleur du son
+        const auto rawColour = colours::cellOffAlt.brighter (0.3f);
+        constexpr float rawFill = 0.32f, rawLine = 0.6f, heardFill = 0.6f;
         const int frames = sample.buffer.getNumSamples();
         auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, geo.heardForSource (pos)); };
 
@@ -1613,31 +1612,19 @@ namespace dovaky::sampler
             for (int c = 0; c <= columns; ++c)
                 edges[(size_t) c] = geo.sourceForHeard (geo.viewStart + geo.viewLength * c / columns);
             updatePeaks (sample, std::move (edges));
-            RectangleList<float> raw, rawRms, heard, heardRms;
+            WaveTrace raw (area, w), heard (area, w);
             for (int c = 0; c < columns; ++c)
             {
                 const float lo = jlimit (-1.0f, 1.0f, peaks.mins[(size_t) c]), hi = jlimit (-1.0f, 1.0f, peaks.maxs[(size_t) c]);
                 if (hi < lo)
                     continue;
-                const float rms = jmin (peaks.rms[(size_t) c], jmax (std::abs (lo), std::abs (hi)));
-                const float x = area.getX() + c * w;
-                raw.addWithoutMerging ({ x, midY - hi * halfH, w, jmax (w, (hi - lo) * halfH) });
-                rawRms.addWithoutMerging ({ x, midY - rms * halfH, w, jmax (w, 2.0f * rms * halfH) });
+                raw.add (c, lo * halfH, hi * halfH);
                 const float env = envelopeAt (geo, geo.viewStart + (c + 0.5) * geo.viewLength / columns);   // (0 avant le debut)
                 if (env > 0.001f)
-                {
-                    heard.addWithoutMerging ({ x, midY - hi * env * halfH, w, jmax (w, (hi - lo) * env * halfH) });
-                    heardRms.addWithoutMerging ({ x, midY - rms * env * halfH, w, jmax (w, 2.0f * rms * env * halfH) });
-                }
+                    heard.add (c, lo * env * halfH, hi * env * halfH);
             }
-            g.setColour (colours::cellOffAlt);
-            g.fillRectList (raw);
-            g.setColour (colours::cellOffAlt.brighter (0.3f));
-            g.fillRectList (rawRms);
-            g.setColour (accent.withAlpha (0.5f));
-            g.fillRectList (heard);
-            g.setColour (accent.withAlpha (0.95f));
-            g.fillRectList (heardRms);
+            raw.paint (g, rawColour.withAlpha (rawFill), rawColour.withAlpha (rawLine));
+            heard.paint (g, accent.withAlpha (heardFill), accent);
             return;
         }
 
@@ -1667,10 +1654,21 @@ namespace dovaky::sampler
                 g.fillEllipse (x - 2.0f, yHeard - 2.0f, 4.0f, 4.0f);
             }
         }
-        g.setColour (colours::cellOffAlt.brighter (0.3f));
-        g.strokePath (raw, PathStrokeType (1.0f));
-        g.setColour (accent);
-        g.strokePath (heard, PathStrokeType (1.5f));
+        if (last < first)
+            return;
+        auto paintPath = [&] (const Path& line, Colour fill, Colour stroke, float thickness)
+        {
+            Path body (line);
+            body.lineTo (geo.xForSource (last), midY);
+            body.lineTo (geo.xForSource (first), midY);
+            body.closeSubPath();
+            g.setColour (fill);
+            g.fillPath (body);
+            g.setColour (stroke);
+            g.strokePath (line, PathStrokeType (thickness));
+        };
+        paintPath (raw, rawColour.withAlpha (rawFill), rawColour.withAlpha (rawLine), 1.2f);
+        paintPath (heard, accent.withAlpha (heardFill), accent, 1.5f);
     }
 
     void EnvelopeView::paintPitch (Graphics& g, const Geometry& geo) const
@@ -1679,23 +1677,31 @@ namespace dovaky::sampler
         const auto& area = geo.area;
         const auto s = processor.currentSettings();
 
-        // Lignes des notes : chaque demi-ton si la place le permet, les Do plus marques, noms a gauche
+        // Une ligne par demi-ton depuis la hauteur de base du son : Cmd y pose les points
         const float perSemitone = area.getHeight() / jmax (0.01f, geo.pitchHigh - geo.pitchLow);
+        if (perSemitone >= 5.0f)
+            for (int k = (int) std::ceil (geo.pitchLow - geo.basePitch); k <= (int) std::floor (geo.pitchHigh - geo.basePitch); ++k)
+            {
+                g.setColour (Colours::white.withAlpha (k == 0 ? 0.11f : 0.055f));
+                g.fillRect (area.getX(), geo.yForNote (geo.basePitch + (float) k) - 0.5f, area.getWidth(), 1.0f);
+            }
+
+        // Les notes : les Do, avec leur nom a gauche (tous les noms si la place le permet)
         g.setFont (FontOptions (10.5f));
         for (int n = (int) std::ceil (geo.pitchLow); n <= (int) std::floor (geo.pitchHigh); ++n)
         {
             const bool isC = n % 12 == 0;
-            if (! isC && perSemitone < 7.0f)
+            if (! isC && perSemitone < 13.0f)
                 continue;
             const float y = geo.yForNote ((float) n);
-            g.setColour (Colours::white.withAlpha (isC ? 0.12f : 0.045f));
-            g.fillRect (area.getX(), y, area.getWidth(), 1.0f);
-            if (isC || perSemitone >= 13.0f)
+            if (isC)
             {
-                g.setColour (colours::textDim.withAlpha (isC ? 0.9f : 0.55f));
-                g.drawText (MidiMessage::getMidiNoteName (n, true, true, 3), Rectangle<float> (area.getX() + 3.0f, y - 12.0f, 40.0f, 11.0f),
-                            Justification::centredLeft);
+                g.setColour (Colours::white.withAlpha (0.12f));
+                g.fillRect (area.getX(), y - 0.5f, area.getWidth(), 1.0f);
             }
+            g.setColour (colours::textDim.withAlpha (isC ? 0.9f : 0.55f));
+            g.drawText (MidiMessage::getMidiNoteName (n, true, true, 3), Rectangle<float> (area.getX() + 3.0f, y - 12.0f, 40.0f, 11.0f),
+                        Justification::centredLeft);
         }
 
         // La note racine (ce que le sampler doit jouer quand on joue la racine), si elle est dans la vue
@@ -1793,9 +1799,9 @@ namespace dovaky::sampler
         // Comme ShaperBox : sous la souris, un halo de la couleur du son montre la zone ou le point s'attrape
         // (sur un fond sombre : il se voit aussi par-dessus la forme d'onde, de la meme couleur)
         const auto halo = Rectangle<float> (2.0f * pointGrab, 2.0f * pointGrab).withCentre (p);
-        g.setColour (colours::background.withAlpha (0.7f));
+        g.setColour (colours::background.withAlpha (0.4f));
         g.fillEllipse (halo);
-        g.setColour (processor.getColour().withAlpha (0.45f));
+        g.setColour (processor.getColour().withAlpha (0.28f));
         g.fillEllipse (halo);
     }
 
@@ -2058,9 +2064,8 @@ namespace dovaky::sampler
         g.setFont (FontOptions (11.5f));
         g.setColour (colours::textDim);
         String info = processor.getStatus();
-        if (info.isEmpty() && hover.kind == Kind::none && dragging.kind == Kind::none)
-            info = env.count <= 1 ? fr ("Click to add points  ·  click a point: hard / smooth")
-                                  : String (env.count) + " points" + (env.hasLoop() ? fr ("  ·  loop") : String());
+        if (info.isEmpty() && env.count <= 1 && hover.kind == Kind::none && dragging.kind == Kind::none)
+            info = fr ("Click to add points  ·  click a point: hard / smooth");
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
         g.drawText (info, header, Justification::centredLeft, true);
@@ -2267,7 +2272,8 @@ namespace dovaky::sampler
         setupWave (waveLayer, fr ("Shows the other sound (A or B) as you hear it, outlined over the waveform (click again: off)"),
                    SamplerProcessor::WaveSource::otherLayer);
         setupWave (waveSidechain, fr ("Shows the sidechain input, outlined over the waveform, from the start of the last note "
-                                      "(to shape this sound around another track, a kick…; click again: off)"),
+                                      "(to shape this sound around another track, a kick…; click again: off). "
+                                      "Send a track to the sidechain input of Dovaky Sampler, then play a note"),
                    SamplerProcessor::WaveSource::sidechain);
         alignButton.setTooltip (fr ("Like a phase aligner: puts this sound in phase with the sound shown by moving it (Offset, "
                                     "-50 to +50 ms) and rotating its phase (Phase). B / A: at once. SC: listens for 4 seconds "
@@ -2334,6 +2340,13 @@ namespace dovaky::sampler
         addKnob (ids::noiseLow, "Low", "Noise part: lows (200 Hz)");
         addKnob (ids::noiseMid, "Mid", "Noise part: mids (1.5 kHz)");
         addKnob (ids::noiseHigh, "High", "Noise part: highs (6 kHz)");
+        for (int i = 0; i < (int) slopeButtons.size(); ++i)
+        {
+            auto& b = slopeButtons[(size_t) i];
+            b.setTooltip (String (i == 0 ? "Slope of the low cut" : "Slope of the high cut") + ": 12, 24, 36 or 48 dB per octave");
+            b.onClick = [this, i] { showSlopeMenu (i); };
+            addAndMakeVisible (b);
+        }
         setupToggle (preFilter, ids::noiseRoute, 0, "The noise goes through the filter");
         setupToggle (postFilter, ids::noiseRoute, 1, "The noise is added after the filter");
         // Les EQ des parties : petits faders verticaux depuis 0 dB
@@ -2473,6 +2486,22 @@ namespace dovaky::sampler
         k.label.setColour (Label::textColourId, colours::textDim);
         addAndMakeVisible (k.slider);
         addAndMakeVisible (k.label);
+    }
+
+    void SamplerEditor::showSlopeMenu (int filter)
+    {
+        const char* id = filter == 0 ? ids::hpfSlope : ids::lpfSlope;
+        const int current = roundToInt (processor.apvts.getRawParameterValue (processor.pid (id))->load());
+        PopupMenu menu;
+        for (int i = 0; i < Settings::numSlopes; ++i)
+            menu.addItem (i + 1, String (12 * (i + 1)) + " dB / oct", true, i == current);
+        menu.setLookAndFeel (&getLookAndFeel());
+        Component::SafePointer<SamplerEditor> safe (this);
+        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (slopeButtons[(size_t) filter]), [safe, id] (int chosen)
+        {
+            if (safe != nullptr && chosen > 0)
+                safe->setChoice (id, chosen - 1);
+        });
     }
 
     void SamplerEditor::switchLayer (int layer)
@@ -2687,6 +2716,11 @@ namespace dovaky::sampler
             knob (id).slider.setAlpha (parts.on ? 1.0f : 0.45f);
         for (auto* id : { ids::hpf, ids::hpfRes, ids::lpf, ids::lpfRes, ids::keyTrack })
             knob (id).slider.setAlpha (filterOn ? 1.0f : 0.45f);
+        for (int i = 0; i < (int) slopeButtons.size(); ++i)
+        {
+            slopeButtons[(size_t) i].setButtonText (String (12 * (1 + roundToInt (raw (i == 0 ? ids::hpfSlope : ids::lpfSlope)))) + " dB");
+            slopeButtons[(size_t) i].setAlpha (filterOn ? 1.0f : 0.45f);
+        }
         knob (ids::noise).slider.setAlpha (noiseOn ? 1.0f : 0.45f);
         for (auto* id : { ids::noiseColour, ids::noiseBass })
             knob (id).slider.setAlpha (noiseOn && s.noiseLevel > 0.0f ? 1.0f : 0.45f);
@@ -3082,19 +3116,25 @@ namespace dovaky::sampler
         auto content = tabs.reduced (14, 6);
         for (auto* b : { &preFilter, &postFilter, &tonalSolo, &noiseSolo })
             b->setVisible (false);
+        for (auto& b : slopeButtons)
+            b.setVisible (shown == SamplerProcessor::filterSection);
         keyboard.setVisible (shown == SamplerProcessor::keysSection);
         if (shown == SamplerProcessor::filterSection)
         {
             // [icone] Freq Res   [icone] Freq Res   [icone] Key track, repartis sur la largeur
-            constexpr int icon = 26, iconGap = 4;
-            const int widths[] = { icon + iconGap + 2 * cell, icon + iconGap + 2 * cell, icon + iconGap + cell };
+            // (sous l'icone des deux filtres : leur pente)
+            constexpr int icon = 26, slope = 34, iconGap = 2;
+            const int widths[] = { slope + iconGap + 2 * cell, slope + iconGap + 2 * cell, icon + iconGap + cell };
             const int space = jmax (8, (content.getWidth() - widths[0] - widths[1] - widths[2]) / 2);
             const std::initializer_list<const char*> groups[] = { { ids::hpf, ids::hpfRes }, { ids::lpf, ids::lpfRes }, { ids::keyTrack } };
             for (int i = 0; i < 3; ++i)
             {
                 auto group = content.removeFromLeft (widths[i]);
                 content.removeFromLeft (space);
-                filterIcons[(size_t) i] = group.removeFromLeft (icon).withSizeKeepingCentre (icon, 20).translated (0, 6);
+                auto column = group.removeFromLeft (i < 2 ? slope : icon);
+                filterIcons[(size_t) i] = column.withSizeKeepingCentre (icon, 20).translated (0, i < 2 ? -8 : 6);
+                if (i < 2)
+                    slopeButtons[(size_t) i].setBounds (column.withSizeKeepingCentre (slope, 18).translated (0, 17));
                 group.removeFromLeft (iconGap);
                 for (auto* id : groups[i])
                     placeKnob (id, group.removeFromLeft (cell));

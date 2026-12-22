@@ -251,8 +251,9 @@ Dovaky Beat reprend la recherche de sa piste (type, style, mots, pack, similaire
 continuent là où la piste en était.
 
 **Dessiner les enveloppes sur la courbe, comme dans ShaperBox.** La forme d'onde (haute définition : vrais
-minimum / maximum et RMS de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce
-qu'on entend, avec l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
+minimum / maximum de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce
+qu'on entend, cycle par cycle (une sinus monte puis descend), avec le fichier d'origine en gris, en retrait, et
+l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
 sont **libres** : autant de points que tu veux (jusqu'à 32). Comme dans ShaperBox : une ligne de la couleur du
 son, des **ronds blancs** pour les points, et **pas de poignée de courbe** : ce sont les points **Smooth** qui
 courbent la ligne.
@@ -269,7 +270,8 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins) ;
 - **Grid** (en haut, éteint par défaut) : allumé, les points se calent sur la **grille au tempo** (de la noire à la
   quadruple croche : plus on zoome, plus elle est fine). Grid ne touche que le **temps**, dans les deux vues. En vue
-  **Pitch**, **Cmd** (Ctrl sous Windows) pendant qu'on tire un point cale sa **hauteur sur une note**.
+  **Pitch**, **Cmd** (Ctrl sous Windows) pendant qu'on tire un point cale sa **hauteur sur un
+  demi-ton entier** (+3, -12…), même si le son n'est pas parfaitement accordé ; les lignes de la vue sont ces demi-tons.
   Maintiens **Maj** pour faire l'inverse le temps d'un geste (Grid éteint : caler ; allumé : placer librement) ;
 - **un clic sur un point** le fait passer de **Hard** (rond plein : la courbe passe par lui, avec un **angle**) à
   **Smooth** (anneau : comme dans ShaperBox, la courbe **s'étire vers le point sans passer par lui**, tout en
@@ -334,8 +336,8 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
 
 À droite de ces potards, collés au séparateur : **Offset**, **Phase**, puis **Wave** au-dessus d'**Align**
 (comme le module Phase de Neutron : Delay, Rotation et Learn).
-- **Wave** ajoute, en **contour** (son volume au fil du temps) par-dessus la forme d'onde du son édité, une
-  deuxième forme d'onde. Aucun bouton allumé : le son édité seul (par défaut) ; un clic sur le bouton allumé
+- **Wave** ajoute, plus claire et transparente par-dessus la forme d'onde du son édité, une deuxième forme
+  d'onde, cycle par cycle elle aussi (on voit si les deux sont en phase). Aucun bouton allumé : le son édité seul (par défaut) ; un clic sur le bouton allumé
   l'éteint.
   - **B** (ou **A** si tu édites B) : l'autre son, **tel qu'on l'entend** (joué par le sampler sur la note
     racine : ses enveloppes, sa durée, son filtre…) ; pratique pour caler l'enveloppe de A sur l'attaque ou la
@@ -348,7 +350,7 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
 - **Offset** décale le son édité par rapport à la note, de **−50 à +50 ms** (chaque son a le sien). Positif :
   plus tard. Négatif : **plus tôt** ; le plugin annonce alors à l'hôte une **latence** égale à la plus grande
   avance (des sons joués), et l'hôte la compense (Ableton, Logic… le font tout seuls) : le son sort vraiment
-  en avance sur la note. Sans Offset négatif, pas de latence. Le contour de B / SC suit l'Offset.
+  en avance sur la note. Sans Offset négatif, pas de latence. La forme d'onde de B / SC suit l'Offset.
 - **Phase** fait une **rotation de phase** du son édité, de **−180° à +180°** : les mêmes fréquences au même
   volume, mais décalées dans leur cycle, donc une **autre forme d'onde** (à 90°, un sinus devient un cosinus ;
   180° = polarité inversée). La forme d'onde affichée est celle du son tourné : la rotation se voit, surtout en
@@ -388,7 +390,8 @@ gris = coupée, en couleur = allumée. Tout est coupé par défaut. Les réglage
 La fenêtre garde l'onglet ouvert dans le projet.
 
 - **FILTER** : **Low cut** (passe-haut, première icône) et **High cut** (passe-bas, deuxième icône),
-  12 dB / octave, chacun avec sa **Freq** et sa **Res** (résonance). Les fréquences **suivent les notes** : une note une octave au-dessus de la racine
+  chacun avec sa **Freq**, sa **Res** (résonance) et sa **pente** (le bouton sous l'icône : **12, 24, 36 ou 48 dB** par octave ;
+  12 par défaut). Les fréquences **suivent les notes** : une note une octave au-dessus de la racine
   double la fréquence de coupure, le filtre garde donc la même couleur sur tout le clavier. **Key track** (icône clavier) règle
   à quel point (100 % : complètement, 0 % : fréquence fixe). Aux bouts (Low cut tout à gauche, High cut
   tout à droite : **Off**), pas de filtre du tout ;

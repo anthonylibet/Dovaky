@@ -126,10 +126,12 @@ namespace dovaky::sampler
         float volumeDb = 0.0f;
         float velocity = 1.0f;            // part du volume qui suit la velocite (1 = toute, comme Dovaky Beat)
 
-        // Filtre : passe-haut puis passe-bas (12 dB / octave, resonance), les frequences suivent la note jouee
+        // Filtre : passe-haut puis passe-bas (12 a 48 dB / octave, resonance), les frequences suivent la note jouee
         // (keyTrack 1 : une octave plus haut = frequence doublee, depuis la note racine). Aux bouts : pas de filtre.
         float hpfHz = minFilterHz, lpfHz = maxFilterHz;
         float hpfResonance = 0.0f, lpfResonance = 0.0f;   // 0..1
+        static constexpr int numSlopes = 4;               // 12, 24, 36, 48 dB / octave
+        int hpfSlope = 0, lpfSlope = 0;                   // 0..numSlopes - 1
         float keyTrack = 1.0f;                            // 0..1
         // Bruit blanc qui suit l'amplitude du son (enveloppe d'origine), avant ou apres le filtre
         float noiseLevel = 0.0f;          // 0..1 (1 : les cretes du bruit suivent celles du son)
@@ -151,7 +153,7 @@ namespace dovaky::sampler
         float ic1[2] {}, ic2[2] {};
         bool highPass = false;
 
-        void setup (double cutoffHz, float resonance, double sampleRate, bool isHighPass);
+        void setup (double cutoffHz, double q, double sampleRate, bool isHighPass);
         void reset() { ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0.0f; }
         float process (float x, int channel)
         {
@@ -163,6 +165,23 @@ namespace dovaky::sampler
             s1 = 2.0f * v1 - s1;
             s2 = 2.0f * v2 - s2;
             return highPass ? x - k * v1 - v2 : v2;
+        }
+    };
+
+    /** Un filtre du sampler : 1 a 4 filtres de 12 dB / octave a la suite (Butterworth sans resonance, donc plat avant
+        la coupure et -3 dB dessus quelle que soit la pente). */
+    struct SlopeFilter
+    {
+        std::array<StateVariableFilter, Settings::numSlopes> stages;
+        int count = 1;
+
+        void setup (double cutoffHz, float resonance, int slope, double sampleRate, bool isHighPass);
+        void reset() { for (auto& s : stages) s.reset(); }
+        float process (float x, int channel)
+        {
+            for (int i = 0; i < count; ++i)
+                x = stages[(size_t) i].process (x, channel);
+            return x;
         }
     };
 
@@ -205,7 +224,7 @@ namespace dovaky::sampler
         double glideTarget = 1.0, glideFactor = 1.0;   // glide : increment vise, multiplie a chaque echantillon
         int glideLeft = 0;
         bool hpfOn = false, lpfOn = false;
-        StateVariableFilter hpf, lpf;
+        SlopeFilter hpf, lpf;
         NoiseLayer noise;
 
         bool isActive() const { return sample != nullptr; }

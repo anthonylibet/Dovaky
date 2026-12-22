@@ -176,7 +176,7 @@ namespace dovaky::sampler
             const SampleData* gainOf = nullptr;
             std::vector<double> edges;
             float displayGain = 1.0f;
-            std::vector<float> mins, maxs, rms;
+            std::vector<float> mins, maxs;
         };
         void configureVoice() const;
         /** Time de l'enveloppe affichee (ses points sont entendus tant de fois plus tard). */
@@ -209,8 +209,8 @@ namespace dovaky::sampler
         std::optional<CurveSpot> closestOnLine (const Geometry&, juce::Point<float> p, float from, float to) const;
         /** La courbe (-1..1) avec laquelle un segment passe a la hauteur voulue ; at : sa valeur pour une courbe. */
         static float curveThrough (float wanted, const std::function<float (float curve)>& at);
-        /** L'ecart de hauteur (demi-tons) qui tombe sur la note la plus proche. */
-        static float onNearestNote (const Geometry&, float value);
+        /** L'ecart de hauteur arrondi au demi-ton entier (Cmd). */
+        static float onSemitone (float value);
         void updateNoteRange (Geometry&, const Settings&) const;
         void refreshDetectButton();
         int insertPoint (const Geometry&, double heard, float value);
@@ -387,6 +387,7 @@ namespace dovaky::sampler
         void applyColour();
         void openStylePicker();
         void openFilter();
+        void showSlopeMenu (int filter);   // 0 : low cut, 1 : high cut
         void openSettings();
         /** Un potard dans une case : nom au-dessus, valeur en dessous. */
         void placeKnob (const char* id, juce::Rectangle<int> cell);
@@ -423,6 +424,7 @@ namespace dovaky::sampler
         juce::TextButton waveLayer { "B" }, waveSidechain { "SC" }, alignButton { "Align" };
         juce::Label waveLabel;
         LedButton alignLed;   // Offset + Phase allumes / coupes (bypass)
+        std::array<juce::TextButton, 2> slopeButtons;            // pentes du low cut et du high cut
         juce::TextButton preFilter { "Pre" }, postFilter { "Post" }, tonalSolo { "Solo" }, noiseSolo { "Solo" };
         std::array<juce::TextButton, SamplerProcessor::numSections> sectionTabs;
         std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)
