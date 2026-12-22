@@ -3106,7 +3106,7 @@ struct SamplerTests : public juce::UnitTest
             expect (! (typed == hill), "le type compte dans la comparaison");
 
             // La montee d'un segment, echantillon par echantillon : celle de l'attaque de Dovaky Beat
-            const auto attack = Envelope::fromAdsr (10.0, 0.0f, 0.0, 0.0f, 1.0f);
+            const auto attack = Envelope::fromAdsr (10.0, 0.0f, 0.0, 0.0f, 1.0f).withAttack();   // telle qu'on la joue
             for (int at : { 0, 1, 100, 479 })
                 expectWithinAbsoluteError (attack.valueAt (at, 48.0), (float) (at + 1) / 481.0f, 1.0e-6f);
             expectWithinAbsoluteError (attack.valueAt (480, 48.0), 1.0f, 1.0e-7f);
@@ -3503,10 +3503,9 @@ struct SamplerTests : public juce::UnitTest
             patch->setProperty ("params", juce::var (params.get()));
             expect (p.applyPatch (juce::var (patch.get())));
             const auto s = p.currentSettings();
-            expectEquals (s.amp.count, 2, "l'attaque de Dovaky Beat : deux points");
-            expectWithinAbsoluteError (s.amp[0].value, 0.0f, 1.0e-6f);
-            expectWithinAbsoluteError (s.amp[1].ms, 5.0, 1.0e-6);
-            expectWithinAbsoluteError (s.amp[1].value, 1.0f, 1.0e-6f);
+            expectEquals (s.amp.count, 1, "l'attaque de Dovaky Beat : le premier point, plus tard que la note");
+            expectWithinAbsoluteError (s.amp[0].ms, 5.0, 1.0e-6);
+            expectWithinAbsoluteError (s.amp[0].value, 1.0f, 1.0e-6f);
             expect (s.pitch.isFlatAt (0.0f), "pas d'enveloppe de hauteur envoyee : rien ne change");
             expectEquals (s.shape.lengthBeats, 0.0);
             expectWithinAbsoluteError ((float) s.shape.lengthMs, 120.0f, 0.5f);
@@ -3514,7 +3513,7 @@ struct SamplerTests : public juce::UnitTest
             expect (s.gate && s.poly);
             expectWithinAbsoluteError (s.transpose, -4.7f, 1.0e-4f);
             expectWithinAbsoluteError (s.volumeDb, -3.5f, 0.05f);
-            expect (p.getColour() == juce::Colour (0xff33cc99));
+            expect (p.getColour() == defaultSamplerColour(), "la couleur de la piste ne concerne que Dovaky Beat");
             expectEquals (p.getSoundName(), juce::String ("Bass - Reese_Bass_F"));
             expect (p.getSample() != nullptr && p.getSample()->buffer.getNumSamples() == 24000);
 
@@ -3719,14 +3718,13 @@ struct SamplerTests : public juce::UnitTest
             expect (p.applyPatch (patch));
             const auto s = p.currentSettings();
             expectWithinAbsoluteError (s.shape.startMs, lane.shape.startMs, 0.05);
-            expectWithinAbsoluteError (s.amp[1].ms, lane.shape.attackMs, 0.05, "l'attaque : le deuxieme point du volume");
+            expectWithinAbsoluteError (s.amp[0].ms, lane.shape.attackMs, 0.05, "l'attaque : le premier point du volume");
             expectEquals (s.shape.lengthBeats, 0.0);
             expectWithinAbsoluteError (s.shape.lengthMs, 234.375 * 0.7, 0.05);
             expectEquals (s.shape.fadePercent, 0.0f);
             expectWithinAbsoluteError (s.releaseMs, 234.375 * 0.3, 0.05);
             expectWithinAbsoluteError (s.releaseCurve, -0.6f, 1.0e-4f);
             expectWithinAbsoluteError (s.transpose, 2.3f, 1.0e-4f);
-            expect (p.getColour() == juce::Colour (0xff3366ff));
 
             lane.shape.lengthBeats = 0.0;
             lane.shape.lengthMs = 140.0;
@@ -3957,7 +3955,6 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (p.getFilter(), juce::String ("reese"));
             expect (p.isSamePack());
             expectEquals (p.getRecentChoice(), 1);
-            expect (p.getColour() == categoryColour (catBass), "la couleur suit le type");
         }
 
         beginTest ("Choix du son comme une piste : type, fleches, de, mots, meme pack, favoris, etat");
@@ -4015,7 +4012,7 @@ struct SamplerTests : public juce::UnitTest
 
             p.setCategory (catBass);
             expectEquals (p.getSampleFile().getFileName(), juce::String ("Bass_Reese_F.wav"));
-            expect (p.getColour() == categoryColour (catBass));
+            expect (p.getColour() == samplerColour(), "la couleur ne suit pas le type");
 
             p.setFavouritesOnly (true);
             p.getLibraryPosition (total);
@@ -4066,6 +4063,307 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (p.currentSettings().transpose, 60.0f - pitch, 0.011f);
             p.setRootOnC (false);
             expectWithinAbsoluteError (p.currentSettings().transpose, 0.0f, 1.0e-4f);
+        }
+
+        beginTest ("Hauteur du sample : chutes rapides, bruit, harmoniques, sons courts");
+        {
+            constexpr double rate = 44100.0;
+            juce::Random random (3);
+            struct Sound
+            {
+                const char* name;
+                double seconds, from, to, minGood;   // de from a to (s) : au moins minGood des instants justes a un demi-ton pres
+                std::function<double (double)> hz, level, noise;
+                std::vector<double> harmonics;
+            };
+            auto constant = [] (double v) { return [v] (double) { return v; }; };
+            auto fall = [] (double perSecond, double top = 1.0) { return [=] (double t) { return top * std::exp (-t * perSecond); }; };
+            std::vector<double> saw;
+            for (int k = 1; k < 30; ++k)
+                saw.push_back (1.0 / k);
+            const std::vector<Sound> sounds {
+                { "kick", 0.4, 0.004, 0.35, 0.85, [] (double t) { return 48.0 + 200.0 * std::exp (-t / 0.025); }, fall (8.0), constant (0.0), { 1.0 } },
+                { "kick avec clic et souffle", 0.4, 0.01, 0.35, 0.85, [] (double t) { return 50.0 + 300.0 * std::exp (-t / 0.02); }, fall (8.0), fall (120.0, 0.15), { 1.0, 0.2 } },
+                { "808", 1.2, 0.0, 1.0, 0.95, [] (double t) { return 40.0 * std::exp2 (std::exp (-t * 8.0)); }, fall (2.0), constant (0.0), { 1.0, 0.15 } },
+                { "snare", 0.3, 0.01, 0.12, 0.9, [] (double t) { return 180.0 + 60.0 * std::exp (-t / 0.015); }, fall (18.0), fall (15.0, 0.12), { 1.0, 0.4 } },
+                { "snare tres bruitee", 0.3, 0.01, 0.12, 0.85, constant (190.0), fall (18.0), fall (15.0, 0.3), { 1.0 } },
+                { "reese", 1.0, 0.0, 1.0, 0.95, constant (43.65), fall (1.2), constant (0.0), saw },
+                { "fondamentale absente", 0.6, 0.0, 0.6, 0.95, constant (82.0), constant (1.0), constant (0.0), { 0.0, 1.0, 0.8, 0.6 } },
+                { "voix", 1.0, 0.0, 1.0, 0.95, [] (double t) { return 220.0 * std::exp2 (0.5 / 12.0 * std::sin (34.5 * t)); }, constant (1.0), constant (0.02), { 0.5, 1.0, 0.9, 0.3 } },
+                { "sub de 60 ms", 0.06, 0.0, 0.06, 0.95, constant (55.0), constant (1.0), constant (0.0), { 1.0 } },
+                { "bruit blanc", 0.6, 0.0, 0.6, 0.0, nullptr, constant (0.0), constant (0.3), {} } };
+            for (auto& sound : sounds)
+            {
+                SampleData data;
+                data.sampleRate = rate;
+                data.buffer.setSize (1, (int) (sound.seconds * rate));
+                double phase = 0.0;
+                for (int i = 0; i < data.buffer.getNumSamples(); ++i)
+                {
+                    const double t = i / rate;
+                    double v = 0.0;
+                    for (size_t k = 0; k < sound.harmonics.size(); ++k)
+                        v += sound.harmonics[k] * std::sin (juce::MathConstants<double>::twoPi * phase * (double) (k + 1));
+                    // bruit a peu pres gaussien : somme de tirages
+                    double n = -6.0;
+                    for (int k = 0; k < 12; ++k)
+                        n += random.nextDouble();
+                    data.buffer.setSample (0, i, (float) (0.5 * v * sound.level (t) + n * sound.noise (t)));
+                    if (sound.hz != nullptr)
+                        phase += sound.hz (t) / rate;
+                }
+                const auto points = trackPitch (data);
+                if (sound.hz == nullptr)
+                {
+                    expect (points.empty(), juce::String (sound.name) + " : aucune hauteur");
+                    continue;
+                }
+                int good = 0, total = 0;
+                for (auto& pt : points)
+                    if (const double t = pt.position / rate; t >= sound.from && t <= sound.to)
+                    {
+                        ++total;
+                        good += std::abs (pt.note - (float) (69.0 + 12.0 * std::log2 (sound.hz (t) / 440.0))) < 0.5f ? 1 : 0;
+                    }
+                expectGreaterThan (total, 10, sound.name);
+                expectGreaterOrEqual ((double) good / juce::jmax (1, total), sound.minGood, sound.name);
+            }
+        }
+
+        beginTest ("Attaque et release : tirer le premier point, courber les segments a la souris");
+        {
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (wav));
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            using Handle = EnvelopeView::Handle;
+            using Kind = EnvelopeView::Kind;
+            using Env = SamplerProcessor::Env;
+            setParam (p, ids::release, 100.0f);
+            view.dragHandleTo (EnvelopeView::handle (Kind::end), { view.computeGeometry().xForHeard (0.25 * 48000.0), 28.0f });
+            auto mouse = [&view] (juce::Point<float> from, juce::Point<float> to, bool dragged)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                auto event = [&] (juce::Point<float> at)
+                {
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                             1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &view, &view, now, from, now, 1, dragged);
+                };
+                view.mouseDown (event (from));
+                if (dragged)
+                    view.mouseDrag (event (to));
+                view.mouseUp (event (to));
+            };
+
+            // Le premier point tire a droite : l'attaque, qu'on voit et qu'on entend
+            auto g = view.computeGeometry();
+            const auto first = view.handlePosition (g, Handle::point (0));
+            mouse (first, { g.xForHeard (0.08 * g.rate), g.yFor (1.0f) }, true);
+            auto amp = p.getEnvelope (Env::amp);
+            expectEquals (amp.count, 1);
+            expect (amp.hasAttack());
+            expectWithinAbsoluteError (amp[0].ms, 80.0, 2.0);
+            g = view.computeGeometry();
+            const double middle = 0.5 * g.heardForMs (amp[0].ms);
+            expectWithinAbsoluteError (view.envelopeAt (g, middle), 0.5f, 0.02f, "le son monte tout droit");
+            expectWithinAbsoluteError (view.envelopeAt (g, 0.0), 0.0f, 0.01f);
+            expectWithinAbsoluteError (view.envelopeAt (g, 0.1 * g.rate), 1.0f, 1.0e-4f);
+            expect (p.currentSettings().heardAmp().count == 2, "joue : un point a zero au debut de la note");
+
+            // Tirer sa ligne : la courbe (elle passe sous la souris), sans ajouter de point
+            const juce::Point<float> onLine { g.xForHeard (middle), g.yFor (view.envelopeAt (g, middle, true)) };
+            expect (view.isOnAttack (onLine));
+            mouse (onLine, { onLine.x + 25.0f, g.yFor (0.75f) }, true);
+            amp = p.getEnvelope (Env::amp);
+            expectEquals (amp.count, 1, "tirer : pas de point");
+            expectGreaterThan (amp.attackCurve, 0.1f);
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (view.envelopeAt (g, middle, true), 0.75f, 0.02f, "la ligne passe sous la souris");
+            // ... un simple clic ajoute un point Smooth, dans l'attaque
+            mouse ({ onLine.x, g.yFor (0.75f) }, { onLine.x, g.yFor (0.75f) }, false);
+            amp = p.getEnvelope (Env::amp);
+            expectEquals (amp.count, 2, "un clic : un point");
+            expectWithinAbsoluteError (g.heardForMs (amp[0].ms), middle, 60.0);
+            expect (amp[0].type == Envelope::Type::smooth);
+            view.removePoint (0);
+            expectEquals (p.getEnvelope (Env::amp).count, 1);
+
+            // La courbe de l'attaque : gardee dans le projet
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor copy;
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            expect (copy.getEnvelope (Env::amp) == p.getEnvelope (Env::amp) && copy.getEnvelope (Env::amp).attackCurve > 0.1f);
+
+            // Le release : meme geste sur sa ligne (le parametre Release curve suit)
+            g = view.computeGeometry();
+            const double half = 0.5 * (g.releaseStart + g.releaseEnd);
+            const juce::Point<float> onRelease { g.xForHeard (half), g.yFor (view.envelopeAt (g, half, true)) };
+            expect (view.handleAt (onRelease).kind == Kind::releaseCurve);
+            const int count = p.getEnvelope (Env::amp).count;
+            mouse (onRelease, onRelease, false);
+            expectWithinAbsoluteError (p.currentSettings().releaseCurve, 0.0f, 1.0e-6f, "un clic ne change rien");
+            for (float target : { 0.25f, 0.8f })
+            {
+                const juce::Point<float> grab { onRelease.x, g.yFor (view.envelopeAt (view.computeGeometry(), half, true)) };
+                mouse (grab, { grab.x - 15.0f, g.yFor (target) }, true);
+                expectWithinAbsoluteError (view.envelopeAt (view.computeGeometry(), half, true), target, 0.02f, "le release passe sous la souris");
+            }
+            expectGreaterThan (p.currentSettings().releaseCurve, 0.1f);
+            expectEquals (p.getEnvelope (Env::amp).count, count, "pas de point dans le release");
+            const float before = p.currentSettings().releaseMs > 0.0 ? (float) p.currentSettings().releaseMs : 0.0f;
+            expectWithinAbsoluteError (before, 100.0f, 0.1f, "sa duree ne bouge pas");
+
+            // Enlever l'attaque (menu ou double-clic sur le premier point)
+            view.removePoint (0);
+            expect (p.getEnvelope (Env::amp).isFlatAt (1.0f));
+            // Dans le moteur, le note off et 32 points tiennent avec l'attaque
+            Envelope full = Envelope::flat (1.0f);
+            full.points[0].ms = 5.0;
+            while (full.count < Envelope::maxUserPoints)
+                full.insert (10.0 * full.count, 0.5f);
+            full.noteOffValue = 0.8f;
+            const auto played = full.withAttack().withNoteOff (1000.0);
+            expectEquals (played.count, Envelope::maxPoints);
+            expectWithinAbsoluteError (played.last().value, 0.8f, 1.0e-6f);
+        }
+
+        beginTest ("Vue Pitch : la hauteur se calcule a la demande, les notes restent en place");
+        {
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (wav));
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            using Handle = EnvelopeView::Handle;
+            using Env = SamplerProcessor::Env;
+            view.setPitchView (true);
+            auto g = view.computeGeometry();
+            expect (view.pitchTrack().empty(), "rien n'est calcule d'emblee");
+            const float low = g.pitchLow, high = g.pitchHigh;
+            for (float semis : { 5.0f, -4.0f, 8.0f, 0.0f })
+            {
+                view.dragHandleTo (Handle::point (0), { 0.0f, g.yForNote (g.basePitch + semis) });
+                const auto now = view.computeGeometry();
+                expectEquals (now.pitchLow, low, "tirer un point : la vue ne bouge pas");
+                expectEquals (now.pitchHigh, high);
+            }
+            // Au-dela du bord : la vue suit le point, sans changer d'echelle
+            view.dragHandleTo (Handle::point (0), { 0.0f, g.area.getY() - 20.0f });
+            auto moved = view.computeGeometry();
+            expectGreaterThan (moved.pitchHigh, high);
+            expectWithinAbsoluteError (moved.pitchHigh - moved.pitchLow, high - low, 1.0e-3f);
+            expectWithinAbsoluteError (view.handlePosition (moved, Handle::point (0)).y, moved.area.getY(), 0.5f, "le point reste au bord");
+            view.dragHandleTo (Handle::point (0), { 0.0f, moved.yForNote (moved.basePitch) });
+            expectWithinAbsoluteError (view.computeGeometry().pitchHigh, moved.pitchHigh, 1.0e-4f, "et la vue reste la");
+
+            // Maj + molette : les notes ; Fit remet tout
+            const auto t = juce::Time::getCurrentTime();
+            const juce::Point<float> at { 300.0f, 150.0f };
+            const juce::MouseEvent shift (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::shiftModifier,
+                                          1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &view, &view, t, at, t, 0, false);
+            juce::MouseWheelDetails wheel { 0.0f, 0.4f, false, false, false };
+            const auto before = view.computeGeometry();
+            view.mouseWheelMove (shift, wheel);
+            const auto after = view.computeGeometry();
+            expectWithinAbsoluteError (after.pitchLow - before.pitchLow, 0.2f * (high - low), 0.01f, "Maj + molette : les notes defilent");
+            expectWithinAbsoluteError (after.viewStart, before.viewStart, 1.0e-9, "pas le temps");
+            view.zoomToFit();
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (g.pitchHigh - g.pitchLow, high - low, 0.01f);
+
+            // Le bouton
+            expect (view.detectPitch(), "un sinus : sa hauteur");
+            expectGreaterThan ((int) view.pitchTrack().size(), 20);
+            const auto other = dir.getChildFile ("Detect_Other.wav");
+            {
+                juce::AudioBuffer<float> b (1, 12000);
+                juce::Random random (5);
+                for (int i = 0; i < 12000; ++i)
+                    b.setSample (0, i, 0.5f * (random.nextFloat() - 0.5f));
+                writeWav (other, b, 48000.0);
+            }
+            expect (p.loadSampleFile (other));
+            expect (view.pitchTrack().empty(), "un autre son : a recalculer");
+            expect (! view.detectPitch(), "du bruit : aucune hauteur");
+            expect (p.getEnvelope (Env::pitch).count >= 1);
+        }
+
+        beginTest ("Settings : les courbes calees sur le temps ou qui suivent la hauteur, une couleur pour tous les samplers");
+        {
+            SamplerProcessor p;
+            expect (p.loadLibrarySample (wav));
+            using Handle = EnvelopeView::Handle;
+            using Env = SamplerProcessor::Env;
+            setParam (p, ids::mode, 0.0f);   // One-shot
+            Envelope e = Envelope::flat (1.0f);
+            e.insert (100.0, 0.0f);
+            p.setEnvelope (Env::amp, e);
+            p.setZeroSnap (false);
+            // Duree du son a une hauteur donnee : le volume arrive a 0 au bout de 100 ms de courbe
+            auto lengthOf = [&p] (int note)
+            {
+                Engine engine;
+                engine.setSampleRate (48000.0);
+                engine.noteOn (note, 1.0f, p.getSample(), p.currentSettings(), 120.0);
+                juce::AudioBuffer<float> b (2, 16);
+                int n = 0;
+                while (engine.activeVoices() > 0 && n < 48000)
+                {
+                    b.clear();
+                    engine.render (b, 0, 16);
+                    n += 16;
+                }
+                return n / 48.0;
+            };
+            expect (! p.isFollowingPitch(), "par defaut : calees sur le temps");
+            expectWithinAbsoluteError (lengthOf (60), 100.0, 1.0);
+            setParam (p, ids::transpose, 12.0f);
+            expectWithinAbsoluteError (lengthOf (60), 100.0, 1.0, "Transpose ne change pas le groove");
+            p.setFollowingPitch (true);
+            expectWithinAbsoluteError (lengthOf (60), 50.0, 1.0, "une octave plus haut : deux fois plus vite, comme le sample");
+            expectWithinAbsoluteError (lengthOf (48), 100.0, 1.0, "la note jouee compte aussi");
+            setParam (p, ids::transpose, 0.0f);
+
+            // A l'ecran : ni la courbe ni la forme d'onde ne bougent, et les points se reglent toujours sous la souris
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            const auto a = view.computeGeometry();
+            const float x = view.handlePosition (a, Handle::point (1)).x, wave = a.xForSource (6000.0);
+            for (float semis : { 12.0f, -7.0f })
+            {
+                setParam (p, ids::transpose, semis);
+                const auto b = view.computeGeometry();
+                expectWithinAbsoluteError (view.handlePosition (b, Handle::point (1)).x, x, 0.1f, "la courbe suit le sample");
+                expectWithinAbsoluteError (b.xForSource (6000.0), wave, 0.1f);
+                view.dragHandleTo (Handle::point (1), { x + 40.0f, 200.0f });
+                expectWithinAbsoluteError (view.handlePosition (view.computeGeometry(), Handle::point (1)).x, x + 40.0f, 0.1f);
+                view.dragHandleTo (Handle::point (1), { x, 200.0f });
+                const auto release = EnvelopeView::handle (EnvelopeView::Kind::release);
+                view.dragHandleTo (EnvelopeView::handle (EnvelopeView::Kind::end), { x + 80.0f, 200.0f });
+                view.dragHandleTo (release, { x + 140.0f, 200.0f });
+                const auto c = view.computeGeometry();
+                expectWithinAbsoluteError (c.xForHeard (c.end), x + 80.0f, 1.0f);
+                expectWithinAbsoluteError (view.handlePosition (c, release).x, x + 140.0f, 1.0f);
+            }
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SamplerProcessor copy;
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            expect (copy.isFollowingPitch(), "garde dans le projet");
+
+            // La couleur : une preference, dans son propre fichier
+            const auto preferences = dir.getChildFile ("prefs/sampler.xml");
+            preferences.getParentDirectory().createDirectory();
+            expect (samplerColour() == defaultSamplerColour());
+            saveSamplerColour (preferences, juce::Colours::orange);
+            expect (p.getColour() == juce::Colours::orange && copy.getColour() == juce::Colours::orange, "tous les samplers");
+            saveSamplerColour (dir.getChildFile ("prefs/other.xml"), defaultSamplerColour());
+            expect (p.getColour() == defaultSamplerColour());
+            loadSamplerColour (preferences);
+            expect (p.getColour() == juce::Colours::orange, "relue");
+            saveSamplerColour (preferences, defaultSamplerColour());
+            loadSamplerColour (preferences);
+            expect (p.getColour() == defaultSamplerColour());
         }
 
         beginTest ("Mix et Time sur la courbe");
@@ -4616,8 +4914,11 @@ struct SamplerTests : public juce::UnitTest
             g = view.computeGeometry();
             view.dragHandleTo (Handle::point (0), { g.xForHeard (0.03 * g.rate), g.yFor (0.0f) });
             amp = p.getEnvelope (Env::amp);
-            expectWithinAbsoluteError (amp[0].ms, 0.0, 1.0e-12, "le premier point reste au debut de la note");
+            expectWithinAbsoluteError (amp[0].ms, 30.0, 2.0 * msPerPixel(), "le premier point tire vers la droite : l'attaque");
             expectWithinAbsoluteError (amp[0].value, 0.0f, 0.01f);
+            g = view.computeGeometry();
+            view.dragHandleTo (Handle::point (0), { g.xForHeard (0.0) - 20.0f, g.yFor (0.0f) });
+            expectEquals (p.getEnvelope (Env::amp)[0].ms, 0.0, "revenu au debut : plus d'attaque");
             g = view.computeGeometry();
             view.dragHandleTo (Handle::point (1), { g.xForHeard (0.11 * g.rate), g.yFor (0.5f) }, true);
             expectWithinAbsoluteError (p.getEnvelope (Env::amp)[1].ms, 125.0, 0.01, "Maj : sur la grille (double croche a 120 BPM)");
@@ -4653,7 +4954,9 @@ struct SamplerTests : public juce::UnitTest
             };
             g = view.computeGeometry();
             expectEquals (view.addPoint ({ g.xForHeard (0.06 * g.rate), g.yFor (0.3f) }), 1);
-            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp, "un nouveau point est Hard");
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::smooth, "un nouveau point est Smooth");
+            view.togglePointType (1);
+            expect (p.getEnvelope (Env::amp)[1].type == PointType::sharp);
             g = view.computeGeometry();
             expectEquals (view.addPoint ({ g.xForHeard (0.2 * g.rate), g.yFor (0.9f) }), 2);
             g = view.computeGeometry();
@@ -4680,6 +4983,7 @@ struct SamplerTests : public juce::UnitTest
             // Un clic sur la courbe : un point, exactement sur elle ; loin d'elle, rien
             g = view.computeGeometry();
             expectEquals (view.addPoint ({ g.xForHeard (0.15 * g.rate), g.yFor (0.2f) }), 1);
+            view.setPointTypeOf (1, PointType::sharp);
             g = view.computeGeometry();
             {
                 const auto lineY = [&] (double heard) { return g.yFor (view.envelopeAt (g, heard, true)); };
@@ -4697,7 +5001,8 @@ struct SamplerTests : public juce::UnitTest
                     expectEquals (now.count, 3, "un seul clic : un point");
                     expectWithinAbsoluteError (g.heardForMs (now[1].ms), spot->heard, 1.0);
                     expectWithinAbsoluteError (now[1].value, spot->value, 1.0e-4f);
-                    expect (now[1].type == PointType::sharp, "le clic qui l'ajoute ne change pas son type");
+                    expect (now[1].type == PointType::smooth, "le clic qui l'ajoute ne change pas son type");
+                    view.setPointTypeOf (1, PointType::sharp);
                     g = view.computeGeometry();
                     expectWithinAbsoluteError (view.envelopeAt (g, 0.1 * g.rate, true), before, 0.01f, "la courbe ne bouge pas");
                     expect (! view.curveSpotAt (view.handlePosition (g, Handle::point (1))).has_value(), "sur un point : pas de petit point");
@@ -4789,8 +5094,14 @@ struct SamplerTests : public juce::UnitTest
             expect (view.shownKind() == Env::pitch && view.isAvailable (g, Handle::point (0)));
             expect (view.handleAt (view.handlePosition (g, Handle::point (0))) == Handle::point (0));
             view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch + 7.3f) }, true);
-            expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, 7.0f, 1.0e-4f, "Maj : demi-tons entiers");
-            g = view.computeGeometry();   // (en vrai, l'echelle ne bouge pas pendant le geste)
+            expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, 7.3f, 0.01f, "Grid ne touche pas a la hauteur");
+            expectEquals (p.getEnvelope (Env::pitch)[0].ms, 0.0, "hauteur : le premier point reste au debut de la note");
+            view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch + 7.3f) }, false, true);
+            {
+                const float note = g.basePitch + p.getEnvelope (Env::pitch)[0].value;
+                expectWithinAbsoluteError (note, std::round (g.basePitch + 7.3f), 1.0e-3f, "Cmd : pile sur une note");
+            }
+            g = view.computeGeometry();
             view.dragHandleTo (Handle::point (0), { 200.0f, g.yForNote (g.basePitch + 7.3f) });
             expectWithinAbsoluteError (p.getEnvelope (Env::pitch)[0].value, 7.3f, 0.15f);
             g = view.computeGeometry();
@@ -4806,15 +5117,16 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (view.handlePosition (g, Handle::point (1)).x, xOfPoint, 0.5f, "le point suivant ne bouge pas");
             expectWithinAbsoluteError (g.sourceForHeard (0.03 * g.rate) - g.start, 0.03 * g.rate * g.increment, 0.5);
 
-            // Grid (allume par defaut) : un double-clic pose le point sur la grille et sur un demi-ton entier
+            // Grid : le temps sur la grille, dans les deux vues ; Cmd : la hauteur sur une note
             g = view.computeGeometry();
             const double grid = view.gridStep (g);
             expectLessOrEqual (grid, 60.0 / 120.0 * g.rate, "au plus une noire");
             const int added = view.addPoint ({ g.xForHeard (2.3 * grid), g.yForNote (g.basePitch + 3.4f) }, true);
+            expect (added > 0 && p.getEnvelope (Env::pitch)[added].type == Envelope::Type::smooth);
             expectGreaterThan (added, 0);
             const auto placed = p.getEnvelope (Env::pitch)[added];
             expectWithinAbsoluteError (g.heardForMs (placed.ms) / grid, 2.0, 1.0e-6, "sur la grille");
-            expectWithinAbsoluteError (placed.value, 3.0f, 1.0e-4f, "sur un demi-ton");
+            expectWithinAbsoluteError (placed.value, 3.4f, 0.01f, "la hauteur, elle, reste libre");
 
             // Vue Amp : la forme d'onde comme on l'entend (le debut, plus aigu, est lu plus vite)
             view.setPitchView (false);
@@ -4854,6 +5166,7 @@ struct SamplerTests : public juce::UnitTest
                 g = view.computeGeometry();
                 view.dragHandleTo (Handle::point (0), { 0.0f, g.yFor (0.3f) });
                 view.addPoint ({ g.xForHeard (0.1 * g.rate), g.yFor (0.4f) });
+                view.setPointTypeOf (1, PointType::sharp);
                 view.dragHandleTo (hEnd, { view.handlePosition (g, hEnd).x + 1.0f, g.yFor (0.9f) });
                 expectEquals (juce::roundToInt (value (ids::length)), 3, "tire vers le haut : toujours 1/8");
                 g = view.computeGeometry();
@@ -4888,7 +5201,7 @@ struct SamplerTests : public juce::UnitTest
                 click (empty, 1, false);
                 expectEquals (p.getEnvelope (Env::amp).count, count + 1, "un clic : un point");
                 expectWithinAbsoluteError (p.getEnvelope (Env::amp)[2].value, 0.15f, 0.01f);
-                expect (p.getEnvelope (Env::amp)[2].type == PointType::sharp);
+                expect (p.getEnvelope (Env::amp)[2].type == PointType::smooth);
                 g = view.computeGeometry();
                 click ({ g.xForHeard (g.releaseEnd) + 60.0f, g.yFor (0.6f) }, 1, false);
                 expectEquals (p.getEnvelope (Env::amp).count, count + 1, "apres le note off : rien");
@@ -5222,7 +5535,30 @@ struct SamplerTests : public juce::UnitTest
             q.setStateInformation (state.getData(), (int) state.getSize());
             expectEquals (q.getShownSection(), (int) SamplerProcessor::keysSection);
 
-            // Filtre et bruit : une diode les coupe sans perdre les reglages
+            // Filtre et bruit : coupes par defaut ; une diode les coupe sans perdre les reglages
+            for (int layer = 0; layer < numLayers; ++layer)
+                for (auto* id : { ids::filterOn, ids::noiseOn })
+                    expectEquals (p.apvts.getRawParameterValue (paramId (id, layer))->load(), 0.0f, "coupe par defaut");
+            {
+                // Un projet d'avant ces diodes : son filtre et son bruit jouent toujours
+                juce::MemoryBlock old;
+                p.getStateInformation (old);
+                auto tree = juce::ValueTree::readFromData (old.getData(), old.getSize());
+                auto params = tree.getChildWithName ("Params");
+                for (auto* id : { "filteron", "noiseon", "b_filteron", "b_noiseon" })
+                    params.removeChild (params.getChildWithProperty ("id", id), nullptr);
+                params.getChildWithProperty ("id", "hpf").setProperty ("value", 300.0f, nullptr);
+                params.getChildWithProperty ("id", "b_noise").setProperty ("value", 25.0f, nullptr);
+                juce::MemoryOutputStream out;
+                tree.writeToStream (out);
+                SamplerProcessor r;
+                r.setStateInformation (out.getData(), (int) out.getDataSize());
+                expect (r.settingsFor (0).hpfOn(), "ancien projet : le filtre reste allume");
+                expectGreaterThan (r.settingsFor (1).noiseLevel, 0.0f, "ancien projet : le bruit de B aussi");
+                SamplerProcessor same;
+                same.setStateInformation (old.getData(), (int) old.getSize());
+                expectEquals (same.apvts.getRawParameterValue (ids::filterOn)->load(), 0.0f, "un projet recent garde son choix");
+            }
             auto setRaw = [&p] (const char* id, float v)
             {
                 auto* param = dynamic_cast<juce::RangedAudioParameter*> (p.apvts.getParameter (id));
@@ -5230,6 +5566,8 @@ struct SamplerTests : public juce::UnitTest
             };
             setRaw (ids::hpf, 200.0f);
             setRaw (ids::noise, 30.0f);
+            setRaw (ids::filterOn, 1.0f);
+            setRaw (ids::noiseOn, 1.0f);
             expect (p.currentSettings().hpfOn());
             expectGreaterThan (p.currentSettings().noiseLevel, 0.0f);
             setRaw (ids::filterOn, 0.0f);
@@ -5585,7 +5923,8 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
 /** --snapshot-sampler fichier.png : l'interface du Dovaky Sampler avec une basse et une enveloppe reglee.
     --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur).
     --snapshot-sampler-wave : la forme d'onde de B sous l'enveloppe de A ; --snapshot-sampler-phase : et A tourne de 90 degres. */
-static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false, float rotation = 0.0f)
+static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false, float rotation = 0.0f,
+                            bool settings = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
@@ -5649,7 +5988,8 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         else
         {
             // Les trois types de points : Hard (angle), Step (palier), Smooth (la courbe s'etire vers lui)
-            add (0.0, 0.0f, 0.0f); add (25.0, 1.0f, 0.0f); add (70.0, 0.5f, 0.0f, Type::step);
+            e.attackCurve = 0.4f;
+            add (25.0, 1.0f, 0.0f); add (70.0, 0.5f, 0.0f, Type::step);
             add (110.0, 0.9f, 0.0f); add (170.0, 0.1f, 0.0f, Type::smooth); add (230.0, 0.75f, 0.0f); add (400.0, 0.3f, 0.0f);
             proc.setEnvelope (sampler::SamplerProcessor::Env::amp, e);
         }
@@ -5657,7 +5997,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
     if (! pitchView)
     {
         // Filtre, bruit, parties tonale / bruit, et un layer B tire dans la bibliotheque
-        for (auto [id, value] : { std::pair<const char*, float> { sampler::ids::hpf, 35.0f }, { sampler::ids::lpf, 4500.0f },
+        for (auto [id, value] : { std::pair<const char*, float> { sampler::ids::filterOn, 1.0f }, { sampler::ids::noiseOn, 1.0f }, { sampler::ids::hpf, 35.0f }, { sampler::ids::lpf, 4500.0f },
                                   { sampler::ids::lpfRes, 30.0f }, { sampler::ids::noise, 12.0f }, { sampler::ids::noiseColour, -30.0f },
                                   { sampler::ids::noiseBass, 40.0f }, { sampler::ids::parts, 1.0f }, { sampler::ids::tonalLow, 3.0f },
                                   { sampler::ids::noiseLevel, -8.0f }, { sampler::ids::noiseHigh, -4.0f } })
@@ -5678,7 +6018,13 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
+    {
         ed->getEnvelope().setPitchView (true);
+        ed->getEnvelope().detectPitch();
+    }
+    std::unique_ptr<sampler::SamplerSettingsPanel> settingsPanel;
+    if (settings)
+        settingsPanel = std::make_unique<sampler::SamplerSettingsPanel> (proc);
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && otherWave && rotation >= 0.0f)
         ed->getEnvelope().zoomBy (40.0, 40.0f);   // l'attaque de pres : la rotation de phase se voit
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && rotation < 0.0f)
@@ -5703,7 +6049,19 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         juce::Graphics g (image);
         g.addTransform (juce::AffineTransform::scale (2.0f));
         editor->paintEntireComponent (g, true);
+        if (settingsPanel != nullptr)
+        {
+            settingsPanel->setLookAndFeel (&editor->getLookAndFeel());
+            settingsPanel->setTopLeftPosition (editor->getWidth() - settingsPanel->getWidth() - 12, 50);
+            g.setColour (colours::panelLight);
+            g.fillRoundedRectangle (settingsPanel->getBounds().toFloat(), 8.0f);
+            g.reduceClipRegion (settingsPanel->getBounds());
+            g.setOrigin (settingsPanel->getPosition());
+            settingsPanel->paintEntireComponent (g, true);
+            settingsPanel->setLookAndFeel (nullptr);
+        }
     }
+    settingsPanel.reset();
     juce::PNGImageFormat format;
     png.deleteFile();
     juce::FileOutputStream out (png);
@@ -5725,11 +6083,11 @@ int main (int argc, char** argv)
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave"
             || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover"
-            || mode == "--snapshot-sampler-curve")
+            || mode == "--snapshot-sampler-curve" || mode == "--snapshot-sampler-settings")
             return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch",
                                     mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
                                     mode == "--snapshot-sampler-phase" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
-                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f);
+                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f, mode == "--snapshot-sampler-settings");
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

@@ -4,7 +4,6 @@
 #include "SamplerEngine.h"
 #include "SamplerParts.h"
 #include "../SoundBrowser.h"
-#include "../TypeColours.h"
 #include "../UndoHistory.h"
 
 namespace dovaky::sampler
@@ -87,6 +86,14 @@ namespace dovaky::sampler
     /** Identifiant d'un parametre pour un son : A garde les identifiants d'origine, B les prefixe de "b_". */
     juce::String paramId (const char* id, int layer);
 
+    /** Couleur de tous les Dovaky Sampler (Settings du sampler) : une preference de l'utilisateur, pas du projet. Elle a
+        son propre fichier : Dovaky Beat, qui garde settings.xml en memoire, l'effacerait en l'enregistrant. */
+    juce::Colour samplerColour();
+    juce::Colour defaultSamplerColour();
+    juce::File samplerPreferencesFile (SampleDatabase&);
+    void loadSamplerColour (const juce::File& preferences);
+    void saveSamplerColour (const juce::File& preferences, juce::Colour);
+
     /** Bibliotheque de Dovaky Beat, lue par tous les Dovaky Sampler (sans analyse : c'est Dovaky Beat qui la tient
         a jour) ; relue quand library.json ou les reglages changent. */
     class SamplerLibrary : public juce::ChangeBroadcaster, private juce::Timer
@@ -99,7 +106,7 @@ namespace dovaky::sampler
     private:
         void timerCallback() override;
         SampleDatabase db;
-        juce::Time cacheStamp, settingsStamp;
+        juce::Time cacheStamp, preferencesStamp;
     };
 
     class SamplerProcessor : public juce::AudioProcessor,
@@ -140,7 +147,6 @@ namespace dovaky::sampler
         void setEditLayer (int layer);
         juce::String pid (const char* id) const { return paramId (id, editLayer); }
         bool isLayerOn() const { return apvts.getRawParameterValue (ids::layer)->load() > 0.5f; }
-        juce::Colour getLayerColour (int layer) const;
         bool hasLayerSound (int layer) const;
 
         // ---- son
@@ -150,8 +156,13 @@ namespace dovaky::sampler
         SampleData::Ptr getPlayedSample() const;
         juce::String getSoundName() const { return L().soundName; }
         juce::File getSampleFile() const { return L().sampleFile; }
-        /** Couleur du type de son (Settings > Track colours de Dovaky Beat) ; celle du reglage s'il n'a pas de type. */
-        juce::Colour getColour() const { return getLayerColour (editLayer); }
+        juce::Colour getColour() const { return samplerColour(); }
+        /** Change la couleur de tous les Dovaky Sampler ouverts, et des prochains. */
+        void setPreferredColour (juce::Colour);
+        /** Les courbes suivent la hauteur (Transpose, Fine, note jouee) au lieu de rester calees sur le temps ; garde
+            dans le projet (cela change le son). */
+        bool isFollowingPitch() const { return followPitch.load(); }
+        void setFollowingPitch (bool on);
         SamplerLibrary* getLibrary() { return library != nullptr ? &(library->get()) : nullptr; }
         juce::String getStatus() const { return status; }
 
@@ -163,7 +174,7 @@ namespace dovaky::sampler
         void setEnvelope (Env which, const Envelope& e);
         static constexpr float maxPitchEnv = 48.0f;
 
-        /** Reglage envoye par Dovaky Beat (pour le son A) : {"name", "sample", "colour" ("ff9b87ff"), "params": {id: valeur}}.
+        /** Reglage envoye par Dovaky Beat (pour le son A) : {"name", "sample", "params": {id: valeur}}.
             Les valeurs sont celles des parametres (ms, %, index pour Length / Mode / Voices) ; "attack" (et les anciens
             acurve, decay, dcurve, sustain, penv, ptime, pcurve) deviennent les points des enveloppes. */
         bool applyPatch (const juce::var& patch);
@@ -314,8 +325,6 @@ namespace dovaky::sampler
             SampleData::Ptr unrotated;         // le son avant la rotation ; nullptr : le son d'origine (sampleLock)
             juce::File sampleFile;
             juce::String soundName;
-            juce::Colour colour { 0xff9b87ff };
-            bool colourFromPatch = false;
             juce::MemoryBlock encodedAudio;    // le son en FLAC dans l'etat du projet (le set reste complet)
             int category = catKick;
             juce::String style, filter;
@@ -342,8 +351,7 @@ namespace dovaky::sampler
             SampleData::Ptr sample;
             juce::File sampleFile, similarRef;
             juce::String soundName, style, filter;
-            juce::Colour colour;
-            bool colourFromPatch = false, samePack = false, favouritesOnly = false, rootOnC = false;
+            bool samePack = false, favouritesOnly = false, rootOnC = false;
             int category = 0, recentChoice = 0;
             float detectedPitch = -1.0f;
             Envelope amp, pitch;
@@ -353,10 +361,10 @@ namespace dovaky::sampler
         {
             juce::ValueTree params;
             std::array<LayerSnapshot, numLayers> layers;
-            bool zeroSnap = true;
+            bool zeroSnap = true, followPitch = false;
             bool operator== (const Snapshot& o) const
             {
-                return zeroSnap == o.zeroSnap && layers == o.layers && params.isEquivalentTo (o.params);
+                return zeroSnap == o.zeroSnap && followPitch == o.followPitch && layers == o.layers && params.isEquivalentTo (o.params);
             }
         };
         Snapshot captureSnapshot();
@@ -400,6 +408,7 @@ namespace dovaky::sampler
         std::unique_ptr<juce::SharedResourcePointer<SamplerLibrary>> library;
         SampleDatabase* database = nullptr;
         bool zeroSnap = true;
+        std::atomic<bool> followPitch { false };
         int shownSection = filterSection;
         FavouriteList favourites;
         juce::Random random;

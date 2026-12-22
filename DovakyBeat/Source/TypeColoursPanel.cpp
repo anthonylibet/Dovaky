@@ -2,14 +2,6 @@
 
 namespace dovaky
 {
-    juce::Colour TypeColoursPanel::Selector::getSwatchColour (int index) const
-    {
-        static const juce::uint32 swatches[16] = { 0xffff3b30, 0xffff5a36, 0xffff9a4d, 0xffffc23d, 0xffd8e86a, 0xff7be38a,
-                                                   0xff38e0b0, 0xff3dd6ff, 0xff5b8cff, 0xff9b87ff, 0xffc77dff, 0xfff59bff,
-                                                   0xffff7eb6, 0xffff3d6e, 0xffb0b4c4, 0xfff2f2f2 };
-        return juce::Colour (swatches[juce::jlimit (0, 15, index)]);
-    }
-
     std::vector<int> TypeColoursPanel::categories()
     {
         std::vector<int> result;

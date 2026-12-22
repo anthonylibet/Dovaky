@@ -132,14 +132,14 @@ namespace dovaky::sampler
             addFloat (ids::lpf, "High cut", frequencyRange(), Settings::maxFilterHz, hz (false));
             addFloat (ids::lpfRes, "High cut resonance", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pc);
             addFloat (ids::keyTrack, "Key tracking", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f, pc);
-            layout.add (std::make_unique<AudioParameterBool> (pid (ids::filterOn), prefix + "Filter on", true));
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::filterOn), prefix + "Filter on", false));
 
             addFloat (ids::noise, "Noise", NormalisableRange<float> (0.0f, 100.0f, 0.1f, 0.5f), 0.0f, pc);
             curve (ids::noiseColour, "Noise colour");
             addFloat (ids::noiseBass, "Noise bass", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, pc);
             layout.add (std::make_unique<AudioParameterChoice> (pid (ids::noiseRoute), prefix + "Noise routing",
                                                                 StringArray { "Pre filter", "Post filter" }, 0));
-            layout.add (std::make_unique<AudioParameterBool> (pid (ids::noiseOn), prefix + "Noise on", true));
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::noiseOn), prefix + "Noise on", false));
 
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::parts), prefix + "Tonal / noise", false));
             // Volume de chaque partie : de -inf (tout en bas) a 0 dB
@@ -183,11 +183,57 @@ namespace dovaky::sampler
     }
 
     //==============================================================================
+    namespace
+    {
+        std::atomic<juce::uint32>& chosenColour()
+        {
+            static std::atomic<juce::uint32> argb { 0 };   // 0 : celle par defaut
+            return argb;
+        }
+
+        juce::PropertiesFile::Options preferencesOptions()
+        {
+            juce::PropertiesFile::Options options;
+            options.storageFormat = juce::PropertiesFile::storeAsXML;
+            options.millisecondsBeforeSaving = -1;
+            return options;
+        }
+    }
+
+    juce::Colour defaultSamplerColour() { return juce::Colour (0xff9b87ff); }
+
+    juce::Colour samplerColour()
+    {
+        const auto argb = chosenColour().load();
+        return argb != 0 ? juce::Colour (argb) : defaultSamplerColour();
+    }
+
+    juce::File samplerPreferencesFile (SampleDatabase& db) { return db.getSettings().getFile().getSiblingFile ("sampler.xml"); }
+
+    void loadSamplerColour (const juce::File& preferences)
+    {
+        const auto hex = juce::PropertiesFile (preferences, preferencesOptions()).getValue ("colour");
+        chosenColour() = hex.isEmpty() ? 0u : ((juce::uint32) hex.getHexValue64() | 0xff000000u);
+    }
+
+    void saveSamplerColour (const juce::File& preferences, juce::Colour colour)
+    {
+        const bool isDefault = colour.withAlpha (1.0f) == defaultSamplerColour();
+        chosenColour() = isDefault ? 0u : (colour.getARGB() | 0xff000000u);
+        juce::PropertiesFile file (preferences, preferencesOptions());
+        if (isDefault)
+            file.removeValue ("colour");
+        else
+            file.setValue ("colour", colour.withAlpha (1.0f).toString());
+        file.save();
+    }
+
+    //==============================================================================
     SamplerLibrary::SamplerLibrary() : db (SampleDatabase::defaultDataDirectory(), false)
     {
-        loadCategoryColours (db.getSettings());
+        loadSamplerColour (samplerPreferencesFile (db));
         cacheStamp = db.getCacheFile().getLastModificationTime();
-        settingsStamp = db.getSettings().getFile().getLastModificationTime();
+        preferencesStamp = samplerPreferencesFile (db).getLastModificationTime();
         startTimer (2000);
     }
 
@@ -203,11 +249,10 @@ namespace dovaky::sampler
             db.reloadFromCache();
             any = true;
         }
-        if (const auto t = db.getSettings().getFile().getLastModificationTime(); t != settingsStamp)
+        if (const auto t = samplerPreferencesFile (db).getLastModificationTime(); t != preferencesStamp)
         {
-            settingsStamp = t;
-            db.getSettings().reload();
-            loadCategoryColours (db.getSettings());
+            preferencesStamp = t;   // la couleur choisie dans un autre logiciel (les autres sampler d'ici l'ont deja)
+            loadSamplerColour (samplerPreferencesFile (db));
             any = true;
         }
         if (any)
@@ -261,10 +306,9 @@ namespace dovaky::sampler
         if (newCategory < 0 || newCategory >= numCategories || ! isLaneCategory (newCategory) || isLoopOnlyCategory (newCategory))
             return;
         auto& l = L();
-        if (newCategory == l.category && ! l.colourFromPatch)
+        if (newCategory == l.category)
             return;
         l.category = newCategory;
-        l.colourFromPatch = false;
         l.similarRef = juce::File();
         l.style = styleToKeep (getDatabase(), l.style, l.category, false);
         randomSample();
@@ -410,10 +454,19 @@ namespace dovaky::sampler
         changed();
     }
 
-    juce::Colour SamplerProcessor::getLayerColour (int layer) const
+    void SamplerProcessor::setPreferredColour (juce::Colour colour)
     {
-        const auto& l = layers[(size_t) juce::jlimit (0, numLayers - 1, layer)];
-        return l.colourFromPatch ? l.colour : categoryColour (l.category);
+        saveSamplerColour (samplerPreferencesFile (getDatabase()), colour);
+        if (auto* lib = getLibrary())
+            lib->sendChangeMessage();   // les autres Dovaky Sampler ouverts
+        changed();
+    }
+
+    void SamplerProcessor::setFollowingPitch (bool on)
+    {
+        followPitch = on;
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+        changed();
     }
 
     bool SamplerProcessor::hasLayerSound (int layer) const
@@ -492,6 +545,7 @@ namespace dovaky::sampler
         s.ampTime = value (ids::ampTime);
         s.pitchMix = value (ids::pitchMix) / 100.0f;
         s.pitchTime = value (ids::pitchTimeScale);
+        s.followPitch = followPitch.load();
         s.gate = value (ids::mode) > 0.5f;
         s.poly = value (ids::voices) > 0.5f;
         s.rootNote = juce::roundToInt (value (ids::root));
@@ -532,7 +586,7 @@ namespace dovaky::sampler
         void sanitize (Envelope& e, SamplerProcessor::Env which)
         {
             if (which == SamplerProcessor::Env::amp)
-                e.sanitize (0.0f, 1.0f);
+                e.sanitize (0.0f, 1.0f, true);
             else
                 e.sanitize (-SamplerProcessor::maxPitchEnv, SamplerProcessor::maxPitchEnv);
         }
@@ -1028,26 +1082,12 @@ namespace dovaky::sampler
                     break;
                 }
         }
-        if (const auto c = patch.getProperty ("colour", juce::var()); c.isString() && c.toString().isNotEmpty())
-        {
-            l.colour = juce::Colour::fromString (c.toString()).withAlpha (1.0f);
-            l.colourFromPatch = true;
-        }
-        else if (c.isInt() || c.isInt64() || c.isDouble())
-        {
-            l.colour = juce::Colour ((juce::uint32) (juce::int64) c).withAlpha (1.0f);
-            l.colourFromPatch = true;
-        }
-
         // Recherche du son de la piste : on continue a chercher la ou elle en etait
         juce::File file (patch.getProperty ("sample", "").toString());
         if (const auto browse = patch.getProperty ("browse", juce::var()); browse.isObject())
         {
             if (const int c = categoryFromId (browse.getProperty ("category", "").toString()); c >= 0)
-            {
                 l.category = c;
-                l.colourFromPatch = false;   // la couleur suit le type (et Settings > Track colours)
-            }
             l.style = browse.getProperty ("style", "").toString();
             l.filter = browse.getProperty ("filter", "").toString();
             l.samePack = (bool) browse.getProperty ("samePack", false);
@@ -1110,8 +1150,8 @@ namespace dovaky::sampler
     bool SamplerProcessor::LayerSnapshot::operator== (const LayerSnapshot& o) const
     {
         return sample == o.sample && sampleFile == o.sampleFile && similarRef == o.similarRef
-            && soundName == o.soundName && style == o.style && filter == o.filter && colour == o.colour
-            && colourFromPatch == o.colourFromPatch && samePack == o.samePack && favouritesOnly == o.favouritesOnly
+            && soundName == o.soundName && style == o.style && filter == o.filter
+            && samePack == o.samePack && favouritesOnly == o.favouritesOnly
             && rootOnC == o.rootOnC && category == o.category && recentChoice == o.recentChoice
             && amp == o.amp && pitch == o.pitch;
     }
@@ -1121,6 +1161,7 @@ namespace dovaky::sampler
         Snapshot s;
         s.params = apvts.copyState();
         s.zeroSnap = zeroSnap;
+        s.followPitch = followPitch;
         for (size_t i = 0; i < layers.size(); ++i)
         {
             const auto& l = layers[i];
@@ -1134,8 +1175,6 @@ namespace dovaky::sampler
             t.soundName = l.soundName;
             t.style = l.style;
             t.filter = l.filter;
-            t.colour = l.colour;
-            t.colourFromPatch = l.colourFromPatch;
             t.samePack = l.samePack;
             t.favouritesOnly = l.favouritesOnly;
             t.rootOnC = l.rootOnC;
@@ -1153,6 +1192,7 @@ namespace dovaky::sampler
     {
         apvts.replaceState (s.params.createCopy());
         zeroSnap = s.zeroSnap;
+        followPitch = s.followPitch;
         const int edited = editLayer;
         for (int i = 0; i < numLayers; ++i)
         {
@@ -1165,8 +1205,6 @@ namespace dovaky::sampler
             l.similarRef = t.similarRef;
             l.style = t.style;
             l.filter = t.filter;
-            l.colour = t.colour;
-            l.colourFromPatch = t.colourFromPatch;
             l.samePack = t.samePack;
             l.favouritesOnly = t.favouritesOnly;
             l.rootOnC = t.rootOnC;
@@ -1205,8 +1243,6 @@ namespace dovaky::sampler
     {
         state.setProperty ("name", l.soundName, nullptr);
         state.setProperty ("file", l.sampleFile.getFullPathName(), nullptr);
-        state.setProperty ("colour", (int) l.colour.getARGB(), nullptr);
-        state.setProperty ("patchColour", l.colourFromPatch, nullptr);
         state.setProperty ("category", juce::String (categoryInfo (l.category).id), nullptr);
         state.setProperty ("style", l.style, nullptr);
         state.setProperty ("filter", l.filter, nullptr);
@@ -1230,6 +1266,7 @@ namespace dovaky::sampler
         state.setProperty ("version", 2, nullptr);
         saveLayer (state, layers[0]);   // le son A a la racine (comme les versions sans layer)
         state.setProperty ("zeroSnap", zeroSnap, nullptr);
+        state.setProperty ("followPitch", followPitch.load(), nullptr);
         state.setProperty ("uiSection", shownSection, nullptr);
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
@@ -1274,9 +1311,7 @@ namespace dovaky::sampler
             editLayer = edited;
             return;
         }
-        l.colour = juce::Colour ((juce::uint32) (int) state.getProperty ("colour", (int) l.colour.getARGB()));
         const int savedCategory = categoryFromId (state.getProperty ("category", "").toString());
-        l.colourFromPatch = savedCategory < 0 || (bool) state.getProperty ("patchColour", false);
         if (savedCategory >= 0)
             l.category = savedCategory;
         l.style = state.getProperty ("style", "").toString();
@@ -1307,10 +1342,18 @@ namespace dovaky::sampler
         if (! state.hasType ("DovakySampler"))
             return;
         stateRestored = true;
-        const auto params = state.getChildWithName (apvts.state.getType());
+        auto params = state.getChildWithName (apvts.state.getType());
         if (params.isValid())
+        {
+            // Un projet d'avant les diodes du filtre et du bruit : ils etaient toujours allumes
+            for (int layer = 0; layer < numLayers; ++layer)
+                for (auto* id : { ids::filterOn, ids::noiseOn })
+                    if (const auto name = paramId (id, layer); ! params.getChildWithProperty ("id", name).isValid())
+                        params.appendChild (juce::ValueTree ("PARAM", { { "id", name }, { "value", 1.0f } }), nullptr);
             apvts.replaceState (params);
+        }
         zeroSnap = (bool) state.getProperty ("zeroSnap", true);
+        followPitch = (bool) state.getProperty ("followPitch", false);
         shownSection = juce::jlimit (0, numSections - 1, (int) state.getProperty ("uiSection", filterSection));
         favourites.fromString (state.getProperty ("favourites", "").toString());
         loadLayer (state, 0, params);

@@ -19,7 +19,7 @@ namespace dovaky::sampler
         sustain = juce::jlimit (0.0f, 1.0f, sustain);
         attackMs = juce::jmax (0.0, attackMs);
         if (attackMs > 0.0)
-            e.points[(size_t) e.count++] = { 0.0, 0.0f, juce::jlimit (-1.0f, 1.0f, attackCurve) };
+            e.attackCurve = juce::jlimit (-1.0f, 1.0f, attackCurve);   // le premier point, plus tard que la note
         e.points[(size_t) e.count++] = { attackMs, 1.0f, juce::jlimit (-1.0f, 1.0f, decayCurve) };
         if (sustain < 1.0f)
             e.points[(size_t) e.count++] = { attackMs + juce::jmax (0.0, decayMs), sustain, 0.0f };
@@ -41,6 +41,8 @@ namespace dovaky::sampler
 
     bool Envelope::isFlat() const
     {
+        if (hasAttack())
+            return false;
         for (int i = 1; i < count; ++i)
             if (std::abs (points[(size_t) i].value - points[0].value) > 1.0e-6f)
                 return false;
@@ -149,9 +151,9 @@ namespace dovaky::sampler
         return ! hasLoop() && last().value <= 0.0f && at >= std::round (endMs() * samplesPerMs);
     }
 
-    void Envelope::sanitize (float lo, float hi)
+    void Envelope::sanitize (float lo, float hi, bool attackAllowed)
     {
-        count = juce::jlimit (1, maxPoints, count);
+        count = juce::jlimit (1, maxUserPoints, count);
         double previous = 0.0;
         for (int i = 0; i < count; ++i)
         {
@@ -160,12 +162,13 @@ namespace dovaky::sampler
             if (! std::isfinite (p.value)) p.value = lo;
             if (! std::isfinite (p.curve)) p.curve = 0.0f;
             if ((int) p.type >= numTypes) p.type = Type::sharp;
-            p.ms = i == 0 ? 0.0 : juce::jlimit (previous, 600000.0, p.ms);
+            p.ms = i == 0 && ! attackAllowed ? 0.0 : juce::jlimit (previous, 600000.0, p.ms);
             p.value = juce::jlimit (lo, hi, p.value);
             p.curve = juce::jlimit (-1.0f, 1.0f, p.curve);
             previous = p.ms;
         }
         noteOffValue = std::isfinite (noteOffValue) && noteOffValue >= 0.0f ? juce::jlimit (juce::jmax (0.0f, lo), juce::jmax (0.0f, hi), noteOffValue) : -1.0f;
+        attackCurve = attackAllowed && std::isfinite (attackCurve) ? juce::jlimit (-1.0f, 1.0f, attackCurve) : 0.0f;
         points[(size_t) count - 1].curve = 0.0f;
         for (int i = count; i < maxPoints; ++i)
             points[(size_t) i] = {};
@@ -179,12 +182,12 @@ namespace dovaky::sampler
         if (count >= maxPoints)
             return -1;
         ms = juce::jmax (0.0, ms);
-        int index = 1;
+        int index = ms < points[0].ms ? 0 : 1;   // pendant l'attaque : il devient le premier point
         while (index < count && points[(size_t) index].ms <= ms)
             ++index;
         for (int i = count; i > index; --i)
             points[(size_t) i] = points[(size_t) i - 1];
-        points[(size_t) index] = { ms, value, index < count ? points[(size_t) index - 1].curve : 0.0f, type };
+        points[(size_t) index] = { ms, value, index > 0 && index < count ? points[(size_t) index - 1].curve : 0.0f, type };
         ++count;
         if (loopStart >= index)
             ++loopStart;
@@ -193,8 +196,14 @@ namespace dovaky::sampler
 
     void Envelope::remove (int index)
     {
-        if (index <= 0 || index >= count)
+        if (index < 0 || index >= count || (index == 0 && ! hasAttack()))
             return;   // le premier point reste (le debut de la note)
+        if (count == 1)
+        {
+            points[0] = { 0.0, points[0].value };   // seul : c'est l'attaque qu'on enleve
+            attackCurve = 0.0f;
+            return;
+        }
         for (int i = index; i + 1 < count; ++i)
             points[(size_t) i] = points[(size_t) i + 1];
         --count;
@@ -215,6 +224,20 @@ namespace dovaky::sampler
             e[i].ms = points[(size_t) i].ms * timeScale;
             e[i].value = valueOffset + valueScale * points[(size_t) i].value;
         }
+        return e;
+    }
+
+    Envelope Envelope::withAttack() const
+    {
+        Envelope e = *this;
+        if (! hasAttack() || count >= maxPoints)
+            return e;
+        for (int i = count; i > 0; --i)
+            e.points[(size_t) i] = points[(size_t) i - 1];
+        e.points[0] = { 0.0, 0.0f, attackCurve };
+        ++e.count;
+        ++e.loopStart;
+        e.attackCurve = 0.0f;
         return e;
     }
 
@@ -247,7 +270,12 @@ namespace dovaky::sampler
     Envelope Settings::heardAmp (double noteOffMs) const
     {
         const float mix = juce::jlimit (0.0f, 1.0f, ampMix);
-        return amp.withNoteOff (noteOffMs).scaled (juce::jlimit (minTime, maxTime, ampTime), mix, 1.0f - mix);
+        return amp.withAttack().withNoteOff (noteOffMs).scaled (juce::jlimit (minTime, maxTime, ampTime), mix, 1.0f - mix);
+    }
+
+    double Settings::followScale (int note) const
+    {
+        return followPitch ? std::exp2 (-((double) (note - rootNote) + (double) transpose) / 12.0) : 1.0;
     }
 
     Envelope Settings::heardPitch() const
@@ -257,10 +285,12 @@ namespace dovaky::sampler
 
     juce::String Envelope::toString() const
     {
-        // "boucle debut [note off];ms valeur courbe type;..."
+        // "boucle debut [note off [courbe d'attaque]];ms valeur courbe type;..." (note off -1 : pas encore tire)
         juce::StringArray parts;
+        const bool withCurve = std::abs (attackCurve) > 1.0e-7f;
         parts.add (juce::String (loop ? 1 : 0) + " " + juce::String (loopStart)
-                   + (noteOffValue >= 0.0f ? " " + juce::String ((double) noteOffValue, 7) : juce::String()));
+                   + (noteOffValue >= 0.0f ? " " + juce::String ((double) noteOffValue, 7) : withCurve ? juce::String (" -1") : juce::String())
+                   + (withCurve ? " " + juce::String ((double) attackCurve, 7) : juce::String()));
         for (int i = 0; i < count; ++i)
         {
             const auto& p = points[(size_t) i];
@@ -280,8 +310,9 @@ namespace dovaky::sampler
         e.loop = head[0].getIntValue() != 0;
         e.loopStart = head[1].getIntValue();
         e.noteOffValue = head.size() > 2 ? head[2].getFloatValue() : -1.0f;
+        e.attackCurve = head.size() > 3 ? head[3].getFloatValue() : 0.0f;
         e.count = 0;
-        for (int i = 1; i < parts.size() && e.count < maxPoints; ++i)
+        for (int i = 1; i < parts.size() && e.count < maxUserPoints; ++i)
         {
             const auto v = juce::StringArray::fromTokens (parts[i], " ", "");
             if (v.size() < 3)
@@ -299,7 +330,8 @@ namespace dovaky::sampler
     bool Envelope::operator== (const Envelope& o) const
     {
         if (count != o.count || loop != o.loop || loopStart != o.loopStart
-            || std::abs (juce::jmax (-1.0f, noteOffValue) - juce::jmax (-1.0f, o.noteOffValue)) > 1.0e-6f)
+            || std::abs (juce::jmax (-1.0f, noteOffValue) - juce::jmax (-1.0f, o.noteOffValue)) > 1.0e-6f
+            || std::abs (attackCurve - o.attackCurve) > 1.0e-6f)
             return false;
         for (int i = 0; i < count; ++i)
         {
@@ -595,8 +627,9 @@ namespace dovaky::sampler
         v.stop();
         const double increment = incrementFor (note, s, sample->sampleRate, outputRate);
         auto shape = s.shape;
-        shape.lengthBeats *= s.lengthScale();
-        shape.lengthMs *= s.lengthScale();
+        const double follow = s.followScale (note);
+        shape.lengthBeats *= s.lengthScale() * follow;
+        shape.lengthMs *= s.lengthScale() * follow;
         v.shape = makeVoiceShape (shape, bpm, outputRate, sample->sampleRate, sample->buffer.getNumSamples(), increment);
         v.sample = sample;
         v.position = (double) v.shape.start;
@@ -604,15 +637,15 @@ namespace dovaky::sampler
         v.gain = gainFor (velocity, s);
         v.note = note;
         v.elapsed = 0;
-        v.samplesPerMs = outputRate * 0.001;
+        v.samplesPerMs = outputRate * 0.001 * follow;   // la courbe suit la hauteur : tous ses temps avec elle
         v.noteOffMs = s.gate ? s.lengthMs (bpm) : -1.0;
         if (v.noteOffMs > 0.0)   // meme au-dela de la fin du son : l'enveloppe de hauteur peut le ralentir
-            v.shape.length = juce::jmax (1, (int) std::round (v.noteOffMs * s.lengthScale() * outputRate * 0.001));
+            v.shape.length = juce::jmax (1, (int) std::round (v.noteOffMs * s.lengthScale() * v.samplesPerMs));
         v.amp = s.heardAmp (v.noteOffMs);
         v.releaseFrom = juce::jmax (0.0f, v.shapeGain (0));
         v.pitch = s.heardPitch();
         v.pitchMoves = ! v.pitch.isFlatAt (0.0f);
-        v.releaseLength = juce::jmax (1, (int) std::round (s.releaseMs * 0.001 * outputRate));
+        v.releaseLength = juce::jmax (1, (int) std::round (s.releaseMs * v.samplesPerMs));
         v.releaseCurve = s.releaseCurve;
         v.releaseLeft = v.chokeLeft = -1;
         v.held = true;
@@ -730,104 +763,5 @@ namespace dovaky::sampler
                     return (double) (std::abs (a) < std::abs (c) ? i - 1 : i);
             }
         return position;
-    }
-
-    std::vector<PitchPoint> trackPitch (const SampleData& sample, int maxPoints)
-    {
-        std::vector<PitchPoint> points;
-        const auto& b = sample.buffer;
-        const int frames = b.getNumSamples(), channels = b.getNumChannels();
-        if (frames < 64 || channels == 0 || sample.sampleRate <= 0.0)
-            return points;
-
-        // Son mono reduit a ~8 kHz (moyenne de chaque groupe : un filtre passe-bas simple)
-        const int factor = juce::jmax (1, (int) (sample.sampleRate / 8000.0));
-        const double rate = sample.sampleRate / factor;
-        const int n = frames / factor;
-        std::vector<float> x ((size_t) n, 0.0f);
-        float peak = 0.0f;
-        for (int i = 0; i < n; ++i)
-        {
-            float sum = 0.0f;
-            for (int k = 0; k < factor; ++k)
-                for (int ch = 0; ch < channels; ++ch)
-                    sum += b.getSample (ch, i * factor + k);
-            x[(size_t) i] = sum / (float) (factor * channels);
-            peak = juce::jmax (peak, std::abs (x[(size_t) i]));
-        }
-        if (peak < 1.0e-5f)
-            return points;
-
-        const int tauMin = juce::jmax (2, (int) (rate / 1600.0)), tauMax = (int) (rate / 25.0);
-        const int window = tauMax;   // une periode de la note la plus grave : suit les chutes rapides (808)
-        const int hop = juce::jmax (juce::jmax (1, (int) (rate * 0.004)), (n + maxPoints - 1) / juce::jmax (1, maxPoints));
-        std::vector<float> d ((size_t) tauMax + 2, 0.0f);
-        const float silence = peak * 0.01f;   // -40 dB sous le maximum : rien a entendre
-
-        if (n < window + tauMax + 2)
-            return points;   // trop court pour la note la plus grave
-
-        int lastFrom = -1;
-        for (int at = 0; at + window / 2 < n; at += hop)
-        {
-            PitchPoint p;
-            const int from = juce::jmin (juce::jmax (0, at - window / 2), n - window - tauMax - 1);
-            if (from == lastFrom)
-                continue;   // aux bords, la fenetre ne bouge plus
-            lastFrom = from;
-            p.position = (from + window * 0.5) * factor;   // le centre de la fenetre
-            double energy = 0.0;
-            for (int j = 0; j < window; ++j)
-                energy += (double) x[(size_t) (from + j)] * x[(size_t) (from + j)];
-            if (std::sqrt (energy / window) < silence)
-            {
-                points.push_back (p);
-                continue;
-            }
-            // YIN : difference, puis moyenne cumulee normalisee ; le premier creux sous le seuil
-            double running = 0.0;
-            int best = -1;
-            for (int tau = 1; tau <= tauMax; ++tau)
-            {
-                double sum = 0.0;
-                const float* a = x.data() + from;
-                const float* c = a + tau;
-                for (int j = 0; j < window; ++j)
-                {
-                    const double diff = (double) a[j] - c[j];
-                    sum += diff * diff;
-                }
-                running += sum;
-                d[(size_t) tau] = running > 0.0 ? (float) (sum * tau / running) : 1.0f;
-            }
-            for (int tau = tauMin; tau < tauMax; ++tau)
-                if (d[(size_t) tau] < 0.2f)
-                {
-                    while (tau + 1 < tauMax && d[(size_t) tau + 1] < d[(size_t) tau])
-                        ++tau;
-                    best = tau;
-                    break;
-                }
-            if (best > 0)
-            {
-                // Interpolation parabolique autour du creux
-                const double y0 = d[(size_t) best - 1], y1 = d[(size_t) best], y2 = d[(size_t) best + 1];
-                const double den = y0 - 2.0 * y1 + y2;
-                const double t = best + (std::abs (den) > 1.0e-12 ? 0.5 * (y0 - y2) / den : 0.0);
-                const double hz = rate / t;
-                p.note = (float) (69.0 + 12.0 * std::log2 (hz / 440.0));
-            }
-            points.push_back (p);
-        }
-
-        // Median sur 3 points : retire les sauts isoles (erreurs d'octave)
-        auto smoothed = points;
-        for (size_t i = 1; i + 1 < points.size(); ++i)
-        {
-            const float a = points[i - 1].note, c = points[i].note, e = points[i + 1].note;
-            if (a >= 0.0f && c >= 0.0f && e >= 0.0f)
-                smoothed[i].note = juce::jmax (juce::jmin (a, c), juce::jmin (juce::jmax (a, c), e));
-        }
-        return smoothed;
     }
 }

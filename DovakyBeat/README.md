@@ -239,7 +239,7 @@ Dovaky Beat (c'est Dovaky Beat qui l'analyse et la tient à jour ; le sampler la
 
 | | |
 |---|---|
-| **Type** | Kick, Snare, Bass… Changer de type tire un son de ce type (le style est gardé s'il a des sons de ce type) ; la couleur suit le type (**Settings → Track colours** de Dovaky Beat). |
+| **Type** | Kick, Snare, Bass… Changer de type tire un son de ce type (le style est gardé s'il a des sons de ce type) ; la couleur, elle, ne suit pas le type : elle se choisit dans les **réglages** du sampler. |
 | **Style** | Le même grand panneau des styles que dans Dovaky Beat (plusieurs choix possibles). |
 | **◀ ▶ 🎲 ▶** | Son précédent / suivant, son au hasard (les plus récents sortent plus souvent), écouter. |
 | **Pack · Similaires · Filtre · ★ · Favoris** | Rester dans le pack du son, sons qui sonnent le plus pareil, filtre par mots (*punchy 909*), garder le son en favori, ne parcourir que les favoris : exactement comme sur une piste. |
@@ -261,17 +261,22 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - **un clic ajoute un point** (un seul, pas un double-clic) : dans le vide, sous la souris ; près de la courbe, **sur**
   elle : un **petit point** de la couleur de la courbe la suit et montre où il va se poser (Grid allumé : il colle aux
   lignes de la grille quand il passe à côté). Garde le bouton enfoncé pour le tirer aussitôt. **Double-clic sur un
-  point** : l'enlève (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
+  point** : l'enlève ;
+- **le premier point tire vers la droite** (vue Amp) : c'est l'**attaque**, le son monte depuis zéro jusqu'à lui. Ramené au
+  bord gauche (ou enlevé) : plus d'attaque. En vue Pitch, il reste au début de la note ;
+- **la courbe de l'attaque et du release** se règle en **tirant directement leur ligne** : elle passe sous la souris.
+  Double-clic sur le release : de nouveau droit. Un simple clic sur l'attaque ajoute un point ;
 - **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins) ;
 - **Grid** (en haut, éteint par défaut) : allumé, les points se calent sur la **grille au tempo** (de la noire à la
-  quadruple croche : plus on zoome, plus elle est fine) et, en vue **Pitch**, sur les **demi-tons entiers**.
+  quadruple croche : plus on zoome, plus elle est fine). Grid ne touche que le **temps**, dans les deux vues. En vue
+  **Pitch**, **Cmd** (Ctrl sous Windows) pendant qu'on tire un point cale sa **hauteur sur une note**.
   Maintiens **Maj** pour faire l'inverse le temps d'un geste (Grid éteint : caler ; allumé : placer librement) ;
 - **un clic sur un point** le fait passer de **Hard** (rond plein : la courbe passe par lui, avec un **angle**) à
   **Smooth** (anneau : comme dans ShaperBox, la courbe **s'étire vers le point sans passer par lui**, tout en
   douceur ; le point reste dans le vide, et la courbe ne va jamais au-delà), et inversement. Deux Smooth de
   suite : la courbe passe entre eux, en vague. Un troisième type, **Step** (rond barré : un **palier**, la
   valeur reste jusqu'au point suivant puis saute), se choisit au **clic droit** (*Hard / Smooth / Step point*)
-  ou avec **Alt + clic** (les trois types tour à tour). Les nouveaux points sont Hard. Après le dernier point,
+  ou avec **Alt + clic** (les trois types tour à tour). Les nouveaux points sont Smooth. Après le dernier point,
   la valeur reste (un dernier point à 0 % arrête la note) ;
 - **clic droit** : type du point, supprimer un point, ajouter un point, *Reset (flat)* ;
 - tirer **le début** (ligne de gauche), **la fin** (ligne de droite : durée libre en ms ; avec **Maj**, la valeur
@@ -279,32 +284,42 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - comme dans ShaperBox, chaque point s'attrape **un peu autour de lui** : quand la souris arrive dans cette
   zone, un **halo** de la couleur du son l'entoure (le point grossit), pour savoir ce qu'on va prendre ;
   le début et la fin ne bougent qu'en tirant leur ligne ;
-- en **Gate**, le **note off** est le dernier point de l'enveloppe : un **losange de la couleur du son** (trait
-  pointillé, « note off »). Il se règle comme les autres points : sa **hauteur** (même plus haut que le point d'avant),
+- en **Gate**, le **note off** est le dernier point de l'enveloppe : un **rond blanc au cœur de la couleur du son**, sur un trait
+  pointillé. Il se règle comme les autres points : sa **hauteur** (même plus haut que le point d'avant),
   son temps (entre ses voisins, avec la grille), et **Time** le déplace avec eux. Les boutons 1/32 … Full le placent
   sur une valeur de note ; le tirer seulement de haut en bas garde cette valeur. Le **release** en descend. Une note
   plus courte que la forme s'arrête **en autant de temps que ce release**, depuis le niveau où elle en est. On ne pose
   pas de point après lui ; ceux qui s'y trouvent (durée raccourcie) restent dans le vide, sans trait ;
 - l'axe est le **temps qu'on entend** : **Transpose, Fine** et l'enveloppe de hauteur ne déplacent ni la courbe, ni la
   grille, ni le note off ; c'est la **forme d'onde** qui se resserre (plus aigu) ou s'étire (plus grave). Si le son ne
-  tient plus dans la vue, **Fit** le recadre ;
+  tient plus dans la vue, **Fit** le recadre. Les courbes gardent donc leur groove ; pour qu'elles **suivent la hauteur**
+  comme le sample (une octave plus haut : deux fois plus court), voir les **réglages** plus bas ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **pincer / écarter deux doigts** sur le pad, ou **molette** (autour de la souris), **Maj + molette**
   fait défiler, **Fit** (en haut, quand on a zoomé) : tout le son. Au plus près, on voit chaque échantillon ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
   hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est
-  bien sur C. L'**enveloppe de hauteur** (ligne blanche, en demi-tons autour de la note, ±48) se dessine
+  bien sur C. Elle se calcule **à la demande**, avec le bouton **Detect pitch** (re-clic : la masque ; *No pitch found*
+  si le son n'a pas de hauteur claire). L'**enveloppe de hauteur** (ligne blanche, en demi-tons autour de la note, ±48) se dessine
   avec les mêmes gestes. Monter ou descendre un point ne fait pas glisser
-  les autres sur le côté ; la forme d'onde de la vue Amp suit cette enveloppe. Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, et l'échelle s'agrandit
-  pendant qu'on tire (on voit bien +24 st) ;
+  les autres sur le côté ; la forme d'onde de la vue Amp suit cette enveloppe. Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons. L'échelle
+  des notes **ne bouge pas** pendant qu'on règle : elle défile seulement quand un point atteint le bord, ou avec
+  **Maj + molette** (en vue Pitch) ; **Fit** la recadre ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
 - les enveloppes se règlent **pendant que les notes jouent**, s'annulent (Ctrl/Cmd+Z), et sont gardées dans
   le projet (chaque son, A et B, a les siennes). Un ancien projet (attaque, decay, sustain, enveloppe de
-  hauteur) est converti en points, à l'identique. Dovaky Beat envoie l'attaque de la piste comme les deux
-  premiers points du volume ;
+  hauteur) est converti en points, à l'identique. Dovaky Beat envoie l'attaque de la piste : le premier
+  point du volume ;
 - la grille suit le tempo (les temps plus marqués). Un clic sur la forme d'onde ne joue pas le son
   (▶ en haut pour l'écouter).
+
+**Réglages** (la roue, en haut à droite) :
+- **Curves when the pitch changes** : *Keep the timing* (par défaut : Transpose, Fine et la note jouée ne changent pas la
+  durée des enveloppes, le groove reste) ou *Follow the pitch* (les enveloppes, la durée libre et le release se resserrent ou
+  s'étirent avec le sample ; à l'écran, plus rien ne bouge quand on transpose). Gardé **dans le projet**, pour ce sampler ;
+- **Colour of every Dovaky Sampler** : une préférence, la même pour **tous** les Dovaky Sampler, ceux qui sont déjà ouverts
+  compris. **Default** revient au violet. Les couleurs par type de son ne concernent que Dovaky Beat.
 
 Juste sous la courbe, dans le même bloc : **Start, Release, Mix, Time** (vue **Amp**) ; en vue **Pitch** :
 **Glide** (en Mono : une note jouée pendant que la précédente est tenue glisse jusqu'à sa hauteur sans
@@ -369,7 +384,7 @@ la valeur de note la plus proche).
 
 En bas à gauche, quatre onglets : **FILTER**, **NOISE**, **TONAL / NOISE** et **KEYS** (le clavier). Un onglet
 est toujours ouvert. Les trois premiers ont un **voyant** (un rond plein) qui allume ou coupe la section :
-gris = coupée, couleur de la piste = allumée. Les réglages restent quand on coupe.
+gris = coupée, en couleur = allumée. Tout est coupé par défaut. Les réglages restent quand on coupe.
 La fenêtre garde l'onglet ouvert dans le projet.
 
 - **FILTER** : **Low cut** (passe-haut, première icône) et **High cut** (passe-bas, deuxième icône),

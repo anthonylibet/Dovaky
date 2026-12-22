@@ -10,7 +10,7 @@ namespace dovaky::sampler
     struct Envelope
     {
         static constexpr int maxUserPoints = 32;             // ceux qu'on pose
-        static constexpr int maxPoints = maxUserPoints + 1;  // et le note off, ajoute pour jouer (withNoteOff)
+        static constexpr int maxPoints = maxUserPoints + 2;  // et, pour jouer, le debut de l'attaque et le note off
         /** Type d'un point : Hard (sharp : segments droits ou courbes, un angle au point), Smooth (comme ShaperBox :
             la courbe est attiree par le point sans passer par lui, en douceur, sans depasser) et Step (la valeur
             reste jusqu'au point suivant, puis saute). */
@@ -35,6 +35,10 @@ namespace dovaky::sampler
         int loopStart = 0;
         /** Volume, en Gate : hauteur du point de note off (son temps est la duree) ; < 0 : pas encore tire, il suit la courbe. */
         float noteOffValue = -1.0f;
+        /** Volume : le premier point peut etre plus tard que le debut de la note. Le son monte alors de 0 jusqu'a lui
+            (l'attaque), avec cette courbe (-1 .. +1). */
+        float attackCurve = 0.0f;
+        bool hasAttack() const { return points[0].ms > 0.0; }
 
         static Envelope flat (float value);
         /** L'ancienne enveloppe : attaque (de 0 a 1), decay vers le sustain (courbes -1..1). */
@@ -60,8 +64,9 @@ namespace dovaky::sampler
         /** Valeur d'un segment (0 .. 1 de progression) entre deux valeurs. */
         static float segmentValue (float from, float to, float curve, float progress);
 
-        /** Remet en ordre : au moins un point, le premier a 0 ms, temps croissants, valeurs dans [lo, hi]. */
-        void sanitize (float lo, float hi);
+        /** Remet en ordre : au moins un point, temps croissants, valeurs dans [lo, hi] ; le premier a 0 ms sauf si
+            attackAllowed (volume). */
+        void sanitize (float lo, float hi, bool attackAllowed = false);
         /** Ajoute un point (garde l'ordre) ; son index, -1 s'il n'y a plus de place. */
         int insert (double ms, float value, Type type = Type::sharp);
         /** Le point i attire la courbe sans qu'elle passe par lui (Smooth, au milieu, pas apres un palier). */
@@ -73,6 +78,8 @@ namespace dovaky::sampler
             (exact : chaque segment, Smooth ou palier, suit ses valeurs de facon affine). */
         Envelope scaled (double timeScale, float valueScale, float valueOffset) const;
 
+        /** L'enveloppe jouee : l'attaque en est le premier segment (un point a 0 au debut de la note). */
+        Envelope withAttack() const;
         /** L'enveloppe jouee en Gate : le note off en est le dernier point (a ms) ; les points d'apres ne comptent pas. */
         Envelope withNoteOff (double ms) const;
         /** Un point pose apres le note off (jamais atteint) ; tolerance : la duree est un parametre arrondi. */
@@ -108,6 +115,10 @@ namespace dovaky::sampler
         /** Les enveloppes telles qu'on les entend (Mix et Time appliques) ; noteOffMs : le note off (avant Time). */
         Envelope heardAmp (double noteOffMs = -1.0) const;
         Envelope heardPitch() const;
+        /** false : les courbes sont calees sur le temps (Transpose ne change pas le groove) ; true : elles suivent la
+            hauteur, comme si on jouait le son deja dessine plus vite ou plus lentement (Transpose, Fine, note jouee). */
+        bool followPitch = false;
+        double followScale (int note) const;
         bool gate = false;                // la fin de la note coupe le son (sinon One-shot : le son joue sa forme)
         bool poly = false;                // plusieurs notes a la fois (sinon chaque note coupe la precedente)
         int rootNote = 60;                // note qui joue le sample a sa hauteur d'origine (avant Transpose)
@@ -183,7 +194,7 @@ namespace dovaky::sampler
         int elapsed = 0;
         VoiceShape shape;                 // debut, duree (sa fin lance le release)
         Envelope amp, pitch;              // suivent les reglages pendant que la note joue
-        double samplesPerMs = 44.1;       // echantillons de sortie par ms
+        double samplesPerMs = 44.1;       // echantillons de sortie par ms des enveloppes
         bool pitchMoves = false;          // l'enveloppe de hauteur change quelque chose
         int releaseLength = 0, releaseLeft = -1;
         float releaseFrom = 1.0f;         // niveau au moment ou le release commence : il descend de la, sans suivre les points
@@ -259,7 +270,8 @@ namespace dovaky::sampler
         double position = 0.0;
         float note = -1.0f;
     };
-    /** Suivi de hauteur (YIN sur le son reduit a ~8 kHz, de 25 Hz a 1,6 kHz), au plus maxPoints points. */
+    /** Suivi de hauteur, de 25 Hz a 1,6 kHz, au plus maxPoints points (SamplerPitch.cpp) : autocorrelation sur une
+        fenetre qui suit la periode, puis le chemin le plus continu. Vide : aucune hauteur nette. */
     std::vector<PitchPoint> trackPitch (const SampleData& sample, int maxPoints = 800);
 
     /** Choke d'une voix coupee par une autre : 3 ms, sans clic. */

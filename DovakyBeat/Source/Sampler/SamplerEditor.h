@@ -5,22 +5,25 @@
 #include "SamplerProcessor.h"
 #include "../Look.h"
 #include "../StylePicker.h"
+#include "../SwatchSelector.h"
 
 namespace dovaky::sampler
 {
     /** Forme d'onde haute definition du son et ses enveloppes libres (facon ShaperBox), qu'on dessine sur la courbe :
-        double-clic : ajouter un point (sur un point : l'enlever) ; tirer un point ; un clic sur un point : Hard <-> Smooth
-        (la courbe s'etire vers les points Smooth : c'est eux qui courbent) ; clic droit : menu (Step, supprimer, reset).
-        Maj : sur la grille du tempo (et en demi-tons en vue Pitch). Debut, fin (duree) et release restent des lignes /
-        points a part. Molette : zoom (autour de la souris) ; Maj + molette : defiler ; Fit : tout le son.
+        clic : ajouter un point (Smooth) ; double-clic sur un point : l'enlever ; tirer un point ; un clic sur un point :
+        Hard <-> Smooth (la courbe s'etire vers les points Smooth) ; clic droit : menu (Step, supprimer, reset). Tirer le
+        premier point vers la droite : l'attaque. Tirer la ligne de l'attaque ou du release : sa courbe.
+        Maj : sur la grille du tempo ; Cmd (vue Pitch) : sur une note. Debut, fin (duree) et release restent des lignes /
+        points a part. Molette : zoom (autour de la souris) ; Maj + molette : defiler (vue Pitch : les notes) ; Fit : tout.
         Snap : debut et fin sur un passage a zero. */
     class EnvelopeView : public juce::Component, public juce::SettableTooltipClient
     {
     public:
         explicit EnvelopeView (SamplerProcessor& p);
 
-        /** Ce qu'on attrape : une ligne (debut, fin), le release, ou un point de l'enveloppe. */
-        enum class Kind { none, start, end, release, point };
+        /** Ce qu'on attrape : une ligne (debut, fin), le release, un point de l'enveloppe, ou la ligne du release ou de
+            l'attaque (on la tire de haut en bas : sa courbe). */
+        enum class Kind { none, start, end, release, point, releaseCurve, attackCurve };
         struct Handle
         {
             Kind kind = Kind::none;
@@ -62,7 +65,7 @@ namespace dovaky::sampler
             double heardAt (float x) const { return viewStart + (double) (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * viewLength; }
             float xForSource (double pos) const { return xForHeard (heardForSource (pos)); }
             double sourceAt (float x) const { return sourceForHeard (heardAt (x)); }
-            double timeScale = 1.0;      // Time de l'enveloppe affichee : ses points sont entendus timeScale fois plus tard
+            double timeScale = 1.0;      // les points de l'enveloppe affichee sont entendus timeScale fois plus tard (Time...)
             double heardForMs (double ms) const { return ms * timeScale * rate * 0.001; }
             double msForHeard (double heard) const { return heard / (rate * 0.001 * juce::jmax (1.0e-6, timeScale)); }
             float yFor (float gain) const { return area.getBottom() - gain * area.getHeight(); }
@@ -94,10 +97,11 @@ namespace dovaky::sampler
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
 
-        /** Glisser une poignee jusqu'a un point (aussi pour les tests) ; snap : Maj. */
-        void dragHandleTo (Handle, juce::Point<float>, bool snap = false);
+        /** Glisser une poignee jusqu'a un point (aussi pour les tests) ; snap : le temps sur la grille ; onNote (vue
+            Pitch) : la hauteur sur une note. */
+        void dragHandleTo (Handle, juce::Point<float>, bool snap = false, bool onNote = false);
         /** Ajouter un point de l'enveloppe affichee la (pixels de la vue) ; son index, -1 si impossible. */
-        int addPoint (juce::Point<float>, bool snap = false);
+        int addPoint (juce::Point<float>, bool snap = false, bool onNote = false);
         /** L'endroit de la courbe tout pres de la souris (pas sur un point ni une ligne) : un clic y ajoute un point.
             grid : colle aux lignes de la grille quand on passe a cote. */
         struct CurveSpot
@@ -107,6 +111,8 @@ namespace dovaky::sampler
             float value = 0.0f;
         };
         std::optional<CurveSpot> curveSpotAt (juce::Point<float>, bool grid = false) const;
+        /** La souris est sur la ligne de l'attaque (sans point Smooth au bout) : la tirer change sa courbe. */
+        bool isOnAttack (juce::Point<float>) const;
         void removePoint (int index);
         /** Pas de la grille au tempo a ce zoom (echantillons entendus) : de la noire a la quadruple croche. */
         double gridStep (const Geometry&) const;
@@ -122,6 +128,8 @@ namespace dovaky::sampler
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
+        /** Vue Pitch : les notes affichees defilent (fraction de la hauteur). */
+        void scrollNotesBy (double fraction);
         /** Tout le son dans la vue, a sa hauteur actuelle. */
         void zoomToFit();
         /** Fit apparait quand on a zoome, ou quand le son ne tient plus dans la vue (ou y est tout petit) apres un Transpose. */
@@ -155,8 +163,11 @@ namespace dovaky::sampler
         void cancelListening();
         juce::String getAlignMessage() const { return alignMessage; }
         static constexpr double listenSeconds = 4.0, maxListenSeconds = 12.0;
-        /** Hauteur du sample (calculee une fois par son). */
+        /** Hauteur du sample au fil du temps : vide tant qu'on ne l'a pas demandee (bouton Detect pitch). */
         const std::vector<PitchPoint>& pitchTrack() const;
+        /** Calcule la hauteur du sample ; false : aucune hauteur nette. */
+        bool detectPitch();
+        void clearPitchTrack();
 
     private:
         struct Peaks
@@ -194,6 +205,14 @@ namespace dovaky::sampler
         double snapSource (double sourcePos) const;
         double snapHeardToGrid (const Geometry&, double heard) const;
         void setShown (const Envelope&);
+        /** L'endroit de la ligne le plus proche de p, entre deux x (moins de curveGrab pixels). */
+        std::optional<CurveSpot> closestOnLine (const Geometry&, juce::Point<float> p, float from, float to) const;
+        /** La courbe (-1..1) avec laquelle un segment passe a la hauteur voulue ; at : sa valeur pour une courbe. */
+        static float curveThrough (float wanted, const std::function<float (float curve)>& at);
+        /** L'ecart de hauteur (demi-tons) qui tombe sur la note la plus proche. */
+        static float onNearestNote (const Geometry&, float value);
+        void updateNoteRange (Geometry&, const Settings&) const;
+        void refreshDetectButton();
         int insertPoint (const Geometry&, double heard, float value);
         void dragNoteOffTo (const Geometry&, juce::Point<float>, bool snap);
         /** La valeur de la ligne dessinee (celle qui passe par les points). */
@@ -234,6 +253,7 @@ namespace dovaky::sampler
         std::optional<CurveSpot> hoverSpot;   // le petit point qui suit la courbe sous la souris
         int clickedPoint = -1;                // le point que ce clic vient d'ajouter
         bool pointJustAdded = false;          // pendant ce clic : le lacher ne change pas son type
+        std::optional<CurveSpot> pendingSpot; // clic sur l'attaque : un point au lacher, sauf si on a tire (sa courbe)
         // En echantillons entendus depuis le debut du son
         mutable double zoomStart = 0.0, zoomLength = 0.0;   // zoom ; longueur 0 : le cadre d'ensemble
         struct Frame
@@ -241,16 +261,30 @@ namespace dovaky::sampler
             const SampleData* sample = nullptr;   // nullptr : a recalculer
             int layer = 0;
             double soundStart = 0.0;              // Start (echantillons du sample) quand le cadre a ete pose
+            double follow = 0.0;                  // les courbes suivent la hauteur : leur echelle de temps ; 0 : non
             double start = 0.0, length = 1.0;
         };
         mutable Frame frame;
         const SampleData* shownSample = nullptr;
         bool pitchView = false;
-        mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir
-        mutable std::vector<PitchPoint> track;
-        mutable const SampleData* trackedSample = nullptr;
+        /** Vue Pitch : les notes affichees. Elles restent en place ; la vue suit seulement quand la courbe atteint un
+            bord, ou avec Maj + molette. */
+        struct NoteRange
+        {
+            bool valid = false, scrolled = false;
+            float low = 0.0f, high = 0.0f;
+            float contentLow = 0.0f, contentHigh = 0.0f;   // l'enveloppe au dernier dessin : la vue ne suit que ses changements
+        };
+        mutable NoteRange notes;
+        struct Track
+        {
+            SampleData::Ptr sample;               // le son analyse
+            std::vector<PitchPoint> points;
+        };
+        std::array<Track, numLayers> tracks;
         juce::String dragText;
-        juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
+        juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" },
+                         detectButton { "Detect pitch" };
         /** Les points se calent : Grid allume (eteint par defaut), sauf avec Maj (et inversement). */
         bool snapsToGrid (const juce::MouseEvent& e) const { return gridButton.getToggleState() != e.mods.isShiftDown(); }
     };
@@ -299,6 +333,24 @@ namespace dovaky::sampler
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
+    /** Settings du Dovaky Sampler : la couleur (de tous les sampler) et ce que Transpose fait aux courbes (ce projet). */
+    class SamplerSettingsPanel : public juce::Component, private juce::ChangeListener
+    {
+    public:
+        explicit SamplerSettingsPanel (SamplerProcessor&);
+        ~SamplerSettingsPanel() override;
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
+        void refresh();
+        SamplerProcessor& processor;
+        SwatchSelector selector;
+        juce::TextButton defaultColour { "Default" }, keepTime { "Keep the timing" }, followPitch { "Follow the pitch" };
+        juce::Rectangle<int> colourTitle, shapeTitle, shapeNote;
+    };
+
     class SamplerEditor : public juce::AudioProcessorEditor,
                           public juce::FileDragAndDropTarget,
                           private juce::Timer,
@@ -335,6 +387,7 @@ namespace dovaky::sampler
         void applyColour();
         void openStylePicker();
         void openFilter();
+        void openSettings();
         /** Un potard dans une case : nom au-dessus, valeur en dessous. */
         void placeKnob (const char* id, juce::Rectangle<int> cell);
         /** L'onglet affiche sous la courbe (filtre, bruit, parties ou clavier). */
@@ -347,7 +400,7 @@ namespace dovaky::sampler
         SamplerProcessor& processor;
         SamplerLook look;
 
-        juce::Label title, position;   // les messages s'affichent dans l'en-tete de la courbe
+        juce::Label position;   // les messages s'affichent dans l'en-tete de la courbe
         FileDragLabel soundName;
         juce::ComboBox category, recent;
         StyleBox style;
@@ -375,7 +428,8 @@ namespace dovaky::sampler
         std::array<LedButton, SamplerProcessor::keysSection> sectionLeds;   // filtre, bruit, parties (le clavier n'a pas de diode)
         juce::Slider volumeA, volumeB;   // volumes de A et B, toujours sous la main
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAAttachment, volumeBAttachment;
-        IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
+        IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" },
+                   settingsButton { IconButton::Icon::gear, "Settings: colour, what Transpose does to the curves" };
         juce::MidiKeyboardComponent keyboard;
 
         // Ce que paint() dessine sous les composants (calcule dans resized)

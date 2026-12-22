@@ -3,6 +3,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "TypeColours.h"
 #include "Look.h"
+#include "SwatchSelector.h"
 
 namespace dovaky
 {
@@ -24,15 +25,6 @@ namespace dovaky
         static std::vector<int> categories();
 
     private:
-        /** Nuancier : espace de couleurs + 16 couleurs toutes pretes. */
-        struct Selector : public juce::ColourSelector
-        {
-            Selector() : juce::ColourSelector (juce::ColourSelector::showColourspace | juce::ColourSelector::showColourAtTop) {}
-            int getNumSwatches() const override { return 16; }
-            juce::Colour getSwatchColour (int index) const override;
-            void setSwatchColour (int, const juce::Colour&) override {}
-        };
-
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void select (int category);
         juce::Rectangle<int> rowBounds (int index) const;
@@ -42,7 +34,7 @@ namespace dovaky
         int selected = catKick;
         bool updating = false;
         juce::Label title;
-        Selector selector;
+        SwatchSelector selector;
         juce::TextButton resetButton { "Reset all" };
     };
 }
