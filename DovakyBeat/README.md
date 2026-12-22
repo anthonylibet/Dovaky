@@ -274,8 +274,9 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - **clic droit** : type du point, supprimer un point, ajouter un point, *Reset (flat)* ;
 - tirer **le début** (ligne de gauche), **la fin** (ligne de droite : durée libre en ms ; avec **Maj**, la valeur
   de note la plus proche) et **la fin du release** (point blanc du bas) ;
-- **glisser dans le vide** sélectionne une **zone** : son bord gauche devient le **début**, son bord droit
-  la **fin** (le note off en Gate ; avec **Maj**, la valeur de note la plus proche) ;
+- comme dans ShaperBox, chaque point s'attrape **un peu autour de lui** : quand la souris arrive dans cette
+  zone, un **halo** de la couleur du son l'entoure (le point grossit), pour savoir ce qu'on va prendre ;
+  glisser dans le vide ne fait rien (le début et la fin ne bougent qu'en tirant leur ligne) ;
 - en **Gate**, la fin de la durée **est** le note off : un **point blanc sur la courbe**, là où
   le release commence. Les points placés après (jamais atteints si la note est relâchée avant) restent dans
   le vide, sans trait ;

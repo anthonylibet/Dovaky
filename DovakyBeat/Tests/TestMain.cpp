@@ -4691,13 +4691,29 @@ struct SamplerTests : public juce::UnitTest
             expectWithinAbsoluteError (g.noteOff, g.end, 1.0e-9);
             expectWithinAbsoluteError (g.releaseStart, g.noteOff, 1.0e-9, "le release part du note off");
 
-            // Zone selectionnee : le debut et le note off
-            g = view.computeGeometry();
-            view.selectRange (g.xForSource (0.05 * g.rate), g.xForSource (0.01 * g.rate));
-            expectWithinAbsoluteError ((double) value (ids::start), 10.0, 2.0 * msPerPixel(), "debut = bord gauche");
-            expectEquals (juce::roundToInt (value (ids::length)), freeLengthChoice);
-            g = view.computeGeometry();
-            expectWithinAbsoluteError ((double) g.xForHeard (g.noteOff), (double) g.xForSource (0.05 * g.rate), 2.0, "note off = bord droit");
+            // Glisser dans le vide ne touche plus au debut ni a la fin
+            {
+                const float startBefore = value (ids::start), lengthBefore = value (ids::length);
+                g = view.computeGeometry();
+                juce::Point<float> from;   // un endroit loin de tout point et de toute ligne
+                for (float y = g.area.getY() + 4.0f; y < g.area.getBottom() && from.isOrigin(); y += 7.0f)
+                    for (float x = g.area.getX() + 20.0f; x < g.area.getRight() - 140.0f && from.isOrigin(); x += 11.0f)
+                        if (view.handleAt ({ x, y }).kind == EnvelopeView::Kind::none)
+                            from = { x, y };
+                expect (view.handleAt (from).kind == EnvelopeView::Kind::none, "dans le vide");
+                auto source = juce::Desktop::getInstance().getMainMouseSource();
+                const auto t = juce::Time::getCurrentTime();
+                auto event = [&] (juce::Point<float> at)
+                {
+                    return juce::MouseEvent (source, at, {}, juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                             &view, &view, t, from, t, 1, false);
+                };
+                view.mouseDown (event (from));
+                view.mouseDrag (event (from.translated (120.0f, 0.0f)));
+                view.mouseUp (event (from.translated (120.0f, 0.0f)));
+                expectEquals (value (ids::start), startBefore, "le debut ne bouge pas");
+                expectEquals (value (ids::length), lengthBefore, "la fin non plus");
+            }
         }
 
         // Energie (somme des carres) d'une partie d'un canal ; "diff" : de la derivee (les aigus)
@@ -5396,15 +5412,26 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         if (otherWave)
             proc.setWaveSource (sampler::SamplerProcessor::WaveSource::otherLayer);
         if (auto* param = proc.apvts.getParameter (sampler::ids::phase))
-            param->setValueNotifyingHost (param->convertTo0to1 (rotation));
+            param->setValueNotifyingHost (param->convertTo0to1 (juce::jmax (0.0f, rotation)));
         proc.updateParts();
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
         ed->getEnvelope().setPitchView (true);
-    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && otherWave)
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && otherWave && rotation >= 0.0f)
         ed->getEnvelope().zoomBy (40.0, 40.0f);   // l'attaque de pres : la rotation de phase se voit
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && rotation < 0.0f)
+    {
+        // La souris sur un point : son halo (la zone ou il s'attrape)
+        auto& view = ed->getEnvelope();
+        view.createComponentSnapshot (view.getLocalBounds());   // un premier dessin : la vue connait son son
+        const auto g = view.computeGeometry();
+        const auto at = view.handlePosition (g, sampler::EnvelopeView::Handle::point (2)).translated (6.0f, 4.0f);
+        const auto now = juce::Time::getCurrentTime();
+        view.mouseMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                          &view, &view, now, at, now, 0, false));
+    }
     juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
     {
         juce::Graphics g (image);
@@ -5431,10 +5458,10 @@ int main (int argc, char** argv)
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave"
-            || mode == "--snapshot-sampler-phase")
+            || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover")
             return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch",
                                     mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
-                                    mode == "--snapshot-sampler-phase" ? 90.0f : 0.0f);
+                                    mode == "--snapshot-sampler-phase" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f : 0.0f);
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

@@ -104,7 +104,6 @@ namespace dovaky::sampler
         SamplerProcessor::Env shownKind() const { return pitchView ? SamplerProcessor::Env::pitch : SamplerProcessor::Env::amp; }
 
         /** Selectionner une zone (pixels de la vue) : debut et fin / note off (aussi pour les tests). */
-        void selectRange (float fromX, float toX, bool noteValues = false) { selectFrom = fromX; selectTo = toX; applySelection (noteValues); }
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
@@ -160,6 +159,7 @@ namespace dovaky::sampler
         void paintOtherWave (juce::Graphics&, const Geometry&, float scale) const;
 
         void paintEnvelopeHandles (juce::Graphics&, const Geometry&) const;
+        void paintHalo (juce::Graphics&, juce::Point<float>) const;
         void paintDot (juce::Graphics&, juce::Point<float>, juce::Colour, bool big) const;
         void paintPoint (juce::Graphics&, juce::Point<float>, Envelope::Type, bool big) const;
         juce::Colour envelopeColour() const;
@@ -208,9 +208,6 @@ namespace dovaky::sampler
         mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir
         mutable std::vector<PitchPoint> track;
         mutable const SampleData* trackedSample = nullptr;
-        bool selecting = false;              // glisser dans le vide : une zone = debut et fin (note off en Gate)
-        float selectFrom = 0.0f, selectTo = 0.0f;
-        void applySelection (bool noteValues);
         juce::String dragText;
         juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
         /** Les points se calent : Grid allume, sauf avec Maj (et inversement). */

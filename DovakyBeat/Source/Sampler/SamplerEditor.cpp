@@ -11,7 +11,7 @@ namespace dovaky::sampler
         /** Durees proposees par le sampler (1/8T, 1/8. et 1 bar restent possibles via Dovaky Beat, sans bouton ;
             la duree libre se regle en tirant la fin sur la courbe). */
         bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7 && choice != freeLengthChoice; }
-        constexpr float handleRadius = 5.0f, lineGrab = 5.0f, pointGrab = 10.0f;
+        constexpr float handleRadius = 5.0f, lineGrab = 6.0f, pointGrab = 13.0f;   // pointGrab : le halo au survol
         constexpr float headerHeight = 22.0f;
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
 
@@ -700,7 +700,7 @@ namespace dovaky::sampler
         if (h != hover)
         {
             hover = h;
-            setMouseCursor (h.kind == Kind::none ? MouseCursor::IBeamCursor
+            setMouseCursor (h.kind == Kind::none ? MouseCursor::NormalCursor
                             : h.kind == Kind::point ? (h.index == 0 ? MouseCursor::UpDownResizeCursor : MouseCursor::DraggingHandCursor)
                                                     : MouseCursor::LeftRightResizeCursor);
             repaint();
@@ -736,16 +736,7 @@ namespace dovaky::sampler
             return;
         }
         if (dragging.kind == Kind::none)
-        {
-            // Dans le vide : on selectionne une zone (debut -> fin / note off) ; un simple clic ne joue rien
-            const auto g = computeGeometry();
-            if (voice.sample != nullptr && g.area.contains (e.position))
-            {
-                selecting = true;
-                selectFrom = selectTo = e.position.x;
-            }
-            return;
-        }
+            return;   // dans le vide : rien (double-clic : un point)
         {
             const auto g = computeGeometry();   // la vue ne bouge pas pendant le reglage
             frozenPitchLow = g.pitchLow;
@@ -758,34 +749,8 @@ namespace dovaky::sampler
         repaint();
     }
 
-    void EnvelopeView::applySelection (bool noteValues)
-    {
-        const auto g = computeGeometry();
-        if (voice.sample == nullptr)
-            return;
-        const float lo = jlimit (g.area.getX(), g.area.getRight(), jmin (selectFrom, selectTo));
-        const float hi = jlimit (g.area.getX(), g.area.getRight(), jmax (selectFrom, selectTo));
-        setParam (ids::start, (float) (jmax (0.0, snapSource (jmax (0.0, g.sourceAt (lo)))) / g.rate * 1000.0));
-        dragHandleTo (handle (Kind::end), { hi, g.area.getCentreY() }, noteValues);   // relu avec le nouveau debut
-        const auto start = describe (handle (Kind::start));
-        dragText = start + "   " + dragText;
-    }
-
     void EnvelopeView::mouseDrag (const MouseEvent& e)
     {
-        if (selecting)
-        {
-            if (std::abs (e.position.x - selectFrom) < 4.0f)
-                return;
-            if (std::abs (selectTo - selectFrom) < 4.0f)
-                for (auto* id : { ids::start, ids::length, ids::lengthMs })
-                    if (auto* p = processor.apvts.getParameter (processor.pid (id)))
-                        p->beginChangeGesture();
-            selectTo = e.position.x;
-            applySelection (e.mods.isShiftDown());
-            repaint();
-            return;
-        }
         if (dragging.kind == Kind::none)
             return;
         // Points : sur la grille si Grid est allume (Maj : librement) ; debut / fin : Maj = valeurs de note
@@ -794,17 +759,6 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseUp (const MouseEvent& e)
     {
-        if (selecting)
-        {
-            if (std::abs (selectTo - selectFrom) >= 4.0f)
-                for (auto* id : { ids::start, ids::length, ids::lengthMs })
-                    if (auto* p = processor.apvts.getParameter (processor.pid (id)))
-                        p->endChangeGesture();
-            selecting = false;
-            dragText = {};
-            repaint();
-            return;
-        }
         if (dragging.kind == Kind::none)
             return;
         for (auto* id : lineParams)
@@ -1438,9 +1392,22 @@ namespace dovaky::sampler
         return processor.getColour().interpolatedWith (Colours::white, 0.45f);
     }
 
+    void EnvelopeView::paintHalo (Graphics& g, Point<float> p) const
+    {
+        // Comme ShaperBox : sous la souris, un halo de la couleur du son montre la zone ou le point s'attrape
+        // (sur un fond sombre : il se voit aussi par-dessus la forme d'onde, de la meme couleur)
+        const auto halo = Rectangle<float> (2.0f * pointGrab, 2.0f * pointGrab).withCentre (p);
+        g.setColour (colours::background.withAlpha (0.7f));
+        g.fillEllipse (halo);
+        g.setColour (processor.getColour().withAlpha (0.45f));
+        g.fillEllipse (halo);
+    }
+
     void EnvelopeView::paintDot (Graphics& g, Point<float> p, Colour c, bool big) const
     {
         const float r = big ? handleRadius + 1.5f : handleRadius;
+        if (big)
+            paintHalo (g, p);
         g.setColour (colours::background);
         g.fillEllipse (Rectangle<float> (2 * r + 3.0f, 2 * r + 3.0f).withCentre (p));
         g.setColour (c);
@@ -1453,10 +1420,7 @@ namespace dovaky::sampler
         // la courbe s'etire vers lui) ; Step, un rond blanc barre d'un palier
         const float r = (type == Envelope::Type::smooth ? handleRadius - 0.5f : handleRadius + 1.0f) + (big ? 1.5f : 0.0f);
         if (big)
-        {
-            g.setColour (Colours::white.withAlpha (0.16f));
-            g.fillEllipse (Rectangle<float> (2 * (r + 5.0f), 2 * (r + 5.0f)).withCentre (p));
-        }
+            paintHalo (g, p);
         const auto disc = Rectangle<float> (2 * r, 2 * r).withCentre (p);
         if (type == Envelope::Type::smooth)
         {
@@ -1628,14 +1592,6 @@ namespace dovaky::sampler
             vline (Kind::start, accent, false);
             if (! gateMode || pitchView)
                 vline (Kind::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
-
-            if (selecting && std::abs (selectTo - selectFrom) >= 4.0f)
-            {
-                const auto zone = Rectangle<float>::leftTopRightBottom (jmin (selectFrom, selectTo), area.getY(),
-                                                                         jmax (selectFrom, selectTo), area.getBottom());
-                g.setColour (accent.withAlpha (0.14f));
-                g.fillRect (zone);
-            }
 
             // Points
             paintEnvelopeHandles (g, geo);
