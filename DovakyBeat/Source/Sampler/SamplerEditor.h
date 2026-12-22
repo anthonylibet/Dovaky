@@ -36,8 +36,10 @@ namespace dovaky::sampler
         struct Geometry
         {
             juce::Rectangle<float> area;
-            double total = 1.0;          // echantillons source de la vue d'ensemble (depuis le debut du sample)
-            double viewStart = 0.0, viewLength = 1.0;   // partie affichee (zoom), en echantillons source
+            // L'axe est le temps entendu (0 : le debut du son, negatif avant) : la courbe, la grille et le note off ne
+            // bougent pas avec Transpose, Fine ou l'enveloppe de hauteur ; c'est la forme d'onde qui se resserre ou s'etire.
+            double total = 1.0;          // longueur de la vue d'ensemble (echantillons entendus)
+            double viewStart = 0.0, viewLength = 1.0;   // partie affichee (zoom), en echantillons entendus
             double rate = 44100.0;       // frequence du sample (le temps entendu est compte a cette frequence)
             double increment = 1.0;      // echantillons source par echantillon entendu
             double start = 0.0;          // debut du son (source)
@@ -56,10 +58,10 @@ namespace dovaky::sampler
             double unwarped (double w) const;
             double sourceForHeard (double heard) const { return start + warped (heard) * increment; }
             double heardForSource (double pos) const { return unwarped ((pos - start) / increment); }
-            float xForSource (double pos) const { return area.getX() + (float) ((pos - viewStart) / viewLength) * area.getWidth(); }
-            float xForHeard (double heard) const { return xForSource (sourceForHeard (heard)); }
-            double sourceAt (float x) const { return viewStart + (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * viewLength; }
-            double heardAt (float x) const { return heardForSource (sourceAt (x)); }
+            float xForHeard (double heard) const { return area.getX() + (float) ((heard - viewStart) / viewLength * area.getWidth()); }
+            double heardAt (float x) const { return viewStart + (double) (x - area.getX()) / juce::jmax (1.0f, area.getWidth()) * viewLength; }
+            float xForSource (double pos) const { return xForHeard (heardForSource (pos)); }
+            double sourceAt (float x) const { return sourceForHeard (heardAt (x)); }
             double timeScale = 1.0;      // Time de l'enveloppe affichee : ses points sont entendus timeScale fois plus tard
             double heardForMs (double ms) const { return ms * timeScale * rate * 0.001; }
             double msForHeard (double heard) const { return heard / (rate * 0.001 * juce::jmax (1.0e-6, timeScale)); }
@@ -77,6 +79,8 @@ namespace dovaky::sampler
         float valueAtY (const Geometry&, float y) const;
         juce::Point<float> handlePosition (const Geometry&, Handle) const;
         Handle handleAt (juce::Point<float>) const;
+        /** Vue Amp en Gate : la fin de la duree est le note off, un point de l'enveloppe (sinon : une ligne). */
+        bool isNoteOffPoint (const Geometry& g) const { return g.noteOff >= 0.0 && ! pitchView; }
         bool isAvailable (const Geometry&, Handle) const;
 
         void paint (juce::Graphics&) override;
@@ -118,7 +122,10 @@ namespace dovaky::sampler
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
-        void zoomToFit() { zoomStart = zoomLength = 0.0; fitButton.setVisible (false); repaint(); }
+        /** Tout le son dans la vue, a sa hauteur actuelle. */
+        void zoomToFit();
+        /** Fit apparait quand on a zoome, ou quand le son ne tient plus dans la vue (ou y est tout petit) apres un Transpose. */
+        void updateFitButton();
         bool isZoomed() const { return zoomLength > 0.0; }
         /** Le debut sur le passage a zero le plus proche (quand l'aimant s'allume). */
         void snapStartToZero();
@@ -155,15 +162,21 @@ namespace dovaky::sampler
         struct Peaks
         {
             const SampleData* sample = nullptr;
-            double from = 0.0, length = 0.0;
-            int columns = 0;
+            const SampleData* gainOf = nullptr;
+            std::vector<double> edges;
             float displayGain = 1.0f;
             std::vector<float> mins, maxs, rms;
         };
         void configureVoice() const;
         /** Time de l'enveloppe affichee (ses points sont entendus tant de fois plus tard). */
         double pointTimeScale() const;
-        void updatePeaks (const SampleData&, double from, double length, int columns) const;
+        void updateDisplayGain (const SampleData&) const;
+        /** edges : position dans le sample des bords des colonnes (une de plus que de colonnes). */
+        void updatePeaks (const SampleData&, std::vector<double> edges) const;
+        /** Cadre d'ensemble : garde l'endroit de la courbe a l'ecran ; un autre son le recalcule. */
+        void updateFrame (const Geometry&, const SampleData&) const;
+        /** Bornes du defilement (temps entendu) : le son et le cadre. */
+        juce::Range<double> scrollRange (const Geometry&) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
         /** Par-dessus la forme d'onde du son edite : l'autre son (tel qu'on l'entend) ou le sidechain, en contour. */
@@ -182,6 +195,7 @@ namespace dovaky::sampler
         double snapHeardToGrid (const Geometry&, double heard) const;
         void setShown (const Envelope&);
         int insertPoint (const Geometry&, double heard, float value);
+        void dragNoteOffTo (const Geometry&, juce::Point<float>, bool snap);
         /** La valeur de la ligne dessinee (celle qui passe par les points). */
         float lineValueAt (const Geometry&, double heard) const;
         void showMenu (const juce::MouseEvent&);
@@ -220,7 +234,16 @@ namespace dovaky::sampler
         std::optional<CurveSpot> hoverSpot;   // le petit point qui suit la courbe sous la souris
         int clickedPoint = -1;                // le point que ce clic vient d'ajouter
         bool pointJustAdded = false;          // pendant ce clic : le lacher ne change pas son type
-        double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
+        // En echantillons entendus depuis le debut du son
+        mutable double zoomStart = 0.0, zoomLength = 0.0;   // zoom ; longueur 0 : le cadre d'ensemble
+        struct Frame
+        {
+            const SampleData* sample = nullptr;   // nullptr : a recalculer
+            int layer = 0;
+            double soundStart = 0.0;              // Start (echantillons du sample) quand le cadre a ete pose
+            double start = 0.0, length = 1.0;
+        };
+        mutable Frame frame;
         const SampleData* shownSample = nullptr;
         bool pitchView = false;
         mutable float frozenPitchLow = 0.0f, frozenPitchHigh = 0.0f;   // pendant un reglage, l'echelle des notes ne fait que grandir

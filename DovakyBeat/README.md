@@ -258,10 +258,10 @@ son, des **ronds blancs** pour les points, et **pas de poignée de courbe** : ce
 courbent la ligne.
 Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en Gate) lance le **release**.
 
-- **un clic sur la courbe ajoute un point** : quand la souris s'en approche, un **petit point** de la couleur de la
-  courbe la suit et montre où il va se poser (Grid allumé : il colle aux lignes de la grille quand il passe à
-  côté). Garde le bouton enfoncé pour le tirer aussitôt. **Double-clic dans le vide** : un point à cet endroit ;
-  double-clic sur un point : **l'enlève** (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
+- **un clic ajoute un point** (un seul, pas un double-clic) : dans le vide, sous la souris ; près de la courbe, **sur**
+  elle : un **petit point** de la couleur de la courbe la suit et montre où il va se poser (Grid allumé : il colle aux
+  lignes de la grille quand il passe à côté). Garde le bouton enfoncé pour le tirer aussitôt. **Double-clic sur un
+  point** : l'enlève (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
 - **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins) ;
 - **Grid** (en haut, éteint par défaut) : allumé, les points se calent sur la **grille au tempo** (de la noire à la
   quadruple croche : plus on zoome, plus elle est fine) et, en vue **Pitch**, sur les **demi-tons entiers**.
@@ -278,18 +278,24 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   de note la plus proche) et **la fin du release** (point blanc du bas) ;
 - comme dans ShaperBox, chaque point s'attrape **un peu autour de lui** : quand la souris arrive dans cette
   zone, un **halo** de la couleur du son l'entoure (le point grossit), pour savoir ce qu'on va prendre ;
-  glisser dans le vide ne fait rien (le début et la fin ne bougent qu'en tirant leur ligne) ;
-- en **Gate**, la fin de la durée **est** le note off : un **losange de la couleur du son** sur la courbe (trait pointillé, « note off »), là où
-  le release commence. Les points placés après (jamais atteints si la note est relâchée avant) restent dans
-  le vide, sans trait ;
+  le début et la fin ne bougent qu'en tirant leur ligne ;
+- en **Gate**, le **note off** est le dernier point de l'enveloppe : un **losange de la couleur du son** (trait
+  pointillé, « note off »). Il se règle comme les autres points : sa **hauteur** (même plus haut que le point d'avant),
+  son temps (entre ses voisins, avec la grille), et **Time** le déplace avec eux. Les boutons 1/32 … Full le placent
+  sur une valeur de note ; le tirer seulement de haut en bas garde cette valeur. Le **release** en descend. Une note
+  plus courte que la forme s'arrête **en autant de temps que ce release**, depuis le niveau où elle en est. On ne pose
+  pas de point après lui ; ceux qui s'y trouvent (durée raccourcie) restent dans le vide, sans trait ;
+- l'axe est le **temps qu'on entend** : **Transpose, Fine** et l'enveloppe de hauteur ne déplacent ni la courbe, ni la
+  grille, ni le note off ; c'est la **forme d'onde** qui se resserre (plus aigu) ou s'étire (plus grave). Si le son ne
+  tient plus dans la vue, **Fit** le recadre ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **pincer / écarter deux doigts** sur le pad, ou **molette** (autour de la souris), **Maj + molette**
   fait défiler, **Fit** (en haut, quand on a zoomé) : tout le son. Au plus près, on voit chaque échantillon ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
   hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est
   bien sur C. L'**enveloppe de hauteur** (ligne blanche, en demi-tons autour de la note, ±48) se dessine
-  avec les mêmes gestes. Ici, l'axe est un **temps fixe** : monter ou descendre un point ne fait pas glisser
-  les autres sur le côté (la vue Amp, elle, montre le son tel qu'on l'entend, lu plus vite quand il monte). Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, et l'échelle s'agrandit
+  avec les mêmes gestes. Monter ou descendre un point ne fait pas glisser
+  les autres sur le côté ; la forme d'onde de la vue Amp suit cette enveloppe. Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons, et l'échelle s'agrandit
   pendant qu'on tire (on voit bien +24 st) ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;

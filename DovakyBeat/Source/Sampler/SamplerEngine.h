@@ -9,7 +9,8 @@ namespace dovaky::sampler
         loopStart au dernier point se repete tant que la note joue. Taille fixe : se copie sans allocation (audio). */
     struct Envelope
     {
-        static constexpr int maxPoints = 32;
+        static constexpr int maxUserPoints = 32;             // ceux qu'on pose
+        static constexpr int maxPoints = maxUserPoints + 1;  // et le note off, ajoute pour jouer (withNoteOff)
         /** Type d'un point : Hard (sharp : segments droits ou courbes, un angle au point), Smooth (comme ShaperBox :
             la courbe est attiree par le point sans passer par lui, en douceur, sans depasser) et Step (la valeur
             reste jusqu'au point suivant, puis saute). */
@@ -32,6 +33,8 @@ namespace dovaky::sampler
         int count = 1;
         bool loop = false;
         int loopStart = 0;
+        /** Volume, en Gate : hauteur du point de note off (son temps est la duree) ; < 0 : pas encore tire, il suit la courbe. */
+        float noteOffValue = -1.0f;
 
         static Envelope flat (float value);
         /** L'ancienne enveloppe : attaque (de 0 a 1), decay vers le sustain (courbes -1..1). */
@@ -70,6 +73,11 @@ namespace dovaky::sampler
             (exact : chaque segment, Smooth ou palier, suit ses valeurs de facon affine). */
         Envelope scaled (double timeScale, float valueScale, float valueOffset) const;
 
+        /** L'enveloppe jouee en Gate : le note off en est le dernier point (a ms) ; les points d'apres ne comptent pas. */
+        Envelope withNoteOff (double ms) const;
+        /** Un point pose apres le note off (jamais atteint) ; tolerance : la duree est un parametre arrondi. */
+        static bool isAfterNoteOff (double pointMs, double noteOffMs) { return pointMs > noteOffMs + 0.02; }
+
         juce::String toString() const;
         /** Texte de toString ; false s'il ne se lit pas (env reste tel quel). */
         static bool fromString (const juce::String& text, Envelope& env);
@@ -93,8 +101,12 @@ namespace dovaky::sampler
         float ampMix = 1.0f, pitchMix = 1.0f;
         double ampTime = 1.0, pitchTime = 1.0;
         static constexpr double minTime = 0.25, maxTime = 4.0;
-        /** Les enveloppes telles qu'on les entend (Mix et Time appliques). */
-        Envelope heardAmp() const;
+        /** Duree reglee, en ms, avant Time (< 0 : jusqu'au bout du sample). */
+        double lengthMs (double bpm) const;
+        /** En Gate, la duree est le point de note off : Time la deplace avec les autres points. */
+        double lengthScale() const { return gate ? juce::jlimit (minTime, maxTime, ampTime) : 1.0; }
+        /** Les enveloppes telles qu'on les entend (Mix et Time appliques) ; noteOffMs : le note off (avant Time). */
+        Envelope heardAmp (double noteOffMs = -1.0) const;
         Envelope heardPitch() const;
         bool gate = false;                // la fin de la note coupe le son (sinon One-shot : le son joue sa forme)
         bool poly = false;                // plusieurs notes a la fois (sinon chaque note coupe la precedente)
@@ -174,6 +186,8 @@ namespace dovaky::sampler
         double samplesPerMs = 44.1;       // echantillons de sortie par ms
         bool pitchMoves = false;          // l'enveloppe de hauteur change quelque chose
         int releaseLength = 0, releaseLeft = -1;
+        float releaseFrom = 1.0f;         // niveau au moment ou le release commence : il descend de la, sans suivre les points
+        double noteOffMs = -1.0;          // Gate : temps du point de note off (avant Time) ; < 0 : pas de duree
         float releaseCurve = 0.0f;
         int chokeLength = 0, chokeLeft = -1;   // coupure rapide (note suivante en mono, meme note rejouee)
         bool held = false;                     // la touche est encore enfoncee

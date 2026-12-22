@@ -165,6 +165,7 @@ namespace dovaky::sampler
             p.curve = juce::jlimit (-1.0f, 1.0f, p.curve);
             previous = p.ms;
         }
+        noteOffValue = std::isfinite (noteOffValue) && noteOffValue >= 0.0f ? juce::jlimit (juce::jmax (0.0f, lo), juce::jmax (0.0f, hi), noteOffValue) : -1.0f;
         points[(size_t) count - 1].curve = 0.0f;
         for (int i = count; i < maxPoints; ++i)
             points[(size_t) i] = {};
@@ -217,10 +218,36 @@ namespace dovaky::sampler
         return e;
     }
 
-    Envelope Settings::heardAmp() const
+    Envelope Envelope::withNoteOff (double ms) const
+    {
+        Envelope e = *this;
+        // Pas encore tire : il est sur la courbe et n'y change rien (sauf un dernier point Smooth, qui a besoin d'un suivant)
+        const bool placed = noteOffValue >= 0.0f;
+        if (ms <= 0.0 || (! placed && (hasLoop() || last().type != Type::smooth || last().ms >= ms)))
+            return e;
+        while (e.count > 1 && isAfterNoteOff (e.last().ms, ms))
+            e.points[(size_t) --e.count] = {};
+        for (int i = 1; i < e.count; ++i)
+            e[i].ms = juce::jmin (e[i].ms, ms);
+        const float value = placed ? noteOffValue : last().value;
+        e.count = juce::jmin (e.count, maxPoints - 1);
+        e.points[(size_t) e.count++] = { ms, value };
+        e.loop = false;
+        e.loopStart = 0;
+        return e;
+    }
+
+    double Settings::lengthMs (double bpm) const
+    {
+        if (shape.lengthBeats > 0.0)
+            return shape.lengthBeats * 60000.0 / juce::jmax (1.0, bpm);
+        return shape.lengthMs > 0.0 ? shape.lengthMs : -1.0;
+    }
+
+    Envelope Settings::heardAmp (double noteOffMs) const
     {
         const float mix = juce::jlimit (0.0f, 1.0f, ampMix);
-        return amp.scaled (juce::jlimit (minTime, maxTime, ampTime), mix, 1.0f - mix);
+        return amp.withNoteOff (noteOffMs).scaled (juce::jlimit (minTime, maxTime, ampTime), mix, 1.0f - mix);
     }
 
     Envelope Settings::heardPitch() const
@@ -230,9 +257,10 @@ namespace dovaky::sampler
 
     juce::String Envelope::toString() const
     {
-        // "boucle debut;ms valeur courbe type;..."
+        // "boucle debut [note off];ms valeur courbe type;..."
         juce::StringArray parts;
-        parts.add (juce::String (loop ? 1 : 0) + " " + juce::String (loopStart));
+        parts.add (juce::String (loop ? 1 : 0) + " " + juce::String (loopStart)
+                   + (noteOffValue >= 0.0f ? " " + juce::String ((double) noteOffValue, 7) : juce::String()));
         for (int i = 0; i < count; ++i)
         {
             const auto& p = points[(size_t) i];
@@ -251,6 +279,7 @@ namespace dovaky::sampler
         const auto head = juce::StringArray::fromTokens (parts[0], " ", "");
         e.loop = head[0].getIntValue() != 0;
         e.loopStart = head[1].getIntValue();
+        e.noteOffValue = head.size() > 2 ? head[2].getFloatValue() : -1.0f;
         e.count = 0;
         for (int i = 1; i < parts.size() && e.count < maxPoints; ++i)
         {
@@ -269,7 +298,8 @@ namespace dovaky::sampler
 
     bool Envelope::operator== (const Envelope& o) const
     {
-        if (count != o.count || loop != o.loop || loopStart != o.loopStart)
+        if (count != o.count || loop != o.loop || loopStart != o.loopStart
+            || std::abs (juce::jmax (-1.0f, noteOffValue) - juce::jmax (-1.0f, o.noteOffValue)) > 1.0e-6f)
             return false;
         for (int i = 0; i < count; ++i)
         {
@@ -402,11 +432,19 @@ namespace dovaky::sampler
 
     float Voice::nextEnvelope()
     {
-        float g = shapeGain (elapsed);
-        if (g < 0.0f)
-            return -1.0f;
-        if (shape.length >= 0 && elapsed >= shape.length && releaseLeft < 0)
-            releaseLeft = releaseLength;   // fin de la duree : le release commence (One-shot comme Gate)
+        // Le release descend du niveau atteint (fin de la duree, ou note relachee avant) sans suivre les points d'apres :
+        // une note courte s'arrete en autant de temps que la courbe dessinee apres le note off.
+        float g = releaseFrom;
+        if (releaseLeft < 0)
+        {
+            const bool lengthOver = shape.length >= 0 && elapsed >= shape.length;
+            g = shapeGain (lengthOver ? shape.length : elapsed);
+            if (g < 0.0f)
+                return -1.0f;
+            releaseFrom = g;
+            if (lengthOver)
+                releaseLeft = releaseLength;   // One-shot comme Gate
+        }
         if (releaseLeft >= 0)
         {
             if (releaseLeft == 0)
@@ -556,7 +594,10 @@ namespace dovaky::sampler
     {
         v.stop();
         const double increment = incrementFor (note, s, sample->sampleRate, outputRate);
-        v.shape = makeVoiceShape (s.shape, bpm, outputRate, sample->sampleRate, sample->buffer.getNumSamples(), increment);
+        auto shape = s.shape;
+        shape.lengthBeats *= s.lengthScale();
+        shape.lengthMs *= s.lengthScale();
+        v.shape = makeVoiceShape (shape, bpm, outputRate, sample->sampleRate, sample->buffer.getNumSamples(), increment);
         v.sample = sample;
         v.position = (double) v.shape.start;
         v.increment = juce::jmax (0.01, increment);
@@ -564,7 +605,11 @@ namespace dovaky::sampler
         v.note = note;
         v.elapsed = 0;
         v.samplesPerMs = outputRate * 0.001;
-        v.amp = s.heardAmp();
+        v.noteOffMs = s.gate ? s.lengthMs (bpm) : -1.0;
+        if (v.noteOffMs > 0.0)   // meme au-dela de la fin du son : l'enveloppe de hauteur peut le ralentir
+            v.shape.length = juce::jmax (1, (int) std::round (v.noteOffMs * s.lengthScale() * outputRate * 0.001));
+        v.amp = s.heardAmp (v.noteOffMs);
+        v.releaseFrom = juce::jmax (0.0f, v.shapeGain (0));
         v.pitch = s.heardPitch();
         v.pitchMoves = ! v.pitch.isFlatAt (0.0f);
         v.releaseLength = juce::jmax (1, (int) std::round (s.releaseMs * 0.001 * outputRate));
@@ -600,14 +645,15 @@ namespace dovaky::sampler
 
     void Engine::update (const Settings& s)
     {
-        const auto amp = s.heardAmp();
         const auto pitch = s.heardPitch();
         const bool pitchMoves = ! pitch.isFlatAt (0.0f);
         for (auto& v : voices)
             if (v.isActive())
             {
                 setupTone (v, s, sampleRate);
-                v.amp = amp;   // les enveloppes se reglent pendant que la note joue
+                v.amp = s.heardAmp (v.noteOffMs);   // les enveloppes se reglent pendant que la note joue
+                if (v.noteOffMs > 0.0)
+                    v.shape.length = juce::jmax (1, (int) std::round (v.noteOffMs * s.lengthScale() * v.samplesPerMs));
                 v.pitch = pitch;
                 v.pitchMoves = pitchMoves;
             }

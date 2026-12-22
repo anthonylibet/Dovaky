@@ -3162,6 +3162,59 @@ struct SamplerTests : public juce::UnitTest
             expectLessThan (play (s, sample, 3000, 100).getSample (0, 340), 0.24f, "courbe du release");
         }
 
+        beginTest ("Note off : le dernier point de l'enveloppe en Gate, avec sa hauteur ; Time le deplace ; note courte = release");
+        {
+            Settings s;
+            s.gate = true;
+            s.shape.lengthMs = 100.0;   // 4800 echantillons
+            s.releaseMs = 10.0;         // 480
+            s.amp = Envelope::flat (0.2f);
+            s.amp.insert (50.0, 0.2f);
+            s.amp.insert (150.0, 1.0f);   // apres le note off : jamais joue
+            s.amp.noteOffValue = 1.0f;
+            auto out = play (s, sample, 12000);   // sample constant a 0.5
+            expectWithinAbsoluteError (out.getSample (0, 2300), 0.1f, 0.002f);
+            expectWithinAbsoluteError (out.getSample (0, 3600), 0.3f, 0.002f, "la courbe monte vers le note off, plus haut que le point d'avant");
+            expectWithinAbsoluteError (out.getSample (0, 4799), 0.5f, 0.002f, "et l'atteint");
+            expectWithinAbsoluteError (out.getSample (0, 5040), 0.25f, 0.005f, "puis le release en descend");
+            expectEquals (out.getSample (0, 5300), 0.0f, "et s'arrete");
+            // Time : le note off s'eloigne avec les autres points
+            s.ampTime = 2.0;
+            out = play (s, sample, 12000);
+            expectWithinAbsoluteError (out.getSample (0, 7200), 0.3f, 0.002f, "Time x2 : deux fois plus tard");
+            expectWithinAbsoluteError (out.getSample (0, 9599), 0.5f, 0.002f);
+            expectEquals (out.getSample (0, 10100), 0.0f);
+            s.gate = false;
+            expectEquals (play (s, sample, 12000).getSample (0, 5300), 0.0f, "One-shot : la duree ne suit pas Time");
+            s.gate = true;
+            s.ampTime = 1.0;
+            // Note courte : du niveau ou elle en est, en autant de temps que le release, sans suivre les points d'apres
+            out = play (s, sample, 12000, 3000);
+            const float level = out.getSample (0, 2999);
+            expectWithinAbsoluteError (level, 0.2f, 0.003f);
+            expectWithinAbsoluteError (out.getSample (0, 3240), level * 0.5f, 0.003f, "mi-release");
+            expectEquals (out.getSample (0, 3490), 0.0f, "coupee aussi vite que le release");
+            float before = level;
+            for (int i = 3000; i < 3490; ++i)
+            {
+                expect (out.getSample (0, i) <= before + 1.0e-6f, "le release ne remonte jamais");
+                before = out.getSample (0, i);
+            }
+            // Sans hauteur reglee (anciens projets) : la courbe d'avant, rien ne change
+            Envelope old = s.amp;
+            old.noteOffValue = -1.0f;
+            const auto played = old.withNoteOff (100.0);
+            expect (played == old);
+            // Un dernier point Smooth a le note off pour voisin
+            Envelope soft = Envelope::flat (0.0f);
+            soft.insert (50.0, 1.0f, Envelope::Type::smooth);
+            expect (soft.withNoteOff (100.0).isSmoothAt (1));
+            // Garde dans le projet ; l'ancien texte se lit toujours
+            Envelope back;
+            expect (Envelope::fromString (s.amp.toString(), back) && back == s.amp && back != old);
+            expect (Envelope::fromString (old.toString(), back) && back == old && back.noteOffValue < 0.0f);
+        }
+
         beginTest ("Debut, duree puis release (pas de fondu) ; passage a zero");
         {
             juce::AudioBuffer<float> ramp (1, 48000);
@@ -4792,6 +4845,111 @@ struct SamplerTests : public juce::UnitTest
             g = view.computeGeometry();
             expectWithinAbsoluteError (g.noteOff, g.end, 1.0e-9);
             expectWithinAbsoluteError (g.releaseStart, g.noteOff, 1.0e-9, "le release part du note off");
+
+            // Le note off est un point : on regle sa hauteur (la duree garde sa valeur de note), Time le deplace
+            {
+                using Handle = EnvelopeView::Handle;
+                view.resetEnvelope();
+                expect (p.getEnvelope (Env::amp).noteOffValue < 0.0f);
+                g = view.computeGeometry();
+                view.dragHandleTo (Handle::point (0), { 0.0f, g.yFor (0.3f) });
+                view.addPoint ({ g.xForHeard (0.1 * g.rate), g.yFor (0.4f) });
+                view.dragHandleTo (hEnd, { view.handlePosition (g, hEnd).x + 1.0f, g.yFor (0.9f) });
+                expectEquals (juce::roundToInt (value (ids::length)), 3, "tire vers le haut : toujours 1/8");
+                g = view.computeGeometry();
+                expectWithinAbsoluteError (view.handlePosition (g, hEnd).y, g.yFor (0.9f), 0.5f, "plus haut que le point d'avant");
+                expect (view.handleAt (view.handlePosition (g, hEnd)) == hEnd);
+                expectWithinAbsoluteError (view.envelopeAt (g, 0.175 * g.rate, true), 0.65f, 0.02f, "la ligne va du point d'avant au note off");
+                // Il ne passe pas son voisin
+                view.dragHandleTo (hEnd, { g.xForHeard (0.03 * g.rate), g.yFor (0.9f) });
+                expectWithinAbsoluteError ((double) value (ids::lengthMs), p.getEnvelope (Env::amp)[1].ms, 0.02);
+                view.dragHandleTo (hEnd, { g.xForHeard (0.24 * g.rate), g.yFor (0.9f) }, true);
+                expectEquals (juce::roundToInt (value (ids::length)), 3);
+                // et un point ne le passe pas
+                g = view.computeGeometry();
+                view.dragHandleTo (Handle::point (1), { g.xForHeard (0.4 * g.rate), g.yFor (0.4f) });
+                expectWithinAbsoluteError (p.getEnvelope (Env::amp)[1].ms, 250.0, 0.05);
+                view.dragHandleTo (Handle::point (1), { g.xForHeard (0.1 * g.rate), g.yFor (0.4f) });
+                // Time x2 : tous les points s'eloignent ensemble
+                auto* time = p.apvts.getParameter (ids::ampTime);
+                g = view.computeGeometry();
+                const float zero = g.xForHeard (0.0), one = view.handlePosition (g, Handle::point (1)).x, off = view.handlePosition (g, hEnd).x;
+                time->setValueNotifyingHost (time->convertTo0to1 (2.0f));
+                g = view.computeGeometry();
+                expectWithinAbsoluteError (view.handlePosition (g, Handle::point (1)).x - zero, 2.0f * (one - zero), 0.5f);
+                expectWithinAbsoluteError (view.handlePosition (g, hEnd).x - zero, 2.0f * (off - zero), 0.5f, "le note off aussi");
+                time->setValueNotifyingHost (time->convertTo0to1 (1.0f));
+
+                // Un seul clic dans le vide : un point sous la souris (pas apres le note off : c'est le release)
+                g = view.computeGeometry();
+                const int count = p.getEnvelope (Env::amp).count;
+                const juce::Point<float> empty { g.xForHeard (0.17 * g.rate), g.yFor (0.15f) };
+                expect (view.handleAt (empty).kind == EnvelopeView::Kind::none && ! view.curveSpotAt (empty).has_value());
+                click (empty, 1, false);
+                expectEquals (p.getEnvelope (Env::amp).count, count + 1, "un clic : un point");
+                expectWithinAbsoluteError (p.getEnvelope (Env::amp)[2].value, 0.15f, 0.01f);
+                expect (p.getEnvelope (Env::amp)[2].type == PointType::sharp);
+                g = view.computeGeometry();
+                click ({ g.xForHeard (g.releaseEnd) + 60.0f, g.yFor (0.6f) }, 1, false);
+                expectEquals (p.getEnvelope (Env::amp).count, count + 1, "apres le note off : rien");
+                view.removePoint (2);
+            }
+
+            // Transpose, Fine, enveloppe de hauteur : la courbe, la grille et le note off restent en place,
+            // c'est la forme d'onde qui se resserre ou s'etire
+            {
+                using Handle = EnvelopeView::Handle;
+                auto* start = p.apvts.getParameter (ids::start);
+                start->setValueNotifyingHost (start->convertTo0to1 (20.0f));
+                view.zoomToFit();
+                auto* transpose = p.apvts.getParameter (ids::transpose);
+                const auto a = view.computeGeometry();
+                const auto pointBefore = view.handlePosition (a, Handle::point (1)), offBefore = view.handlePosition (a, hEnd);
+                const double later = a.start + 0.1 * a.rate;   // un endroit du sample
+                for (float semis : { 12.0f, -12.0f, 7.0f })
+                {
+                    transpose->setValueNotifyingHost (transpose->convertTo0to1 (semis));
+                    const auto b = view.computeGeometry();
+                    const float ratio = std::exp2 (-semis / 12.0f);
+                    expectWithinAbsoluteError (view.handlePosition (b, Handle::point (1)).x, pointBefore.x, 0.01f, "le point ne bouge pas");
+                    expectWithinAbsoluteError (view.handlePosition (b, hEnd).x, offBefore.x, 0.01f, "le note off non plus");
+                    expectWithinAbsoluteError (b.xForSource (b.start), a.xForSource (a.start), 0.01f, "ni la ligne de debut");
+                    expectWithinAbsoluteError (view.gridStep (b), view.gridStep (a), 1.0e-6, "ni la grille");
+                    expectWithinAbsoluteError (b.xForSource (later) - b.xForSource (b.start), ratio * (a.xForSource (later) - a.xForSource (a.start)), 0.5f,
+                                               "la forme d'onde suit la hauteur");
+                }
+                transpose->setValueNotifyingHost (transpose->convertTo0to1 (0.0f));
+                p.setEnvelope (Env::pitch, Envelope::flat (12.0f));
+                {
+                    const auto b = view.computeGeometry();
+                    expectWithinAbsoluteError (view.handlePosition (b, Handle::point (1)).x, pointBefore.x, 0.01f, "enveloppe de hauteur : pareil");
+                    expectLessThan (b.xForSource (later), a.xForSource (later) - 1.0f);
+                }
+                p.setEnvelope (Env::pitch, Envelope::flat (0.0f));
+
+                // Tirer le debut : la ligne suit la souris, la forme d'onde reste en place (meme transposee)
+                transpose->setValueNotifyingHost (transpose->convertTo0to1 (12.0f));
+                const auto before = view.computeGeometry();
+                const float target = before.xForSource (before.start) + 15.0f;
+                view.dragHandleTo (hStart, { target, 50.0f });
+                const auto after = view.computeGeometry();
+                expectWithinAbsoluteError (after.xForSource (after.start), target, 0.1f);
+                expectWithinAbsoluteError (after.xForSource (later), before.xForSource (later), 0.1f);
+                view.dragHandleTo (hStart, { before.xForSource (before.start), 50.0f });
+
+                // Fit : tout le son a sa hauteur ; il apparait quand le son deborde
+                transpose->setValueNotifyingHost (transpose->convertTo0to1 (-12.0f));
+                const auto low = view.computeGeometry();
+                const double frames = p.getSample()->buffer.getNumSamples();
+                expectGreaterThan (low.xForSource (frames), low.area.getRight());
+                view.zoomToFit();
+                const auto fitted = view.computeGeometry();
+                expectWithinAbsoluteError (fitted.xForSource (0.0), fitted.area.getX(), 0.01f);
+                expectWithinAbsoluteError (fitted.xForSource (frames), fitted.area.getX() + fitted.area.getWidth() / 1.05f, 0.5f);
+                transpose->setValueNotifyingHost (transpose->convertTo0to1 (0.0f));
+                start->setValueNotifyingHost (start->convertTo0to1 (0.0f));
+                view.zoomToFit();
+            }
 
             // Glisser dans le vide ne touche plus au debut ni a la fin
             {

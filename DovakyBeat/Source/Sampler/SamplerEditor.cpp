@@ -47,7 +47,7 @@ namespace dovaky::sampler
 
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
-        setTooltip (fr ("Click the curve: add a point  ·  double-click a point: remove it  ·  click a point: hard / smooth  ·  "
+        setTooltip (fr ("Click: add a point (the small dot follows the curve)  ·  double-click a point: remove it  ·  click a point: hard / smooth  ·  "
                         "smooth points curve the line  ·  right-click: step point, reset  ·  Grid (or Shift): tempo and semitones  ·  pinch or wheel: zoom"));
 
         gridButton.setTooltip (fr ("Grid: points land on the tempo grid (finer when you zoom) and, in Pitch, on whole semitones. "
@@ -66,7 +66,7 @@ namespace dovaky::sampler
         };
         fitButton.setTooltip ("Zoom out: the whole sound");
         fitButton.onClick = [this] { zoomToFit(); };
-        ampButton.setTooltip (fr ("Volume envelope: click the curve to add points, click a point: hard / smooth (smooth points curve the line)"));
+        ampButton.setTooltip (fr ("Volume envelope: click to add points, click a point: hard / smooth (smooth points curve the line)"));
         pitchButton.setTooltip (fr ("Pitch: the pitch of the sample over time (grey), what the root note plays (colour) "
                                     "and the pitch envelope (white: points like the volume)"));
         for (auto* b : { &ampButton, &pitchButton })
@@ -153,8 +153,7 @@ namespace dovaky::sampler
         if (sample.get() != shownSample)
         {
             shownSample = sample.get();
-            zoomStart = zoomLength = 0.0;
-            fitButton.setVisible (false);
+            zoomToFit();
         }
         zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
         for (auto* b : { &zeroSnap, &gridButton, &ampButton, &pitchButton })
@@ -242,7 +241,10 @@ namespace dovaky::sampler
             g.tailSpeed = env.hasLoop() ? a : std::exp2 ((double) env.last().value / 12.0);
         }
         const double remaining = juce::jmax (1.0, g.heardForSource (frames));
-        g.hasLength = voice.shape.length >= 0;
+        updateFrame (g, *sample);
+        // Une duree plus longue que le son : on la voit a sa place tant qu'elle tient dans la vue d'ensemble
+        // (en Gate, le note off ne bouge pas quand Transpose raccourcit le son), sinon au bout du son.
+        g.hasLength = voice.shape.length >= 0 && (voice.shape.length < remaining || voice.shape.length <= frame.start + frame.length);
         g.end = g.hasLength ? (double) voice.shape.length : remaining;
 
         // Le release part de la fin de la duree ; Gate : la duree est la note (comme une note MIDI de Dovaky Beat)
@@ -256,16 +258,10 @@ namespace dovaky::sampler
         if (g.releaseStart >= 0.0)
             g.releaseEnd = g.releaseStart + voice.releaseLength;
 
-        // Vue d'ensemble : tout le sample (un peu de marge pour attraper la fin) ; seul l'utilisateur zoome (molette)
-        g.total = frames * 1.05;
-        g.viewStart = 0.0;
-        g.viewLength = g.total;
-        if (zoomLength > 0.0)
-        {
-            const double maxView = juce::jmax (frames, g.total);
-            g.viewLength = juce::jlimit (16.0, maxView, zoomLength);
-            g.viewStart = juce::jlimit (0.0, juce::jmax (0.0, maxView - g.viewLength), zoomStart);
-        }
+        // Vue d'ensemble : tout le son, a la hauteur ou il etait quand on l'a cadre ; seul l'utilisateur zoome (pad, molette)
+        g.total = frame.length;
+        g.viewStart = zoomLength > 0.0 ? zoomStart : frame.start;
+        g.viewLength = zoomLength > 0.0 ? juce::jmax (16.0, zoomLength) : frame.length;
 
         // Vue Pitch : l'echelle des notes couvre la hauteur du sample, celle qu'on entend, et l'enveloppe
         g.rootNote = (float) s.rootNote;
@@ -318,15 +314,69 @@ namespace dovaky::sampler
         return g;
     }
 
+    void EnvelopeView::updateFrame (const Geometry& g, const SampleData& sample) const
+    {
+        const int layer = processor.getEditLayer();
+        if (frame.sample != &sample || frame.layer != layer)
+        {
+            frame.sample = &sample;
+            frame.layer = layer;
+            frame.start = g.heardForSource (0.0);
+            frame.length = juce::jmax (16.0, (g.heardForSource (sample.buffer.getNumSamples()) - frame.start) * 1.05);   // un peu de marge pour attraper la fin
+            zoomStart = zoomLength = 0.0;
+        }
+        else
+        {
+            // Start change : la forme d'onde reste en place, c'est la ligne de debut (le temps 0) qui se deplace dessus
+            const double moved = (g.start - frame.soundStart) / g.increment;
+            frame.start -= moved;
+            zoomStart -= moved;
+        }
+        frame.soundStart = g.start;
+    }
+
+    Range<double> EnvelopeView::scrollRange (const Geometry& g) const
+    {
+        const double frames = voice.sample != nullptr ? voice.sample->buffer.getNumSamples() : 0.0;
+        return { juce::jmin (frame.start, g.heardForSource (0.0)), juce::jmax (frame.start + frame.length, g.heardForSource (frames)) };
+    }
+
+    void EnvelopeView::zoomToFit()
+    {
+        frame.sample = nullptr;
+        hoverSpot.reset();
+        updateFitButton();
+        repaint();
+    }
+
+    void EnvelopeView::updateFitButton()
+    {
+        const auto g = computeGeometry();
+        bool wanted = isZoomed();
+        if (! wanted && voice.sample != nullptr)
+        {
+            const double left = g.heardForSource (0.0), right = g.heardForSource (voice.sample->buffer.getNumSamples());
+            const double slack = 0.002 * g.viewLength;
+            wanted = right > g.viewStart + g.viewLength + slack || left < g.viewStart - slack || right - left < 0.6 * g.viewLength;
+        }
+        wanted = wanted && voice.sample != nullptr;
+        if (fitButton.isVisible() != wanted)
+        {
+            fitButton.setVisible (wanted);
+            repaint();
+        }
+    }
+
     float EnvelopeView::envelopeAt (const Geometry& g, double heard, bool drawn) const
     {
         const auto& source = drawn ? drawnVoice : voice;
         if (heard < 0.0 || source.sample == nullptr)
             return 0.0f;
-        float v = source.shapeGain ((int) heard);
+        const bool releasing = g.releaseStart >= 0.0 && heard >= g.releaseStart;
+        float v = source.shapeGain ((int) (releasing ? g.releaseStart : heard));   // le release descend du niveau du note off
         if (v < 0.0f)
             return 0.0f;
-        if (g.releaseStart >= 0.0 && heard >= g.releaseStart)
+        if (releasing)
         {
             const double length = juce::jmax (1.0, g.releaseEnd - g.releaseStart);
             const double done = heard - g.releaseStart;
@@ -372,8 +422,10 @@ namespace dovaky::sampler
             case Kind::start:        return { g.xForSource (g.start), g.area.getBottom() - 9.0f };
             case Kind::end:
                 // Gate : le note off est un point sur la courbe, la ou le release commence ; One-shot : la ligne de fin
-                return g.noteOff >= 0.0 && ! pitchView ? onCurve (juce::jmax (0.0, g.end - 1.0))
-                                                      : Point<float> (g.xForHeard (g.end), g.area.getBottom() - 9.0f);
+                if (isNoteOffPoint (g))
+                    return g.hasLength ? Point<float> (g.xForHeard (g.end), g.yFor (juce::jmax (0.0f, drawnVoice.amp.valueAt (g.end, drawnVoice.samplesPerMs))))
+                                       : onCurve (juce::jmax (0.0, g.end - 1.0));
+                return Point<float> (g.xForHeard (g.end), g.area.getBottom() - 9.0f);
             case Kind::release:      return { g.xForHeard (g.releaseEnd), g.area.getBottom() };
             case Kind::point:
             {
@@ -394,7 +446,7 @@ namespace dovaky::sampler
             return {};
         // Le plus proche des points (enveloppe, release, note off), puis les lignes (debut, fin)
         const auto env = shownEnvelope();
-        const bool gateMode = g.noteOff >= 0.0 && ! pitchView;
+        const bool gateMode = isNoteOffPoint (g);
         Handle best;
         float bestDistance = pointGrab;
         auto consider = [&] (Handle h)
@@ -430,7 +482,19 @@ namespace dovaky::sampler
             case Kind::end:
             {
                 const int choice = roundToInt (param (ids::length));
-                return (param (ids::mode) > 0.5f ? "Note off " : "Length ") + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
+                if (param (ids::mode) > 0.5f)
+                {
+                    // Le note off : son temps (Time compris) et, en vue Amp, sa hauteur
+                    const auto s = processor.currentSettings();
+                    const double at = s.lengthMs (processor.getBpm());
+                    const bool scaled = std::abs (s.lengthScale() - 1.0) > 1.0e-3;
+                    String text = "Note off " + (choice != freeLengthChoice && ! scaled ? String::fromUTF8 (lengthChoiceName (choice))
+                                                 : at > 0.0 ? msText ((float) (at * s.lengthScale())) : String ("at the end"));
+                    if (! pitchView)
+                        text << fr ("  ·  ") << percentText (jmax (0.0f, drawnVoice.amp.valueAt (computeGeometry().end, drawnVoice.samplesPerMs))) << fr ("   (Shift: grid)");
+                    return text;
+                }
+                return "Length " + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
                        + fr ("   (Shift: note values)");
             }
             case Kind::release:      return "Release " + msText (param (ids::release));
@@ -499,14 +563,19 @@ namespace dovaky::sampler
         switch (h.kind)
         {
             case Kind::start:
-                setParam (ids::start, toMs (juce::jmax (0.0, snapSource (juce::jmax (0.0, g.sourceAt (p.x))))));
+                setParam (ids::start, toMs (juce::jmax (0.0, snapSource (juce::jmax (0.0, g.start + heard * g.increment)))));
                 break;
             case Kind::end:
             {
+                if (isNoteOffPoint (g))
+                {
+                    dragNoteOffTo (g, p, snap);
+                    break;
+                }
                 if (snap)
                 {
                     // La valeur de note la plus proche (au tempo)
-                    const double beats = juce::jmax (5.0, heard / g.rate * 1000.0) / 60000.0 * juce::jmax (1.0, processor.getBpm());
+                    const double beats = juce::jmax (5.0, heard / g.rate * 1000.0 / processor.currentSettings().lengthScale()) / 60000.0 * juce::jmax (1.0, processor.getBpm());
                     int best = 0;
                     for (int c = 0; c < fullLengthChoice; ++c)
                         if (lengthShown (c) && std::abs (std::log (lengthChoiceBeats (c) / beats)) < std::abs (std::log (lengthChoiceBeats (best) / beats)))
@@ -518,7 +587,7 @@ namespace dovaky::sampler
                     // Aimant : la fin sur un passage a zero (compte dans le sample, a la vitesse de la note)
                     const double source = snapSource (g.sourceForHeard (juce::jmax (0.0, heard)));
                     setParam (ids::length, (float) freeLengthChoice);
-                    setParam (ids::lengthMs, (float) juce::jmax (5.0, g.heardForSource (source) / g.rate * 1000.0));
+                    setParam (ids::lengthMs, (float) juce::jmax (5.0, g.heardForSource (source) / g.rate * 1000.0 / processor.currentSettings().lengthScale()));
                 }
                 break;
             }
@@ -535,8 +604,17 @@ namespace dovaky::sampler
                 {
                     // Le temps reste entre les points voisins ; le premier point reste au debut de la note
                     const double at = snap ? snapHeardToGrid (g, juce::jmax (0.0, heard)) : juce::jmax (0.0, heard);
-                    const double next = h.index + 1 < env.count ? env[h.index + 1].ms : 600000.0;
-                    pt.ms = juce::jlimit (env[h.index - 1].ms, next, g.msForHeard (at));
+                    double previous = env[h.index - 1].ms, next = h.index + 1 < env.count ? env[h.index + 1].ms : 600000.0;
+                    if (isNoteOffPoint (g) && g.hasLength)
+                    {
+                        // Le note off est un voisin comme un autre
+                        const double off = g.msForHeard (g.end);
+                        if (Envelope::isAfterNoteOff (pt.ms, off))
+                            previous = juce::jmax (previous, off + 0.03);
+                        else
+                            next = juce::jmin (next, off);
+                    }
+                    pt.ms = juce::jlimit (previous, juce::jmax (previous, next), g.msForHeard (at));
                 }
                 float v = valueAtY (g, p.y);
                 if (snap && pitchView)
@@ -551,6 +629,42 @@ namespace dovaky::sampler
         }
         dragText = describe (h);
         repaint();
+    }
+
+    void EnvelopeView::dragNoteOffTo (const Geometry& g, Point<float> p, bool snap)
+    {
+        // Un point comme les autres : une hauteur, un temps entre ses voisins, la grille. Son temps est la duree du son.
+        auto env = shownEnvelope();
+        env.noteOffValue = g.gainAt (p.y);
+        setShown (env);
+
+        const int choice = roundToInt (param (ids::length));
+        if (choice != freeLengthChoice && g.hasLength && std::abs (p.x - g.xForHeard (g.end)) < 4.0f)
+            return;   // tire de haut en bas : la duree garde sa valeur de note
+        const double current = g.hasLength ? g.msForHeard (g.end) : 600000.0;
+        double previous = 5.0, next = 600000.0;
+        for (int i = 1; i < env.count; ++i)
+        {
+            if (Envelope::isAfterNoteOff (env[i].ms, current))
+                next = jmin (next, env[i].ms - 0.03);
+            else
+                previous = jmax (previous, env[i].ms);
+        }
+        const double heard = jmax (0.0, g.heardAt (p.x));
+        const double at = jlimit (previous, jmax (previous, next), g.msForHeard (snap ? snapHeardToGrid (g, heard) : heard));
+        if (snap)
+        {
+            // Pile sur une valeur de note : il suivra le tempo
+            const double beats = at / 60000.0 * jmax (1.0, processor.getBpm());
+            for (int c = 0; c < fullLengthChoice; ++c)
+                if (lengthShown (c) && std::abs (lengthChoiceBeats (c) - beats) < 1.0e-3)
+                {
+                    setParam (ids::length, (float) c);
+                    return;
+                }
+        }
+        setParam (ids::length, (float) freeLengthChoice);
+        setParam (ids::lengthMs, (float) at);
     }
 
     int EnvelopeView::addPoint (Point<float> p, bool snap)
@@ -569,10 +683,17 @@ namespace dovaky::sampler
     int EnvelopeView::insertPoint (const Geometry& g, double heard, float value)
     {
         auto env = shownEnvelope();
-        const int index = env.insert (g.msForHeard (heard), value);
+        if (! pitchView && g.releaseStart >= 0.0 && heard > g.releaseStart)
+        {
+            // Apres la fin, c'est le release : un point n'y serait jamais joue
+            dragText = isNoteOffPoint (g) ? "After the note off: drag it further to add points here" : "After the end: drag it further to add points here";
+            repaint();
+            return -1;
+        }
+        const int index = env.count < Envelope::maxUserPoints ? env.insert (g.msForHeard (heard), value) : -1;
         if (index < 0)
         {
-            dragText = "No more room: " + String (Envelope::maxPoints) + " points at most";
+            dragText = "No more room: " + String (Envelope::maxUserPoints) + " points at most";
             repaint();
             return -1;
         }
@@ -717,29 +838,40 @@ namespace dovaky::sampler
         const auto g = computeGeometry();
         if (voice.sample == nullptr || factor <= 0.0)
             return;
-        const double frames = voice.sample->buffer.getNumSamples();
-        const double extent = juce::jmax (frames, g.total);
-        const double anchor = g.sourceAt (x);
-        const double length = juce::jlimit (16.0, extent, g.viewLength / factor);
+        const auto range = scrollRange (g);
+        const double anchor = g.heardAt (x);
+        const double length = juce::jlimit (16.0, range.getLength(), g.viewLength / factor);
         if (length >= g.total && factor < 1.0)
         {
-            zoomToFit();   // revenu a la vue d'ensemble
+            // Revenu a la vue d'ensemble ; on dezoome encore alors que le son en depasse : tout le son
+            if (! isZoomed() && range.getLength() > g.total * 1.002)
+            {
+                zoomToFit();
+                return;
+            }
+            zoomStart = zoomLength = 0.0;
+            updateFitButton();
+            repaint();
             return;
         }
         const double fraction = (anchor - g.viewStart) / g.viewLength;   // le point sous la souris ne bouge pas
         zoomLength = length;
-        fitButton.setVisible (true);
-        zoomStart = juce::jlimit (0.0, juce::jmax (0.0, extent - length), anchor - fraction * length);
+        zoomStart = juce::jlimit (range.getStart(), juce::jmax (range.getStart(), range.getEnd() - length), anchor - fraction * length);
+        updateFitButton();
         repaint();
     }
 
     void EnvelopeView::scrollBy (double fraction)
     {
-        if (! isZoomed() || voice.sample == nullptr)
-            return;
         const auto g = computeGeometry();
-        const double extent = juce::jmax ((double) voice.sample->buffer.getNumSamples(), g.total);
-        zoomStart = juce::jlimit (0.0, juce::jmax (0.0, extent - g.viewLength), g.viewStart + fraction * g.viewLength);
+        if (voice.sample == nullptr)
+            return;
+        const auto range = scrollRange (g);
+        if (! isZoomed() && range.getLength() <= g.total * 1.002)
+            return;   // tout est deja dans la vue
+        zoomLength = g.viewLength;
+        zoomStart = juce::jlimit (range.getStart(), juce::jmax (range.getStart(), range.getEnd() - g.viewLength), g.viewStart + fraction * g.viewLength);
+        updateFitButton();
         repaint();
     }
 
@@ -782,6 +914,7 @@ namespace dovaky::sampler
         {
             hover = h;
             setMouseCursor (h.kind == Kind::none ? (spot.has_value() ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor)
+                            : h.kind == Kind::end && isNoteOffPoint (computeGeometry()) ? MouseCursor::DraggingHandCursor
                             : h.kind == Kind::point ? (h.index == 0 ? MouseCursor::UpDownResizeCursor : MouseCursor::DraggingHandCursor)
                                                     : MouseCursor::LeftRightResizeCursor);
             repaint();
@@ -821,19 +954,23 @@ namespace dovaky::sampler
             repaint();
             return;
         }
-        if (dragging.kind == Kind::none && e.getNumberOfClicks() <= 1)
-            if (const auto spot = curveSpotAt (e.position, snapsToGrid (e)))
-                if (const int index = insertPoint (computeGeometry(), spot->heard, spot->value); index >= 0)
-                {
-                    // Un clic sur la courbe : un point, la ou etait le petit point ; on peut le tirer tout de suite
-                    dragging = hover = Handle::point (index);
-                    clickedPoint = index;
-                    pointJustAdded = true;
-                }
+        if (dragging.kind == Kind::none && e.getNumberOfClicks() <= 1 && computeGeometry().area.expanded (0.0f, 6.0f).contains (e.position))
+        {
+            // Un seul clic ajoute un point : sur la courbe, la ou est le petit point ; ailleurs, sous la souris.
+            // On peut le tirer tout de suite.
+            const auto spot = curveSpotAt (e.position, snapsToGrid (e));
+            const int index = spot.has_value() ? insertPoint (computeGeometry(), spot->heard, spot->value) : addPoint (e.position, snapsToGrid (e));
+            if (index >= 0)
+            {
+                dragging = hover = Handle::point (index);
+                clickedPoint = index;
+                pointJustAdded = true;
+            }
+        }
         if (dragging.kind == Kind::none)
         {
             repaint();
-            return;   // dans le vide : rien (double-clic : un point)
+            return;
         }
         {
             const auto g = computeGeometry();   // la vue ne bouge pas pendant le reglage
@@ -852,13 +989,18 @@ namespace dovaky::sampler
         if (dragging.kind == Kind::none || (pointJustAdded && ! e.mouseWasDraggedSinceMouseDown()))
             return;   // (un clic qui tremble ne deplace pas le point qu'il vient d'ajouter)
         // Points : sur la grille si Grid est allume (Maj : librement) ; debut / fin : Maj = valeurs de note
-        dragHandleTo (dragging, e.position, dragging.kind == Kind::point ? snapsToGrid (e) : e.mods.isShiftDown());
+        const bool isPoint = dragging.kind == Kind::point || (dragging.kind == Kind::end && isNoteOffPoint (computeGeometry()));
+        dragHandleTo (dragging, e.position, isPoint ? snapsToGrid (e) : e.mods.isShiftDown());
     }
 
     void EnvelopeView::mouseUp (const MouseEvent& e)
     {
         if (dragging.kind == Kind::none)
+        {
+            dragText = {};
+            repaint();
             return;
+        }
         for (auto* id : lineParams)
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->endChangeGesture();
@@ -882,42 +1024,42 @@ namespace dovaky::sampler
             if (h.index != clickedPoint)   // double-clic sur la courbe : le 1er clic a ajoute le point, on le garde
                 removePoint (h.index);
         }
-        else if (h.kind == Kind::none && computeGeometry().area.contains (e.position))
-        {
-            addPoint (e.position, snapsToGrid (e));
-            dragText = {};
-        }
     }
 
-    void EnvelopeView::updatePeaks (const SampleData& sample, double from, double length, int columns) const
+    void EnvelopeView::updateDisplayGain (const SampleData& sample) const
     {
-        if (peaks.sample == &sample && peaks.from == from && peaks.length == length && peaks.columns == columns)
+        if (peaks.gainOf == &sample)
             return;
-        const bool sameSample = peaks.sample == &sample;
+        peaks.gainOf = &sample;
+        const auto& b = sample.buffer;
+        float peak = 0.0f;
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            peak = jmax (peak, b.getMagnitude (ch, 0, b.getNumSamples()));
+        peaks.displayGain = peak > 1.0e-4f ? jlimit (1.0f, 8.0f, 0.95f / peak) : 1.0f;   // un son calme remplit la vue
+    }
+
+    void EnvelopeView::updatePeaks (const SampleData& sample, std::vector<double> edges) const
+    {
+        updateDisplayGain (sample);
+        if (peaks.sample == &sample && peaks.edges == edges)
+            return;
         peaks.sample = &sample;
-        peaks.from = from;
-        peaks.length = length;
-        peaks.columns = columns;
+        peaks.edges = std::move (edges);
+        const int columns = (int) peaks.edges.size() - 1;
         peaks.mins.assign ((size_t) columns, 0.0f);
         peaks.maxs.assign ((size_t) columns, 0.0f);
         peaks.rms.assign ((size_t) columns, 0.0f);
 
         const auto& b = sample.buffer;
         const int frames = b.getNumSamples(), channels = b.getNumChannels();
-        if (! sameSample)
-        {
-            float peak = 0.0f;
-            for (int ch = 0; ch < channels; ++ch)
-                peak = jmax (peak, b.getMagnitude (ch, 0, frames));
-            peaks.displayGain = peak > 1.0e-4f ? jlimit (1.0f, 8.0f, 0.95f / peak) : 1.0f;   // un son calme remplit la vue
-        }
-
         // Vrais minimum / maximum et RMS de chaque colonne de pixels (physiques)
-        const double perColumn = length / columns;
         for (int c = 0; c < columns; ++c)
         {
-            const int a = (int) (from + c * perColumn);
-            const int to = jmin (frames, jmax (a + 1, (int) (from + (c + 1) * perColumn)));
+            const double from = peaks.edges[(size_t) c], until = peaks.edges[(size_t) c + 1];
+            if (from >= (double) frames)
+                break;
+            const int a = (int) std::floor (from);
+            const int to = (int) jmin ((double) frames, jmax ((double) a + 1.0, std::floor (until)));
             if (a >= frames)
                 break;
             if (to <= 0)
@@ -1307,10 +1449,14 @@ namespace dovaky::sampler
         auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, geo.heardForSource (pos)); };
 
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
-        if (geo.viewLength / columns >= 1.5)
+        if ((geo.sourceAt (area.getRight()) - geo.sourceAt (area.getX())) / columns >= 1.5)
         {
-            updatePeaks (sample, geo.viewStart, geo.viewLength, columns);
+            // Chaque colonne : le bout du sample qu'on entend a ce moment (plus ou moins long selon la hauteur)
             const float w = 1.0f / scale;
+            std::vector<double> edges ((size_t) columns + 1);
+            for (int c = 0; c <= columns; ++c)
+                edges[(size_t) c] = geo.sourceForHeard (geo.viewStart + geo.viewLength * c / columns);
+            updatePeaks (sample, std::move (edges));
             RectangleList<float> raw, rawRms, heard, heardRms;
             for (int c = 0; c < columns; ++c)
             {
@@ -1321,7 +1467,7 @@ namespace dovaky::sampler
                 const float x = area.getX() + c * w;
                 raw.addWithoutMerging ({ x, midY - hi * halfH, w, jmax (w, (hi - lo) * halfH) });
                 rawRms.addWithoutMerging ({ x, midY - rms * halfH, w, jmax (w, 2.0f * rms * halfH) });
-                const float env = heardGain (geo.viewStart + (c + 0.5) * geo.viewLength / columns);
+                const float env = envelopeAt (geo, geo.viewStart + (c + 0.5) * geo.viewLength / columns);   // (0 avant le debut)
                 if (env > 0.001f)
                 {
                     heard.addWithoutMerging ({ x, midY - hi * env * halfH, w, jmax (w, (hi - lo) * env * halfH) });
@@ -1340,15 +1486,15 @@ namespace dovaky::sampler
         }
 
         // Tres zoome : la vraie courbe, echantillon par echantillon (avec ses points quand on voit chacun)
-        updatePeaks (sample, 0.0, (double) frames, 1);   // gain d'affichage du son
+        updateDisplayGain (sample);
         const auto& b = sample.buffer;
         const float gain = peaks.displayGain;
         g.setColour (Colours::white.withAlpha (0.12f));
         g.fillRect (area.getX(), midY, area.getWidth(), 1.0f);   // le zero
         Path raw, heard;
-        const int first = jmax (0, (int) std::floor (geo.viewStart) - 1);
-        const int last = jmin (frames - 1, (int) std::ceil (geo.viewStart + geo.viewLength) + 1);
-        const bool dots = geo.xForSource (1.0) - geo.xForSource (0.0) > 6.0f;
+        const int first = jmax (0, (int) std::floor (geo.sourceAt (area.getX())) - 1);
+        const int last = jmin (frames - 1, (int) std::ceil (geo.sourceAt (area.getRight())) + 1);
+        const bool dots = geo.xForHeard (1.0 / geo.increment) - geo.xForHeard (0.0) > 6.0f;
         for (int i = first; i <= last; ++i)
         {
             float v = 0.0f;
@@ -1749,8 +1895,8 @@ namespace dovaky::sampler
             // Voix qui jouent
             g.setColour (colours::text);
             for (auto pos : processor.playPositions())
-                if (pos >= geo.viewStart && pos < geo.viewStart + geo.viewLength)
-                    g.fillRect (geo.xForSource (pos) - 0.5f, area.getY(), 1.5f, area.getHeight());
+                if (const float x = geo.xForSource (pos); x >= area.getX() && x < area.getRight())
+                    g.fillRect (x - 0.5f, area.getY(), 1.5f, area.getHeight());
         }
 
         // Entre AMP / PITCH et Fit / Snap : les messages du sampler (et le zoom)
@@ -1761,7 +1907,7 @@ namespace dovaky::sampler
         g.setColour (colours::textDim);
         String info = processor.getStatus();
         if (info.isEmpty() && hover.kind == Kind::none && dragging.kind == Kind::none)
-            info = env.count <= 1 ? fr ("Click the curve to add points  ·  click a point: hard / smooth")
+            info = env.count <= 1 ? fr ("Click to add points  ·  click a point: hard / smooth")
                                   : String (env.count) + " points" + (env.hasLoop() ? fr ("  ·  loop") : String());
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
@@ -2344,6 +2490,7 @@ namespace dovaky::sampler
     {
         const bool wasListening = envelope.isListening();
         envelope.listenTick();
+        envelope.updateFitButton();
         refreshControls();
         if (wasListening)
             repaint (alignButton.getBounds().expanded (2));
