@@ -255,10 +255,6 @@ namespace dovaky::sampler
         SampleData::Ptr getLayerUnrotatedSample (int layer) const;
         /** L'entree sidechain est branchee (l'hote l'a activee). */
         bool isSidechainConnected() const { return sidechainConnected.load(); }
-        /** L'audio du sidechain depuis la derniere note jouee : min / max par tranche de sidechainBinSamples
-            echantillons (binsPerSecond tranches par seconde) ; false si aucune note n'a encore ete enregistree. */
-        bool readSidechain (std::vector<float>& mins, std::vector<float>& maxs, double& binsPerSecond) const;
-        static constexpr int sidechainBinSamples = 32, sidechainBins = 1 << 17;
         /** Le sidechain autour de la derniere note (mono, a rate) : preRoll echantillons avant la note, puis la suite.
             note : son numero (change a chaque note). false : pas encore de note, ou une note arrivee pendant la lecture. */
         struct SidechainTake
@@ -269,10 +265,14 @@ namespace dovaky::sampler
             int note = -1;
         };
         bool readSidechainTake (SidechainTake& take) const;
+        /** Pareil pour l'affichage, en entier : take garde ce qu'il a deja de la meme note, seule la suite est lue.
+            false aussi si rien n'a ete enregistre depuis prepareToPlay. */
+        bool followSidechain (SidechainTake& take) const;
         /** Numero de la derniere note vue par le sidechain (-1 : aucune). */
         int sidechainNoteCount() const { return sidechainNotes.load (std::memory_order_acquire); }
         static constexpr int sidechainPreRollSamples = 1 << 14;   // jusqu'a 50 ms avant la note, meme a 192 kHz
-        static constexpr int sidechainRawSamples = 1 << 18;   // plus d'une seconde, meme a 192 kHz
+        static constexpr int sidechainRawSamples = 1 << 20;    // 21 s a 48 kHz : ce qu'on peut afficher
+        static constexpr int sidechainTakeSamples = 1 << 18;   // pour Align : plus d'une seconde, meme a 192 kHz
 
         // ---- decalage des sons (Offset) : un son en avance fait annoncer une latence a l'hote, qui la compense
         static constexpr float maxOffsetMs = 50.0f;
@@ -382,16 +382,13 @@ namespace dovaky::sampler
 
         std::atomic<double> bpm { 120.0 };
 
-        // Sidechain : enregistre (en min / max) a partir de chaque note, pour l'affichage
+        // Sidechain : enregistre, echantillon par echantillon, a partir de chaque note (affichage et Align)
         void captureSidechain (const juce::AudioBuffer<float>& input, int from, int count);
         WaveSource waveSource = WaveSource::own;
         std::atomic<bool> sidechainConnected { false };
-        std::unique_ptr<std::atomic<float>[]> sidechainMin { new std::atomic<float>[(size_t) sidechainBins] },
-                                              sidechainMax { new std::atomic<float>[(size_t) sidechainBins] };
-        std::atomic<int> sidechainWritten { -1 };   // tranches pretes ; -1 : pas encore de note
+        std::atomic<bool> sidechainRecording { false };   // une note est arrivee depuis prepareToPlay
+        bool readSidechain (SidechainTake& take, int from, int limit) const;
         std::atomic<double> sidechainRate { 44100.0 };
-        float binMin = 0.0f, binMax = 0.0f;
-        int binFill = 0;
         juce::AudioBuffer<float> sidechainCopy;     // l'entree du bloc (le buffer est ensuite efface pour la sortie)
         std::unique_ptr<std::atomic<float>[]> sidechainRaw { new std::atomic<float>[(size_t) sidechainRawSamples] };
         std::atomic<int> sidechainRawWritten { 0 };

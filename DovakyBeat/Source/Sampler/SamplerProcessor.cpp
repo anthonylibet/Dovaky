@@ -493,7 +493,7 @@ namespace dovaky::sampler
     {
         sidechainCopy.setSize (2, juce::jmax (maximumBlock, 4096));
         sidechainRate = sampleRate;
-        sidechainWritten = -1;
+        sidechainRecording = false;
         sidechainRawWritten = 0;
         sidechainPre = 0;
         std::fill (preRollRing.get(), preRollRing.get() + sidechainPreRollSamples, 0.0f);
@@ -866,14 +866,13 @@ namespace dovaky::sampler
                                                                           % sidechainPreRollSamples)], std::memory_order_relaxed);
                 sidechainPre.store (pre, std::memory_order_relaxed);
                 sidechainRawWritten.store (pre, std::memory_order_release);
-                sidechainWritten = 0;
-                binFill = 0;
+                sidechainRecording = true;
                 captureSidechain (sidechainCopy, sidechainNoteAt, n - sidechainNoteAt);
                 pushPreRoll (mono + sidechainNoteAt, n - sidechainNoteAt);
             }
             else
             {
-                if (sidechainWritten.load() >= 0)
+                if (sidechainRecording.load())
                     captureSidechain (sidechainCopy, 0, n);
                 pushPreRoll (mono, n);
             }
@@ -897,59 +896,50 @@ namespace dovaky::sampler
 
     void SamplerProcessor::captureSidechain (const juce::AudioBuffer<float>& input, int from, int count)
     {
-        int written = sidechainWritten.load();
         const auto* data = input.getReadPointer (0);
         int raw = sidechainRawWritten.load();
         for (int i = from; i < from + count && raw < sidechainRawSamples; ++i)
             sidechainRaw[(size_t) raw++].store (data[i], std::memory_order_relaxed);
         sidechainRawWritten.store (raw, std::memory_order_release);
-        for (int i = from; i < from + count && written < sidechainBins; ++i)
-        {
-            const float v = data[i];
-            binMin = binFill == 0 ? v : juce::jmin (binMin, v);
-            binMax = binFill == 0 ? v : juce::jmax (binMax, v);
-            if (++binFill == sidechainBinSamples)
-            {
-                sidechainMin[(size_t) written].store (binMin, std::memory_order_relaxed);
-                sidechainMax[(size_t) written].store (binMax, std::memory_order_relaxed);
-                ++written;
-                binFill = 0;
-            }
-        }
-        sidechainWritten.store (written, std::memory_order_release);
     }
 
-    bool SamplerProcessor::readSidechain (std::vector<float>& mins, std::vector<float>& maxs, double& binsPerSecond) const
-    {
-        const int written = sidechainWritten.load (std::memory_order_acquire);
-        binsPerSecond = sidechainRate.load() / sidechainBinSamples;
-        mins.resize ((size_t) juce::jmax (0, written));
-        maxs.resize (mins.size());
-        for (size_t i = 0; i < mins.size(); ++i)
-        {
-            mins[i] = sidechainMin[i].load (std::memory_order_relaxed);
-            maxs[i] = sidechainMax[i].load (std::memory_order_relaxed);
-        }
-        return written >= 0;
-    }
-
-    bool SamplerProcessor::readSidechainTake (SidechainTake& take) const
+    bool SamplerProcessor::readSidechain (SidechainTake& take, int from, int limit) const
     {
         // Le numero de la note avant et apres la copie : une note arrivee entre-temps a tout remplace
         const int note = sidechainNotes.load (std::memory_order_acquire);
         if (note < 0)
             return false;
-        const int written = sidechainRawWritten.load (std::memory_order_acquire);
+        const int written = juce::jmin (limit, sidechainRawWritten.load (std::memory_order_acquire));
         const int pre = sidechainPre.load (std::memory_order_relaxed);
-        take.samples.resize ((size_t) juce::jmax (0, written));
-        for (size_t i = 0; i < take.samples.size(); ++i)
-            take.samples[i] = sidechainRaw[i].load (std::memory_order_relaxed);
+        if (written > from)
+        {
+            take.samples.resize ((size_t) written);
+            for (int i = from; i < written; ++i)
+                take.samples[(size_t) i] = sidechainRaw[(size_t) i].load (std::memory_order_relaxed);
+        }
         if (sidechainNotes.load (std::memory_order_acquire) != note || written < pre)
             return false;
         take.preRoll = pre;
         take.rate = sidechainRate.load();
         take.note = note;
         return true;
+    }
+
+    bool SamplerProcessor::readSidechainTake (SidechainTake& take) const
+    {
+        take.samples.clear();
+        return readSidechain (take, 0, sidechainTakeSamples);
+    }
+
+    bool SamplerProcessor::followSidechain (SidechainTake& take) const
+    {
+        if (take.note != sidechainNotes.load (std::memory_order_acquire))
+            take = {};
+        const int note = take.note;
+        if (sidechainRecording.load() && readSidechain (take, (int) take.samples.size(), sidechainRawSamples) && (note < 0 || note == take.note))
+            return true;
+        take = {};
+        return false;
     }
 
     void SamplerProcessor::pushPreRoll (const float* data, int count)

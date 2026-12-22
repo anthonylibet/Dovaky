@@ -59,6 +59,25 @@ namespace dovaky::sampler
             RectangleList<float> line, body;
         };
 
+        /** En dessous, on trace la courbe echantillon par echantillon (paintWaveLine) ; au-dessus, WaveTrace. */
+        constexpr double samplesPerColumnForBlocks = 1.5;
+
+        /** Tres zoome : la courbe elle-meme, sur le meme fond leger jusqu'au zero. */
+        void paintWaveLine (Graphics& g, const Path& line, float midY, Colour fill, Colour stroke, float thickness)
+        {
+            Path body (line);
+            const float right = body.getCurrentPosition().x;
+            Path::Iterator start (line);
+            start.next();
+            body.lineTo (right, midY);
+            body.lineTo (start.x1, midY);
+            body.closeSubPath();
+            g.setColour (fill);
+            g.fillPath (body);
+            g.setColour (stroke);
+            g.strokePath (line, PathStrokeType (thickness));
+        }
+
         String semitoneText (float v)
         {
             const bool whole = std::abs (v - std::round (v)) < 0.005f;
@@ -1518,8 +1537,7 @@ namespace dovaky::sampler
     {
         const auto& area = geo.area;
         const bool sidechain = shownWave() == SamplerProcessor::WaveSource::sidechain;
-        const float* mins = nullptr;
-        const float* maxs = nullptr;
+        const float* wave = nullptr;
         size_t count = 0;
         double perHeard = 1.0;   // valeurs par echantillon entendu
         // Le son edite joue a son Offset apres la note : son temps h correspond au temps h + Offset de la reference
@@ -1528,22 +1546,29 @@ namespace dovaky::sampler
         Colour colour;
         if (sidechain)
         {
-            double binsPerSecond = 1.0;
-            processor.readSidechain (sidechainMins, sidechainMaxs, binsPerSecond);
-            mins = sidechainMins.data();
-            maxs = sidechainMaxs.data();
-            count = sidechainMins.size();
-            perHeard = binsPerSecond / jmax (1.0, geo.rate);
-            for (size_t i = 0; i < count; ++i)
-                peak = jmax (peak, std::abs (mins[i]), std::abs (maxs[i]));
+            const int before = shownTake.note;
+            if (! processor.followSidechain (shownTake))
+                return;
+            const auto pre = (size_t) shownTake.preRoll;
+            if (shownTake.note != before || shownTakeSeen < pre || shownTakeSeen > shownTake.samples.size())
+            {
+                shownTakePeak = 0.0f;
+                shownTakeSeen = pre;
+            }
+            for (; shownTakeSeen < shownTake.samples.size(); ++shownTakeSeen)
+                shownTakePeak = jmax (shownTakePeak, std::abs (shownTake.samples[shownTakeSeen]));
+            wave = shownTake.samples.data() + pre;
+            count = shownTake.samples.size() - pre;
+            peak = shownTakePeak;
+            perHeard = shownTake.rate / jmax (1.0, geo.rate);
             colour = colours::text;
         }
         else
         {
             const int other = 1 - processor.getEditLayer();
-            const auto& wave = renderedLayer (other, geo);
-            mins = maxs = wave.data();
-            count = wave.size();
+            const auto& rendered = renderedLayer (other, geo);
+            wave = rendered.data();
+            count = rendered.size();
             peak = layerWaves[(size_t) other].peak;
             shift -= processor.heardOffsetMs (other) * 0.001 * geo.rate;
             colour = processor.getColour().interpolatedWith (Colours::white, 0.35f);
@@ -1551,45 +1576,49 @@ namespace dovaky::sampler
         if (count == 0 || peak < 1.0e-5f)
             return;
 
-        // Une colonne par pixel physique, comme la forme d'onde du son edite : on voit les cycles, donc la phase.
-        // Un peu transparente, pour laisser voir le son edite derriere
-        const float halfH = area.getHeight() * 0.5f * 0.92f / peak;
+        // Dessinee comme la forme d'onde du son edite : on voit les cycles, donc la phase. Un peu transparente, pour
+        // laisser voir le son edite derriere
+        const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f * 0.92f / peak;
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
         const float w = 1.0f / scale;
-        WaveTrace trace (area, w);
-        double h0 = geo.heardAt (area.getX());
-        for (int c = 0; c < columns; ++c)
+        const auto fill = colour.withAlpha (0.2f), stroke = colour.withAlpha (0.8f);
+        auto indexAt = [&] (float x) { return (geo.heardAt (x) + shift) * perHeard; };
+        if ((indexAt (area.getRight()) - indexAt (area.getX())) / columns >= samplesPerColumnForBlocks)
         {
-            const double h1 = geo.heardAt (area.getX() + (float) (c + 1) * w);
-            const double from = (h0 + shift) * perHeard, to = (h1 + shift) * perHeard;
-            h0 = h1;
-            if (to <= 0.0)
-                continue;
-            if (from >= (double) count)
-                break;
-            if (to - from < 1.0)
+            WaveTrace trace (area, w);
+            double from = indexAt (area.getX());
+            for (int c = 0; c < columns && from < (double) count; ++c)
             {
-                // Moins d'une valeur par colonne : la droite entre deux valeurs
-                const auto valueAt = [&] (const float* data, double at)
+                const double to = indexAt (area.getX() + (float) (c + 1) * w);
+                if (to > 0.0)
                 {
-                    const double p = jlimit (0.0, (double) (count - 1), at);
-                    const size_t i = (size_t) p, next = jmin (count - 1, i + 1);
-                    return data[i] + (float) (p - (double) i) * (data[next] - data[i]);
-                };
-                trace.add (c, jmin (valueAt (mins, from), valueAt (mins, to)) * halfH, jmax (valueAt (maxs, from), valueAt (maxs, to)) * halfH);
-                continue;
+                    // (avec le premier echantillon de la colonne suivante : le trait est continu)
+                    const size_t a = (size_t) jmax (0.0, from), b = jmin (count, (size_t) to + 1);
+                    const auto range = FloatVectorOperations::findMinAndMax (wave + a, (int) (b - a));
+                    trace.add (c, range.getStart() * halfH, range.getEnd() * halfH);
+                }
+                from = to;
             }
-            // (avec la premiere valeur de la colonne suivante : le trait est continu)
-            const size_t a = (size_t) jmax (0.0, from), b = jmin (count, (size_t) to + 1);
-            float lo = mins[a], hi = maxs[a];
-            for (size_t i = a; i < b; ++i)
-            {
-                lo = jmin (lo, mins[i]);
-                hi = jmax (hi, maxs[i]);
-            }
-            trace.add (c, lo * halfH, hi * halfH);
+            trace.paint (g, fill, stroke);
+            return;
         }
-        trace.paint (g, colour.withAlpha (0.08f), colour.withAlpha (0.6f));
+
+        const int first = jmax (0, (int) std::floor (indexAt (area.getX())) - 1);
+        const int last = jmin ((int) count - 1, (int) std::ceil (indexAt (area.getRight())) + 1);
+        if (last < first)
+            return;
+        auto xOf = [&] (int i) { return geo.xForHeard (i / perHeard - shift); };
+        const bool dots = xOf (1) - xOf (0) > 6.0f;
+        Path line;
+        g.setColour (colour);
+        for (int i = first; i <= last; ++i)
+        {
+            const Point<float> p (xOf (i), midY - wave[i] * halfH);
+            if (i == first) line.startNewSubPath (p); else line.lineTo (p);
+            if (dots)
+                g.fillEllipse (Rectangle<float> (4.0f, 4.0f).withCentre (p));
+        }
+        paintWaveLine (g, line, midY, fill, stroke, 1.5f);
     }
 
     void EnvelopeView::paintWave (Graphics& g, const Geometry& geo, const SampleData& sample, float scale) const
@@ -1604,7 +1633,7 @@ namespace dovaky::sampler
         auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, geo.heardForSource (pos)); };
 
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
-        if ((geo.sourceAt (area.getRight()) - geo.sourceAt (area.getX())) / columns >= 1.5)
+        if ((geo.sourceAt (area.getRight()) - geo.sourceAt (area.getX())) / columns >= samplesPerColumnForBlocks)
         {
             // Chaque colonne : le bout du sample qu'on entend a ce moment (plus ou moins long selon la hauteur)
             const float w = 1.0f / scale;
@@ -1656,19 +1685,8 @@ namespace dovaky::sampler
         }
         if (last < first)
             return;
-        auto paintPath = [&] (const Path& line, Colour fill, Colour stroke, float thickness)
-        {
-            Path body (line);
-            body.lineTo (geo.xForSource (last), midY);
-            body.lineTo (geo.xForSource (first), midY);
-            body.closeSubPath();
-            g.setColour (fill);
-            g.fillPath (body);
-            g.setColour (stroke);
-            g.strokePath (line, PathStrokeType (thickness));
-        };
-        paintPath (raw, rawColour.withAlpha (rawFill), rawColour.withAlpha (rawLine), 1.2f);
-        paintPath (heard, accent.withAlpha (heardFill), accent, 1.5f);
+        paintWaveLine (g, raw, midY, rawColour.withAlpha (rawFill), rawColour.withAlpha (rawLine), 1.2f);
+        paintWaveLine (g, heard, midY, accent.withAlpha (heardFill), accent, 1.5f);
     }
 
     void EnvelopeView::paintPitch (Graphics& g, const Geometry& geo) const

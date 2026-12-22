@@ -4465,9 +4465,8 @@ struct SamplerTests : public juce::UnitTest
             expect (p.getBusCount (true) == 1 && ! p.getBus (true, 0)->isEnabled());
             expect (p.enableAllBuses());
             p.prepareToPlay (48000.0, 512);
-            std::vector<float> mins, maxs;
-            double binsPerSecond = 0.0;
-            expect (! p.readSidechain (mins, maxs, binsPerSecond), "pas encore de note");
+            SamplerProcessor::SidechainTake take;
+            expect (! p.followSidechain (take), "pas encore de note");
             juce::AudioBuffer<float> buffer (2, 512);
             juce::MidiBuffer midi;
             auto block = [&] (float level, int noteAt)
@@ -4484,21 +4483,85 @@ struct SamplerTests : public juce::UnitTest
             };
             block (0.5f, -1);
             expect (p.isSidechainConnected());
-            expect (! p.readSidechain (mins, maxs, binsPerSecond), "le sidechain n'est enregistre qu'a partir d'une note");
+            expect (! p.followSidechain (take), "le sidechain n'est enregistre qu'a partir d'une note");
             block (0.5f, 128);
-            expect (p.readSidechain (mins, maxs, binsPerSecond));
-            expectEquals ((int) mins.size(), (512 - 128) / SamplerProcessor::sidechainBinSamples, "depuis la note");
-            expectWithinAbsoluteError (binsPerSecond, 48000.0 / SamplerProcessor::sidechainBinSamples, 1.0e-9);
-            expectWithinAbsoluteError (maxs[0], 0.5f, 1.0e-6f);
-            expectWithinAbsoluteError (mins[0], -0.5f, 1.0e-6f);
+            expect (p.followSidechain (take));
+            expectEquals ((int) take.samples.size() - take.preRoll, 512 - 128, "depuis la note, echantillon par echantillon");
+            expectWithinAbsoluteError (take.rate, 48000.0, 1.0e-9);
+            expectWithinAbsoluteError (take.samples[(size_t) take.preRoll], 0.5f, 1.0e-6f);
+            expectWithinAbsoluteError (take.samples[(size_t) take.preRoll + 1], -0.5f, 1.0e-6f);
             block (0.25f, -1);
-            expect (p.readSidechain (mins, maxs, binsPerSecond));
-            expectEquals ((int) mins.size(), (1024 - 128) / SamplerProcessor::sidechainBinSamples, "la suite s'ajoute");
-            expectWithinAbsoluteError (maxs.back(), 0.25f, 1.0e-6f);
+            expect (p.followSidechain (take));
+            expectEquals ((int) take.samples.size() - take.preRoll, 1024 - 128, "la suite s'ajoute");
+            expectWithinAbsoluteError (take.samples[(size_t) take.preRoll], 0.5f, 1.0e-6f);
+            expectWithinAbsoluteError (take.samples.back(), -0.25f, 1.0e-6f);
             block (0.1f, 0);
-            expect (p.readSidechain (mins, maxs, binsPerSecond));
-            expectEquals ((int) mins.size(), 512 / SamplerProcessor::sidechainBinSamples, "une nouvelle note repart de zero");
-            expectWithinAbsoluteError (maxs[0], 0.1f, 1.0e-6f);
+            expect (p.followSidechain (take));
+            expectEquals ((int) take.samples.size() - take.preRoll, 512, "une nouvelle note repart de zero");
+            expectWithinAbsoluteError (take.samples[(size_t) take.preRoll], 0.1f, 1.0e-6f);
+            {
+                // Le meme son par le sidechain et en B (sans enveloppe) : la meme courbe, au pixel pres, a tous les zooms
+                SamplerProcessor q;
+                expect (q.loadLibrarySample (wav));
+                q.setZeroSnap (false);
+                expect (q.enableAllBuses());
+                q.setRateAndBufferSizeDetails (48000.0, 512);
+                q.prepareToPlay (48000.0, 512);
+                q.setWaveSource (Wave::sidechain);
+                EnvelopeView shown (q);
+                shown.setSize (800, 300);
+                auto tone = [] (int i) { return 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * 100.0 * i / 48000.0); };
+                for (int start = 0; start < 24000; start += 512)
+                {
+                    juce::AudioBuffer<float> in (2, 512);
+                    for (int i = 0; i < 512; ++i)
+                        for (int c = 0; c < 2; ++c)
+                            in.setSample (c, i, tone (start + i));
+                    juce::MidiBuffer notes;
+                    if (start == 0)
+                        notes.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                    q.processBlock (in, notes);
+                }
+                for (double zoom : { 1.0, 8.0, 6.0 })   // vue d'ensemble, puis x8, puis x48 (la courbe, echantillon par echantillon)
+                {
+                    if (zoom > 1.0)
+                        shown.zoomBy (zoom, 60.0f);
+                    const auto geo = shown.computeGeometry();
+                    const auto with = shown.createComponentSnapshot (shown.getLocalBounds());
+                    q.setWaveSource (Wave::own);
+                    const auto without = shown.createComponentSnapshot (shown.getLocalBounds());
+                    q.setWaveSource (Wave::sidechain);
+                    int checked = 0, good = 0;
+                    for (int x = (int) juce::jmax (geo.area.getX(), geo.xForHeard (0.0)) + 12; x < (int) geo.area.getRight() - 12; x += 5)
+                    {
+                        const double at = geo.heardAt ((float) x + 0.5f);
+                        if (at > 0.45 * 48000.0)
+                            break;
+                        // Ce que le sidechain ajoute dans cette colonne : du zero a la valeur du son, a un pixel ou deux pres
+                        const double slope = 0.5 * (geo.heardAt ((float) x + 1.0f) - geo.heardAt ((float) x));
+                        float lo = 1.0f, hi = -1.0f;
+                        for (double t = at - 2.0 * slope; t <= at + 2.0 * slope + 1.0; t += juce::jmax (0.25, slope * 0.1))
+                        {
+                            const float v = (float) std::sin (juce::MathConstants<double>::twoPi * 100.0 * t / 48000.0);
+                            lo = juce::jmin (lo, v);
+                            hi = juce::jmax (hi, v);
+                        }
+                        const float half = geo.area.getHeight() * 0.5f * 0.92f, middle = geo.area.getCentreY();
+                        const float top = middle - juce::jmax (0.0f, hi) * half - 2.5f, bottom = middle - juce::jmin (0.0f, lo) * half + 2.5f;
+                        bool inside = true, any = false;
+                        for (int y = (int) geo.area.getY() + 1; y < (int) geo.area.getBottom() - 1; ++y)
+                            if (with.getPixelAt (x, y) != without.getPixelAt (x, y))
+                            {
+                                any = true;
+                                inside = inside && (float) y >= top - 1.0f && (float) y <= bottom + 1.0f;
+                            }
+                        ++checked;
+                        good += any && inside ? 1 : 0;
+                    }
+                    expectGreaterThan (checked, 40);
+                    expectEquals (good, checked, "le sidechain suit exactement le son qui entre");
+                }
+            }
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin du sidechain");
             p.releaseResources();
 
@@ -6005,7 +6068,7 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
     --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur).
     --snapshot-sampler-wave : la forme d'onde de B sous l'enveloppe de A ; --snapshot-sampler-phase : et A tourne de 90 degres. */
 static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false, float rotation = 0.0f,
-                            bool settings = false)
+                            bool settings = false, bool sidechain = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
@@ -6090,6 +6153,30 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         if (auto* param = proc.apvts.getParameter (sampler::ids::layer))
             param->setValueNotifyingHost (1.0f);
         proc.setShownSection (sampler::SamplerProcessor::partsSection);   // une section ouverte (les autres : onglets)
+        if (sidechain)
+        {
+            // Un kick dans l'entree sidechain, a partir d'une note
+            proc.enableAllBuses();
+            proc.setRateAndBufferSizeDetails (48000.0, 512);
+            proc.prepareToPlay (48000.0, 512);
+            double phase = 0.0;
+            for (int start = 0; start < 48000; start += 512)
+            {
+                juce::AudioBuffer<float> in (2, 512);
+                for (int i = 0; i < 512; ++i)
+                {
+                    const double t = (start + i) / 48000.0;
+                    phase += (48.0 + 180.0 * std::exp (-t / 0.03)) / 48000.0;
+                    for (int c = 0; c < 2; ++c)
+                        in.setSample (c, i, (float) (0.8 * std::exp (-t * 5.0) * std::sin (juce::MathConstants<double>::twoPi * phase)));
+                }
+                juce::MidiBuffer notes;
+                if (start == 0)
+                    notes.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                proc.processBlock (in, notes);
+            }
+            proc.setWaveSource (sampler::SamplerProcessor::WaveSource::sidechain);
+        }
         if (otherWave)
             proc.setWaveSource (sampler::SamplerProcessor::WaveSource::otherLayer);
         if (auto* param = proc.apvts.getParameter (sampler::ids::phase))
@@ -6106,7 +6193,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
     std::unique_ptr<sampler::SamplerSettingsPanel> settingsPanel;
     if (settings)
         settingsPanel = std::make_unique<sampler::SamplerSettingsPanel> (proc);
-    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && otherWave && rotation >= 0.0f)
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && ((otherWave && rotation >= 0.0f) || (sidechain && rotation > 0.0f)))
         ed->getEnvelope().zoomBy (40.0, 40.0f);   // l'attaque de pres : la rotation de phase se voit
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && rotation < 0.0f)
     {
@@ -6164,11 +6251,11 @@ int main (int argc, char** argv)
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave"
             || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover"
-            || mode == "--snapshot-sampler-curve" || mode == "--snapshot-sampler-settings")
+            || mode == "--snapshot-sampler-curve" || mode == "--snapshot-sampler-settings" || mode.startsWith ("--snapshot-sampler-sidechain"))
             return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch",
                                     mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
-                                    mode == "--snapshot-sampler-phase" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
-                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f, mode == "--snapshot-sampler-settings");
+                                    mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-sidechain-zoom" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
+                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f, mode == "--snapshot-sampler-settings", mode.startsWith ("--snapshot-sampler-sidechain"));
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

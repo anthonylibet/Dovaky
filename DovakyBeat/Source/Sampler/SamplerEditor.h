@@ -231,7 +231,9 @@ namespace dovaky::sampler
             float peak = 0.0f;
         };
         mutable std::array<LayerWave, 4> layerWaves;   // A et B joues par le moteur (garde tant que rien ne change)
-        mutable std::vector<float> sidechainMins, sidechainMaxs;
+        mutable SamplerProcessor::SidechainTake shownTake;   // le sidechain affiche, depuis la derniere note
+        mutable float shownTakePeak = 0.0f;
+        mutable size_t shownTakeSeen = 0;                    // echantillons deja comptes dans shownTakePeak
         // Align
         struct AlignInput
         {
