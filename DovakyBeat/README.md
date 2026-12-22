@@ -263,9 +263,9 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   côté). Garde le bouton enfoncé pour le tirer aussitôt. **Double-clic dans le vide** : un point à cet endroit ;
   double-clic sur un point : **l'enlève** (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
 - **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins) ;
-- **Grid** (en haut, allumé par défaut) : les points se calent sur la **grille au tempo** (de la noire à la
+- **Grid** (en haut, éteint par défaut) : allumé, les points se calent sur la **grille au tempo** (de la noire à la
   quadruple croche : plus on zoome, plus elle est fine) et, en vue **Pitch**, sur les **demi-tons entiers**.
-  Maintiens **Maj** pour placer un point librement (ou, Grid éteint, pour le caler) ;
+  Maintiens **Maj** pour faire l'inverse le temps d'un geste (Grid éteint : caler ; allumé : placer librement) ;
 - **un clic sur un point** le fait passer de **Hard** (rond plein : la courbe passe par lui, avec un **angle**) à
   **Smooth** (anneau : comme dans ShaperBox, la courbe **s'étire vers le point sans passer par lui**, tout en
   douceur ; le point reste dans le vide, et la courbe ne va jamais au-delà), et inversement. Deux Smooth de
@@ -282,7 +282,7 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - en **Gate**, la fin de la durée **est** le note off : un **point blanc sur la courbe**, là où
   le release commence. Les points placés après (jamais atteints si la note est relâchée avant) restent dans
   le vide, sans trait ;
-- la vue montre **tout le sample** ; c'est toi qui zoomes : **molette** (autour de la souris), **Maj + molette**
+- la vue montre **tout le sample** ; c'est toi qui zoomes : **pincer / écarter deux doigts** sur le pad, ou **molette** (autour de la souris), **Maj + molette**
   fait défiler, **Fit** (en haut, quand on a zoomé) : tout le son. Au plus près, on voit chaque échantillon ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de

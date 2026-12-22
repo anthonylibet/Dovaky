@@ -4599,7 +4599,7 @@ struct SamplerTests : public juce::UnitTest
                     expectWithinAbsoluteError (spot->position.y, lineY (spot->heard), 0.6f, "il est sur la courbe");
                     expectLessThan (spot->position.getDistanceFrom (close), 6.1f, "au plus pres de la souris");
                     const auto before = view.envelopeAt (g, 0.1 * g.rate, true);
-                    click (close, 1, false, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier));
+                    click (close, 1, false);   // Grid est eteint par defaut
                     auto now = p.getEnvelope (Env::amp);
                     expectEquals (now.count, 3, "un seul clic : un point");
                     expectWithinAbsoluteError (g.heardForMs (now[1].ms), spot->heard, 1.0);
@@ -4675,6 +4675,20 @@ struct SamplerTests : public juce::UnitTest
             expectGreaterOrEqual (view.computeGeometry().viewLength, 16.0, "zoom au plus pres : quelques echantillons");
             view.zoomToFit();
             expectEquals (view.computeGeometry().viewLength, view.computeGeometry().total);
+            // Le pad : ecarter deux doigts zoome autour de la souris, les pincer revient en arriere
+            {
+                const auto t = juce::Time::getCurrentTime();
+                const juce::Point<float> at { anchorX, g.area.getCentreY() };
+                const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &view, &view, t, at, t, 0, false);
+                const double whole = view.computeGeometry().viewLength, under = view.computeGeometry().sourceAt (anchorX);
+                for (int i = 0; i < 10; ++i)
+                    view.mouseMagnify (e, 1.1f);
+                expectWithinAbsoluteError (view.computeGeometry().viewLength, whole / std::pow (1.1, 10.0), whole * 0.001, "ecarter : zoom");
+                expectWithinAbsoluteError (view.computeGeometry().sourceAt (anchorX), under, 1.0, "autour de la souris");
+                for (int i = 0; i < 12; ++i)
+                    view.mouseMagnify (e, 1.0f / 1.1f);
+                expect (! view.isZoomed(), "pincer : retour a tout le son");
+            }
 
             // Vue Pitch : l'enveloppe de hauteur se regle sur la courbe
             view.setPitchView (true);

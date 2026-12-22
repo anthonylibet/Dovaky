@@ -48,12 +48,11 @@ namespace dovaky::sampler
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
         setTooltip (fr ("Click the curve: add a point  ·  double-click a point: remove it  ·  click a point: hard / smooth  ·  "
-                        "smooth points curve the line  ·  right-click: step point, reset  ·  Grid: tempo and semitones (Shift: free)  ·  wheel: zoom"));
+                        "smooth points curve the line  ·  right-click: step point, reset  ·  Grid (or Shift): tempo and semitones  ·  pinch or wheel: zoom"));
 
         gridButton.setTooltip (fr ("Grid: points land on the tempo grid (finer when you zoom) and, in Pitch, on whole semitones. "
-                                   "Hold Shift to place them freely"));
+                                   "Hold Shift for the opposite while you place one"));
         gridButton.setClickingTogglesState (true);
-        gridButton.setToggleState (true, dontSendNotification);
         gridButton.setColour (TextButton::textColourOnId, Colours::black);
         zeroSnap.setTooltip (fr ("Snap: the start and the end land where the wave crosses zero (no click)"));
         zeroSnap.setClickingTogglesState (true);
@@ -757,6 +756,14 @@ namespace dovaky::sampler
         const float delta = wheel.deltaY * (wheel.isReversed ? -1.0f : 1.0f);
         if (std::abs (delta) > 0.0f)
             zoomBy (std::pow (2.0, (double) delta * 2.0), e.position.x);
+    }
+
+    void EnvelopeView::mouseMagnify (const MouseEvent& e, float scaleFactor)
+    {
+        // Le geste habituel du pad : ecarter / pincer deux doigts, autour de la souris
+        hoverSpot.reset();
+        if (scaleFactor > 0.0f)
+            zoomBy ((double) scaleFactor, e.position.x);
     }
 
     void EnvelopeView::mouseMove (const MouseEvent& e)

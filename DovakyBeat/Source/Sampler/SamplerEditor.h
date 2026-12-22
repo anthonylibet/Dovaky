@@ -88,6 +88,7 @@ namespace dovaky::sampler
         void mouseUp (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
 
         /** Glisser une poignee jusqu'a un point (aussi pour les tests) ; snap : Maj. */
         void dragHandleTo (Handle, juce::Point<float>, bool snap = false);
@@ -226,7 +227,7 @@ namespace dovaky::sampler
         mutable const SampleData* trackedSample = nullptr;
         juce::String dragText;
         juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" };
-        /** Les points se calent : Grid allume, sauf avec Maj (et inversement). */
+        /** Les points se calent : Grid allume (eteint par defaut), sauf avec Maj (et inversement). */
         bool snapsToGrid (const juce::MouseEvent& e) const { return gridButton.getToggleState() != e.mods.isShiftDown(); }
     };
 
