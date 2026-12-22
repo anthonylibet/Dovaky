@@ -85,31 +85,57 @@ namespace dovaky::sampler
             const bool smoothA = isSmoothAt (i), smoothB = isSmoothAt (i + 1);
             if (smoothA || smoothB)
             {
-                // Un point Smooth attire la courbe sans qu'elle passe par lui (comme ShaperBox) : une courbe de
-                // Bezier qui part du voisin d'avant (ou du milieu, s'il est Smooth aussi), tiree vers le point,
-                // jusqu'au voisin d'apres (ou au milieu). Deux Smooth de suite : la courbe passe par leur milieu.
-                const int k = smoothA && (! smoothB || x < 0.5 * (t0 + t1)) ? i : i + 1;
-                const auto& c = points[(size_t) k];
-                const auto& before = points[(size_t) k - 1];
-                const auto& after = points[(size_t) k + 1];
-                const double xc = time (k), yc = c.value;
-                double x0 = time (k - 1), y0 = before.value, x1 = time (k + 1), y1 = after.value;
-                if (isSmoothAt (k - 1)) { x0 = 0.5 * (x0 + xc); y0 = 0.5 * (y0 + yc); }
-                if (isSmoothAt (k + 1)) { x1 = 0.5 * (x1 + xc); y1 = 0.5 * (y1 + yc); }
-                // x(t) = (1-t)^2 x0 + 2t(1-t) xc + t^2 x1 (croissant) : on cherche t, puis y(t)
-                const double qa = x0 - 2.0 * xc + x1, qb = 2.0 * (xc - x0), qc = x0 - x;
-                double t;
-                if (std::abs (qa) < 1.0e-9)
-                    t = qb > 1.0e-12 ? -qc / qb : 0.0;
-                else
-                    t = (-qb + std::sqrt (juce::jmax (0.0, qb * qb - 4.0 * qa * qc))) / (2.0 * qa);
-                t = juce::jlimit (0.0, 1.0, t);
-                return (float) ((1.0 - t) * (1.0 - t) * y0 + 2.0 * t * (1.0 - t) * yc + t * t * y1);
+                // Entre deux points Hard : la courbe tiree par tous les points Smooth qui les separent
+                int first = i, last = i + 1;
+                while (isSmoothAt (first)) --first;
+                while (isSmoothAt (last)) ++last;
+                return smoothValue (first, last, x, samplesPerMs);
             }
             const float p = (float) juce::jlimit (0.0, 1.0, (x - t0 + 1.0) / (length + 1.0));
             return segmentValue (a.value, b.value, a.curve, p);
         }
         return last().value;
+    }
+
+    float Envelope::smoothValue (int first, int last, double x, double samplesPerMs) const
+    {
+        // Comme ShaperBox (mesure sur ses captures) : une B-spline cubique uniforme dont les points sont les points
+        // de controle, une fois chacun pour les Smooth, trois fois pour les Hard des deux bouts (la courbe les touche,
+        // et en part tout droit vers le premier Smooth). Elle avance toujours dans le temps et reste entre ses points.
+        auto pointAt = [&] (int i) -> const Point& { return points[(size_t) juce::jlimit (first, last, i)]; };
+        auto time = [&] (int i) { return std::round (pointAt (i).ms * samplesPerMs); };
+        auto value = [&] (int i) { return (double) pointAt (i).value; };
+        for (int m = first - 2; m <= last - 1; ++m)
+        {
+            const double x0 = time (m), x1 = time (m + 1), x2 = time (m + 2), x3 = time (m + 3);
+            const double to = (x1 + 4.0 * x2 + x3) / 6.0;
+            if (x >= to && m < last - 1)
+                continue;
+            const double y0 = value (m), y1 = value (m + 1), y2 = value (m + 2), y3 = value (m + 3);
+            const double from = (x0 + 4.0 * x1 + x2) / 6.0;
+            const double yFrom = (y0 + 4.0 * y1 + y2) / 6.0, yTo = (y1 + 4.0 * y2 + y3) / 6.0;
+            if (to - from <= 1.0e-9)
+                return (float) yTo;
+            const double progress = juce::jlimit (0.0, 1.0, (x - from) / (to - from));
+            if (m == first - 2 || m == last - 1)
+                return (float) (yFrom + (yTo - yFrom) * progress);   // aux deux bouts, la courbe est droite
+            // x(t) croit de 0 a 1 : Newton, garde entre deux bornes (dichotomie s'il en sort), puis y(t)
+            const double c1 = (x2 - x0) * 0.5, c2 = (x0 - 2.0 * x1 + x2) * 0.5, c3 = (x3 - x0 + 3.0 * (x1 - x2)) / 6.0;
+            const double tolerance = (to - from) * 1.0e-9;
+            double lo = 0.0, hi = 1.0, t = progress;
+            for (int k = 0; k < 40; ++k)
+            {
+                const double error = from + t * (c1 + t * (c2 + t * c3)) - x;
+                if (std::abs (error) <= tolerance)
+                    break;
+                (error > 0.0 ? hi : lo) = t;
+                const double slope = c1 + t * (2.0 * c2 + 3.0 * t * c3);
+                const double next = slope > 1.0e-12 ? t - error / slope : -1.0;
+                t = next > lo && next < hi ? next : 0.5 * (lo + hi);
+            }
+            return (float) (yFrom + t * ((y2 - y0) * 0.5 + t * ((y0 - 2.0 * y1 + y2) * 0.5 + t * (y3 - y0 + 3.0 * (y1 - y2)) / 6.0)));
+        }
+        return pointAt (last).value;
     }
 
     bool Envelope::isSmoothAt (int i) const

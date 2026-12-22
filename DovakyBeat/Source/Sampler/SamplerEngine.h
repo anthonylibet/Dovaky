@@ -63,6 +63,8 @@ namespace dovaky::sampler
         int insert (double ms, float value, Type type = Type::sharp);
         /** Le point i attire la courbe sans qu'elle passe par lui (Smooth, au milieu, pas apres un palier). */
         bool isSmoothAt (int i) const;
+        /** La courbe entre deux points Hard (first, last) tiree par les Smooth qui les separent. */
+        float smoothValue (int first, int last, double at, double samplesPerMs) const;
         void remove (int index);
         /** La meme enveloppe, temps multiplies par timeScale, valeurs v -> offset + scale * v
             (exact : chaque segment, Smooth ou palier, suit ses valeurs de facon affine). */

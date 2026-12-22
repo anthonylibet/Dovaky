@@ -3019,8 +3019,8 @@ struct SamplerTests : public juce::UnitTest
             hill.insert (200.0, 0.0f);
             hill[1].type = Type::smooth;
             expect (hill.isSmoothAt (1) && ! hill.isSmoothAt (0) && ! hill.isSmoothAt (2), "seuls les points du milieu attirent");
-            // Bezier de (0, 0) a (200, 0), tiree vers (100, 1) : la moitie de la hauteur au milieu, sans passer par le point
-            expectWithinAbsoluteError (hill.valueAtMs (100.0), 0.5f, 0.01f, "Smooth : la courbe s'etire vers le point sans l'atteindre");
+            // B-spline de (0, 0) a (200, 0), tiree vers (100, 1) : les deux tiers de la hauteur au milieu, sans passer par le point
+            expectWithinAbsoluteError (hill.valueAtMs (100.0), 2.0f / 3.0f, 0.001f, "Smooth : la courbe s'etire vers le point sans l'atteindre");
             expectWithinAbsoluteError (hill.valueAtMs (95.0), hill.valueAtMs (105.0), 0.01f, "le sommet est arrondi (symetrique)");
             float previous = -1.0f, highest = 0.0f;
             for (double ms = 0.0; ms <= 100.0; ms += 1.0)
@@ -3033,7 +3033,47 @@ struct SamplerTests : public juce::UnitTest
                 highest = juce::jmax (highest, hill.valueAtMs (ms));
             expectLessOrEqual (highest, 1.0f, "jamais au-dela du point");
 
-            // Deux Smooth de suite : la courbe passe par leur milieu
+            // La meme courbe que ShaperBox : relevee au pixel sur deux captures (point Smooth en haut a droite, puis en bas a gauche)
+            {
+                struct Capture { double x0, y0, xc, yc, x1, y1; std::vector<std::pair<double, double>> curve; };
+                const std::vector<Capture> captures {
+                    { 36.0, 38.0, 423.5, 142.0, 528.0, 594.0,
+                      { { 159.5, 72 }, { 234, 100 }, { 288, 128 }, { 329.5, 156 }, { 361.5, 184 }, { 386.5, 212 }, { 406.5, 240 }, { 424, 268 },
+                        { 445, 310 }, { 467.5, 366 }, { 486, 422 }, { 501, 478 }, { 517, 548 } } },
+                    { 22.0, 42.0, 57.5, 446.0, 514.0, 598.0,
+                      { { 27, 100 }, { 32.5, 156 }, { 41, 212 }, { 55, 268 }, { 70, 310 }, { 91, 352 }, { 119.5, 394 }, { 161, 436 }, { 198, 464 },
+                        { 243.5, 492 }, { 300, 520 }, { 368, 548 }, { 449, 576 } } } };
+                for (const auto& c : captures)
+                {
+                    Envelope e = Envelope::flat ((float) -c.y0);
+                    e.insert (c.xc - c.x0, (float) -c.yc, Type::smooth);
+                    e.insert (c.x1 - c.x0, (float) -c.y1);
+                    for (const auto& at : c.curve)
+                    {
+                        // L'ecart se mesure en travers de la ligne (elle peut etre tres raide)
+                        double distance = 1.0e9;
+                        for (double x = at.first - 6.0; x <= at.first + 6.0; x += 0.05)
+                            distance = juce::jmin (distance, std::hypot (x - at.first, -(double) e.valueAtMs (x - c.x0) - at.second));
+                        expectLessThan (distance, 1.6, "a moins de deux pixels de ShaperBox en x = " + juce::String (at.first));
+                    }
+                }
+                // Un Smooth pose sur la droite entre ses voisins : la ligne reste droite
+                Envelope straight = Envelope::flat (1.0f);
+                straight.insert (100.0, 0.5f, Type::smooth);
+                straight.insert (200.0, 0.0f);
+                for (double ms = 0.0; ms <= 200.0; ms += 5.0)
+                    expectWithinAbsoluteError (straight.valueAtMs (ms), (float) (1.0 - ms / 200.0), 1.0e-4f, "droite");
+                // Un Smooth a la verticale d'un voisin, ou deux au meme temps : pas de valeur folle
+                Envelope tight = Envelope::flat (0.0f);
+                tight.insert (0.0, 1.0f, Type::smooth);
+                tight.insert (50.0, 0.2f, Type::smooth);
+                tight.insert (50.0, 0.9f, Type::smooth);
+                tight.insert (100.0, 0.0f);
+                for (double ms = 0.0; ms <= 110.0; ms += 0.5)
+                    expect (tight.valueAtMs (ms) >= 0.0f && tight.valueAtMs (ms) <= 1.0f, "reste entre ses points");
+            }
+
+            // Deux Smooth de suite : la courbe passe par leur milieu (ici, tout est symetrique)
             Envelope wave = Envelope::flat (0.0f);
             wave.insert (100.0, 1.0f);
             wave.insert (200.0, -1.0f);
