@@ -12,6 +12,7 @@ namespace dovaky::sampler
             la duree libre se regle en tirant la fin sur la courbe). */
         bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7 && choice != freeLengthChoice; }
         constexpr float handleRadius = 5.0f, lineGrab = 6.0f, pointGrab = 13.0f;   // pointGrab : le halo au survol
+        constexpr float curveGrab = 10.0f, gridMagnet = 4.0f;   // la courbe sous la souris ; la grille attire le petit point
         constexpr float headerHeight = 22.0f;
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
 
@@ -46,7 +47,7 @@ namespace dovaky::sampler
 
     EnvelopeView::EnvelopeView (SamplerProcessor& p) : processor (p)
     {
-        setTooltip (fr ("Double-click: add a point (on a point: remove it)  ·  click a point: hard / smooth  ·  "
+        setTooltip (fr ("Click the curve: add a point  ·  double-click a point: remove it  ·  click a point: hard / smooth  ·  "
                         "smooth points curve the line  ·  right-click: step point, reset  ·  Grid: tempo and semitones (Shift: free)  ·  wheel: zoom"));
 
         gridButton.setTooltip (fr ("Grid: points land on the tempo grid (finer when you zoom) and, in Pitch, on whole semitones. "
@@ -66,7 +67,7 @@ namespace dovaky::sampler
         };
         fitButton.setTooltip ("Zoom out: the whole sound");
         fitButton.onClick = [this] { zoomToFit(); };
-        ampButton.setTooltip (fr ("Volume envelope: draw it with points (double-click), click a point: hard / smooth (smooth points curve the line)"));
+        ampButton.setTooltip (fr ("Volume envelope: click the curve to add points, click a point: hard / smooth (smooth points curve the line)"));
         pitchButton.setTooltip (fr ("Pitch: the pitch of the sample over time (grey), what the root note plays (colour) "
                                     "and the pitch envelope (white: points like the volume)"));
         for (auto* b : { &ampButton, &pitchButton })
@@ -107,6 +108,7 @@ namespace dovaky::sampler
         ampButton.setToggleState (! on, dontSendNotification);
         pitchButton.setToggleState (on, dontSendNotification);
         hover = {};
+        hoverSpot.reset();
         repaint();
         if (onViewChanged != nullptr)
             onViewChanged();
@@ -557,13 +559,18 @@ namespace dovaky::sampler
         const auto g = computeGeometry();
         if (voice.sample == nullptr)
             return -1;
-        auto env = shownEnvelope();
         const double heard = juce::jmax (0.0, g.heardAt (p.x));
         const double at = snap ? snapHeardToGrid (g, heard) : heard;
         float v = valueAtY (g, p.y);
         if (snap && pitchView)
             v = std::round (v);
-        const int index = env.insert (g.msForHeard (at), v);
+        return insertPoint (g, at, v);
+    }
+
+    int EnvelopeView::insertPoint (const Geometry& g, double heard, float value)
+    {
+        auto env = shownEnvelope();
+        const int index = env.insert (g.msForHeard (heard), value);
         if (index < 0)
         {
             dragText = "No more room: " + String (Envelope::maxPoints) + " points at most";
@@ -573,6 +580,63 @@ namespace dovaky::sampler
         setShown (env);
         dragText = describe (Handle::point (index));
         return index;
+    }
+
+    float EnvelopeView::lineValueAt (const Geometry& g, double heard) const
+    {
+        return pitchView ? drawnVoice.pitchSemitones (juce::jmax (0.0, heard)) : envelopeAt (g, heard, true);
+    }
+
+    std::optional<EnvelopeView::CurveSpot> EnvelopeView::curveSpotAt (Point<float> p, bool grid) const
+    {
+        const auto g = computeGeometry();
+        if (voice.sample == nullptr || ! g.area.expanded (0.0f, 6.0f).contains (p) || handleAt (p).kind != Kind::none)
+            return {};
+        // Du debut du son a la fin de la duree : ensuite c'est le release, qui n'a pas de points
+        const float from = juce::jmax (g.area.getX(), g.xForHeard (0.0));
+        const float to = g.releaseStart >= 0.0 && ! pitchView ? juce::jmin (g.area.getRight(), g.xForHeard (g.releaseStart) - 1.0f) : g.area.getRight();
+        auto spotAtX = [&] (float x)
+        {
+            CurveSpot s;
+            s.heard = juce::jmax (0.0, g.heardAt (x));
+            s.value = lineValueAt (g, s.heard);
+            s.position = { x, yForValue (g, s.value) };
+            return s;
+        };
+        // Le plus proche de la souris, le long de la ligne (elle peut etre tres raide)
+        const float lo = juce::jmax (from, p.x - curveGrab), hi = juce::jmin (to, p.x + curveGrab);
+        if (hi <= lo)
+            return {};
+        std::optional<CurveSpot> best;
+        float bestDistance = curveGrab;
+        auto previous = spotAtX (lo);
+        const int steps = juce::jmax (1, juce::roundToInt ((hi - lo) * 2.0f));
+        for (int i = 1; i <= steps; ++i)
+        {
+            const auto next = spotAtX (lo + (hi - lo) * (float) i / (float) steps);
+            const auto along = next.position - previous.position;
+            const auto toMouse = p - previous.position;
+            const float t = juce::jlimit (0.0f, 1.0f, toMouse.getDotProduct (along) / juce::jmax (1.0e-6f, along.getDotProduct (along)));
+            const auto at = previous.position + along * t;
+            if (const float d = at.getDistanceFrom (p); d < bestDistance)
+            {
+                bestDistance = d;
+                best = CurveSpot { at, previous.heard + (next.heard - previous.heard) * (double) t, previous.value + (next.value - previous.value) * t };
+            }
+            previous = next;
+        }
+        if (best.has_value() && grid)
+        {
+            const double line = snapHeardToGrid (g, best->heard);
+            const float x = g.xForHeard (line);
+            if (std::abs (x - best->position.x) <= gridMagnet && x >= from && x <= to)
+            {
+                best->heard = line;
+                best->value = lineValueAt (g, line);
+                best->position = { x, yForValue (g, best->value) };
+            }
+        }
+        return best;
     }
 
     void EnvelopeView::removePoint (int index)
@@ -682,6 +746,7 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& wheel)
     {
+        hoverSpot.reset();   // la courbe bouge sous la souris : il revient au prochain mouvement
         const bool horizontal = std::abs (wheel.deltaX) > std::abs (wheel.deltaY);
         if (e.mods.isShiftDown() || horizontal)
         {
@@ -697,10 +762,19 @@ namespace dovaky::sampler
     void EnvelopeView::mouseMove (const MouseEvent& e)
     {
         const auto h = handleAt (e.position);
-        if (h != hover)
+        const auto spot = curveSpotAt (e.position, snapsToGrid (e));
+        const bool onCurveChanged = spot.has_value() != hoverSpot.has_value();
+        if (spot.has_value() && hoverSpot.has_value() && spot->position != hoverSpot->position)
+        {
+            // Le petit point glisse le long de la courbe : on ne redessine qu'autour de lui
+            for (auto& at : { spot->position, hoverSpot->position })
+                repaint (Rectangle<float> (16.0f, 16.0f).withCentre (at).getSmallestIntegerContainer());
+        }
+        hoverSpot = spot;
+        if (h != hover || onCurveChanged)
         {
             hover = h;
-            setMouseCursor (h.kind == Kind::none ? MouseCursor::NormalCursor
+            setMouseCursor (h.kind == Kind::none ? (spot.has_value() ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor)
                             : h.kind == Kind::point ? (h.index == 0 ? MouseCursor::UpDownResizeCursor : MouseCursor::DraggingHandCursor)
                                                     : MouseCursor::LeftRightResizeCursor);
             repaint();
@@ -709,15 +783,20 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseExit (const MouseEvent&)
     {
-        if (hover.kind != Kind::none)
+        if (hover.kind != Kind::none || hoverSpot.has_value())
         {
             hover = {};
+            hoverSpot.reset();
             repaint();
         }
     }
 
     void EnvelopeView::mouseDown (const MouseEvent& e)
     {
+        hoverSpot.reset();
+        pointJustAdded = false;
+        if (e.getNumberOfClicks() <= 1)
+            clickedPoint = -1;
         if (e.mods.isPopupMenu())
         {
             showMenu (e);
@@ -735,8 +814,20 @@ namespace dovaky::sampler
             repaint();
             return;
         }
+        if (dragging.kind == Kind::none && e.getNumberOfClicks() <= 1)
+            if (const auto spot = curveSpotAt (e.position, snapsToGrid (e)))
+                if (const int index = insertPoint (computeGeometry(), spot->heard, spot->value); index >= 0)
+                {
+                    // Un clic sur la courbe : un point, la ou etait le petit point ; on peut le tirer tout de suite
+                    dragging = hover = Handle::point (index);
+                    clickedPoint = index;
+                    pointJustAdded = true;
+                }
         if (dragging.kind == Kind::none)
+        {
+            repaint();
             return;   // dans le vide : rien (double-clic : un point)
+        }
         {
             const auto g = computeGeometry();   // la vue ne bouge pas pendant le reglage
             frozenPitchLow = g.pitchLow;
@@ -751,8 +842,8 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseDrag (const MouseEvent& e)
     {
-        if (dragging.kind == Kind::none)
-            return;
+        if (dragging.kind == Kind::none || (pointJustAdded && ! e.mouseWasDraggedSinceMouseDown()))
+            return;   // (un clic qui tremble ne deplace pas le point qu'il vient d'ajouter)
         // Points : sur la grille si Grid est allume (Maj : librement) ; debut / fin : Maj = valeurs de note
         dragHandleTo (dragging, e.position, dragging.kind == Kind::point ? snapsToGrid (e) : e.mods.isShiftDown());
     }
@@ -765,9 +856,10 @@ namespace dovaky::sampler
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->endChangeGesture();
         // Un simple clic sur un point (sans le tirer) : Hard <-> Smooth. Le double-clic, lui, l'enleve.
-        if (dragging.kind == Kind::point && ! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
+        if (dragging.kind == Kind::point && ! pointJustAdded && ! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
             togglePointType (dragging.index);
         dragging = {};
+        pointJustAdded = false;
         frozenPitchLow = frozenPitchHigh = 0.0f;
         dragText = {};
         repaint();
@@ -780,7 +872,8 @@ namespace dovaky::sampler
         const auto h = handleAt (e.position);
         if (h.kind == Kind::point)
         {
-            removePoint (h.index);
+            if (h.index != clickedPoint)   // double-clic sur la courbe : le 1er clic a ajoute le point, on le garde
+                removePoint (h.index);
         }
         else if (h.kind == Kind::none && computeGeometry().area.contains (e.position))
         {
@@ -1602,6 +1695,16 @@ namespace dovaky::sampler
                 paintDot (g, handlePosition (geo, h), colours::text, hover == h || dragging == h);
             }
 
+            if (hoverSpot.has_value() && dragging.kind == Kind::none)
+            {
+                // Comme ShaperBox : un petit point de la couleur de la courbe suit la souris ; un clic l'y pose
+                const auto dot = Rectangle<float> (9.0f, 9.0f).withCentre (hoverSpot->position);
+                g.setColour (colours::background);
+                g.fillEllipse (dot.expanded (1.5f));
+                g.setColour (pitchView ? colours::text : envelopeColour());
+                g.fillEllipse (dot);
+            }
+
             // Voix qui jouent
             g.setColour (colours::text);
             for (auto pos : processor.playPositions())
@@ -1617,7 +1720,7 @@ namespace dovaky::sampler
         g.setColour (colours::textDim);
         String info = processor.getStatus();
         if (info.isEmpty() && hover.kind == Kind::none && dragging.kind == Kind::none)
-            info = env.count <= 1 ? fr ("Double-click the curve to add points  ·  click a point: hard / smooth")
+            info = env.count <= 1 ? fr ("Click the curve to add points  ·  click a point: hard / smooth")
                                   : String (env.count) + " points" + (env.hasLoop() ? fr ("  ·  loop") : String());
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);

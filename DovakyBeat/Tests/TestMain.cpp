@@ -4584,6 +4584,54 @@ struct SamplerTests : public juce::UnitTest
             view.removePoint (1);
             view.resetEnvelope();
 
+            // Un clic sur la courbe : un point, exactement sur elle ; loin d'elle, rien
+            g = view.computeGeometry();
+            expectEquals (view.addPoint ({ g.xForHeard (0.15 * g.rate), g.yFor (0.2f) }), 1);
+            g = view.computeGeometry();
+            {
+                const auto lineY = [&] (double heard) { return g.yFor (view.envelopeAt (g, heard, true)); };
+                const double at = 0.07 * g.rate;
+                const juce::Point<float> close { g.xForHeard (at), lineY (at) + 6.0f };
+                const auto spot = view.curveSpotAt (close);
+                expect (spot.has_value(), "pres de la courbe : le petit point");
+                if (spot.has_value())
+                {
+                    expectWithinAbsoluteError (spot->position.y, lineY (spot->heard), 0.6f, "il est sur la courbe");
+                    expectLessThan (spot->position.getDistanceFrom (close), 6.1f, "au plus pres de la souris");
+                    const auto before = view.envelopeAt (g, 0.1 * g.rate, true);
+                    click (close, 1, false, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier));
+                    auto now = p.getEnvelope (Env::amp);
+                    expectEquals (now.count, 3, "un seul clic : un point");
+                    expectWithinAbsoluteError (g.heardForMs (now[1].ms), spot->heard, 1.0);
+                    expectWithinAbsoluteError (now[1].value, spot->value, 1.0e-4f);
+                    expect (now[1].type == PointType::sharp, "le clic qui l'ajoute ne change pas son type");
+                    g = view.computeGeometry();
+                    expectWithinAbsoluteError (view.envelopeAt (g, 0.1 * g.rate, true), before, 0.01f, "la courbe ne bouge pas");
+                    expect (! view.curveSpotAt (view.handlePosition (g, Handle::point (1))).has_value(), "sur un point : pas de petit point");
+                    // Double-clic sur la courbe : le point ajoute au 1er clic reste
+                    const auto twice = juce::Point<float> (g.xForHeard (0.11 * g.rate), lineY (0.11 * g.rate));
+                    click (twice, 1, false);
+                    click (twice, 2, false);
+                    const auto t = juce::Time::getCurrentTime();
+                    view.mouseDoubleClick (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), twice, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                             &view, &view, t, twice, t, 2, false));
+                    expectEquals (p.getEnvelope (Env::amp).count, 4, "double-clic sur la courbe : un point, pas zero");
+                }
+                expect (! view.curveSpotAt (close.translated (0.0f, 60.0f)).has_value(), "loin de la courbe : rien");
+                // Grid : colle a la ligne de la grille quand on passe tout pres
+                view.resetEnvelope();
+                g = view.computeGeometry();
+                const double line = view.gridStep (g);
+                const auto magnet = view.curveSpotAt ({ g.xForHeard (line) + 3.0f, g.yFor (1.0f) + 4.0f }, true);
+                expect (magnet.has_value());
+                if (magnet.has_value())
+                {
+                    expectWithinAbsoluteError (magnet->heard, line, 1.0e-6, "sur la grille");
+                    expectEquals (magnet->value, 1.0f);
+                }
+            }
+            view.resetEnvelope();
+
             // One-shot : le release part de la fin de la duree (pas de fondu)
             g = view.computeGeometry();
             expect (g.hasLength && view.isAvailable (g, hRelease));
@@ -4698,7 +4746,7 @@ struct SamplerTests : public juce::UnitTest
                 juce::Point<float> from;   // un endroit loin de tout point et de toute ligne
                 for (float y = g.area.getY() + 4.0f; y < g.area.getBottom() && from.isOrigin(); y += 7.0f)
                     for (float x = g.area.getX() + 20.0f; x < g.area.getRight() - 140.0f && from.isOrigin(); x += 11.0f)
-                        if (view.handleAt ({ x, y }).kind == EnvelopeView::Kind::none)
+                        if (view.handleAt ({ x, y }).kind == EnvelopeView::Kind::none && ! view.curveSpotAt ({ x, y }).has_value())
                             from = { x, y };
                 expect (view.handleAt (from).kind == EnvelopeView::Kind::none, "dans le vide");
                 auto source = juce::Desktop::getInstance().getMainMouseSource();
@@ -5427,7 +5475,13 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         auto& view = ed->getEnvelope();
         view.createComponentSnapshot (view.getLocalBounds());   // un premier dessin : la vue connait son son
         const auto g = view.computeGeometry();
-        const auto at = view.handlePosition (g, sampler::EnvelopeView::Handle::point (2)).translated (6.0f, 4.0f);
+        auto at = view.handlePosition (g, sampler::EnvelopeView::Handle::point (2)).translated (6.0f, 4.0f);
+        if (rotation < -1.5f)
+        {
+            // Pres de la courbe, entre deux points : le petit point qui la suit
+            const double heard = g.end + (g.releaseStart > 0.0 ? -0.25 * g.end : 0.0);
+            at = { g.xForHeard (heard), g.yFor (view.envelopeAt (g, heard, true)) + 5.0f };
+        }
         const auto now = juce::Time::getCurrentTime();
         view.mouseMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                           &view, &view, now, at, now, 0, false));
@@ -5458,10 +5512,12 @@ int main (int argc, char** argv)
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave"
-            || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover")
+            || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover"
+            || mode == "--snapshot-sampler-curve")
             return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch",
                                     mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
-                                    mode == "--snapshot-sampler-phase" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f : 0.0f);
+                                    mode == "--snapshot-sampler-phase" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
+                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f);
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

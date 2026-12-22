@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "SamplerProcessor.h"
 #include "../Look.h"
 #include "../StylePicker.h"
@@ -91,6 +93,15 @@ namespace dovaky::sampler
         void dragHandleTo (Handle, juce::Point<float>, bool snap = false);
         /** Ajouter un point de l'enveloppe affichee la (pixels de la vue) ; son index, -1 si impossible. */
         int addPoint (juce::Point<float>, bool snap = false);
+        /** L'endroit de la courbe tout pres de la souris (pas sur un point ni une ligne) : un clic y ajoute un point.
+            grid : colle aux lignes de la grille quand on passe a cote. */
+        struct CurveSpot
+        {
+            juce::Point<float> position;
+            double heard = 0.0;
+            float value = 0.0f;
+        };
+        std::optional<CurveSpot> curveSpotAt (juce::Point<float>, bool grid = false) const;
         void removePoint (int index);
         /** Pas de la grille au tempo a ce zoom (echantillons entendus) : de la noire a la quadruple croche. */
         double gridStep (const Geometry&) const;
@@ -103,7 +114,6 @@ namespace dovaky::sampler
         Envelope shownEnvelope() const;
         SamplerProcessor::Env shownKind() const { return pitchView ? SamplerProcessor::Env::pitch : SamplerProcessor::Env::amp; }
 
-        /** Selectionner une zone (pixels de la vue) : debut et fin / note off (aussi pour les tests). */
         /** Zoom : facteur > 1 rapproche, autour de x (pixels de la vue). */
         void zoomBy (double factor, float x);
         void scrollBy (double fraction);   // fraction de la largeur affichee
@@ -169,6 +179,9 @@ namespace dovaky::sampler
         double snapSource (double sourcePos) const;
         double snapHeardToGrid (const Geometry&, double heard) const;
         void setShown (const Envelope&);
+        int insertPoint (const Geometry&, double heard, float value);
+        /** La valeur de la ligne dessinee (celle qui passe par les points). */
+        float lineValueAt (const Geometry&, double heard) const;
         void showMenu (const juce::MouseEvent&);
 
         SamplerProcessor& processor;
@@ -202,6 +215,9 @@ namespace dovaky::sampler
         SamplerProcessor::SidechainTake listenPending;
         juce::String alignMessage;
         Handle hover, dragging;
+        std::optional<CurveSpot> hoverSpot;   // le petit point qui suit la courbe sous la souris
+        int clickedPoint = -1;                // le point que ce clic vient d'ajouter
+        bool pointJustAdded = false;          // pendant ce clic : le lacher ne change pas son type
         double zoomStart = 0.0, zoomLength = 0.0;   // zoom (echantillons source) ; longueur 0 : tout le son
         const SampleData* shownSample = nullptr;
         bool pitchView = false;

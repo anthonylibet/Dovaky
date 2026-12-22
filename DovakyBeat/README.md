@@ -258,8 +258,10 @@ son, des **ronds blancs** pour les points, et **pas de poignée de courbe** : ce
 courbent la ligne.
 Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en Gate) lance le **release**.
 
-- **double-clic** sur la courbe ou dans le vide : **ajoute un point** ; double-clic sur un point : **l'enlève**
-  (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
+- **un clic sur la courbe ajoute un point** : quand la souris s'en approche, un **petit point** de la couleur de la
+  courbe la suit et montre où il va se poser (Grid allumé : il colle aux lignes de la grille quand il passe à
+  côté). Garde le bouton enfoncé pour le tirer aussitôt. **Double-clic dans le vide** : un point à cet endroit ;
+  double-clic sur un point : **l'enlève** (le premier point reste, au début de la note : on ne règle que sa hauteur) ;
 - **tirer un point** le déplace (en temps et en valeur ; il ne dépasse pas ses voisins) ;
 - **Grid** (en haut, allumé par défaut) : les points se calent sur la **grille au tempo** (de la noire à la
   quadruple croche : plus on zoome, plus elle est fine) et, en vue **Pitch**, sur les **demi-tons entiers**.
