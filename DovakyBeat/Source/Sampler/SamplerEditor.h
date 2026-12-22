@@ -172,6 +172,7 @@ namespace dovaky::sampler
         void paintEnvelopeHandles (juce::Graphics&, const Geometry&) const;
         void paintHalo (juce::Graphics&, juce::Point<float>) const;
         void paintDot (juce::Graphics&, juce::Point<float>, juce::Colour, bool big) const;
+        void paintNoteOff (juce::Graphics&, const Geometry&, juce::Point<float>, bool big) const;
         void paintPoint (juce::Graphics&, juce::Point<float>, Envelope::Type, bool big) const;
         juce::Colour envelopeColour() const;
         void setParam (const char* id, float value);

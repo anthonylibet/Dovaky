@@ -279,7 +279,7 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - comme dans ShaperBox, chaque point s'attrape **un peu autour de lui** : quand la souris arrive dans cette
   zone, un **halo** de la couleur du son l'entoure (le point grossit), pour savoir ce qu'on va prendre ;
   glisser dans le vide ne fait rien (le début et la fin ne bougent qu'en tirant leur ligne) ;
-- en **Gate**, la fin de la durée **est** le note off : un **point blanc sur la courbe**, là où
+- en **Gate**, la fin de la durée **est** le note off : un **losange de la couleur du son** sur la courbe (trait pointillé, « note off »), là où
   le release commence. Les points placés après (jamais atteints si la note est relâchée avant) restent dans
   le vide, sans trait ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **pincer / écarter deux doigts** sur le pad, ou **molette** (autour de la souris), **Maj + molette**

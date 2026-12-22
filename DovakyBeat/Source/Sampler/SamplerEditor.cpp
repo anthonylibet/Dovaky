@@ -11,7 +11,7 @@ namespace dovaky::sampler
         /** Durees proposees par le sampler (1/8T, 1/8. et 1 bar restent possibles via Dovaky Beat, sans bouton ;
             la duree libre se regle en tirant la fin sur la courbe). */
         bool lengthShown (int choice) { return choice != 2 && choice != 4 && choice != 7 && choice != freeLengthChoice; }
-        constexpr float handleRadius = 5.0f, lineGrab = 6.0f, pointGrab = 13.0f;   // pointGrab : le halo au survol
+        constexpr float handleRadius = 4.0f, lineGrab = 6.0f, pointGrab = 13.0f;   // pointGrab : le halo au survol
         constexpr float curveGrab = 10.0f, gridMagnet = 4.0f;   // la courbe sous la souris ; la grille attire le petit point
         constexpr float headerHeight = 22.0f;
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
@@ -1514,6 +1514,40 @@ namespace dovaky::sampler
         g.fillEllipse (Rectangle<float> (2 * r, 2 * r).withCentre (p));
     }
 
+    void EnvelopeView::paintNoteOff (Graphics& g, const Geometry& geo, Point<float> p, bool big) const
+    {
+        // Le relachement de la note ne se confond pas avec les points : un losange de la couleur du son cercle de
+        // blanc, sur un trait pointille, avec son nom
+        const auto& area = geo.area;
+        const float dashes[] = { 3.0f, 3.0f };
+        g.setColour (Colours::white.withAlpha (big ? 0.8f : 0.45f));
+        g.drawDashedLine (Line<float> (p.x, area.getY(), p.x, area.getBottom()), dashes, 2, 1.0f);
+
+        const bool leftSide = p.x + 60.0f > area.getRight();
+        const auto tag = Rectangle<float> (50.0f, 14.0f).withPosition (leftSide ? p.x - 55.0f : p.x + 6.0f, area.getY() + 6.0f);
+        g.setColour (colours::background.withAlpha (0.7f));
+        g.fillRoundedRectangle (tag, 3.0f);
+        g.setColour (big ? Colours::white : colours::text);
+        g.setFont (FontOptions (10.5f, Font::bold));
+        g.drawText ("note off", tag, Justification::centred, false);
+
+        if (big)
+            paintHalo (g, p);
+        auto diamond = [&] (float r)
+        {
+            Path d;
+            d.addQuadrilateral (p.x, p.y - r, p.x + r, p.y, p.x, p.y + r, p.x - r, p.y);
+            return d;
+        };
+        const float r = big ? 9.5f : 8.0f;
+        g.setColour (colours::background);
+        g.fillPath (diamond (r + 2.0f));
+        g.setColour (Colours::white);
+        g.fillPath (diamond (r));
+        g.setColour (processor.getColour());
+        g.fillPath (diamond (r - 3.0f));
+    }
+
     void EnvelopeView::paintPoint (Graphics& g, Point<float> p, Envelope::Type type, bool big) const
     {
         // Comme ShaperBox : Hard, un rond blanc sur la courbe ; Smooth, un anneau blanc (souvent dans le vide :
@@ -1697,9 +1731,9 @@ namespace dovaky::sampler
             paintEnvelopeHandles (g, geo);
             if (gateMode && ! pitchView)
             {
-                // Gate : le note off (la fin de la duree), un point blanc sur la courbe
+                // Gate : le note off (la fin de la duree), un losange sur la courbe
                 const auto h = handle (Kind::end);
-                paintDot (g, handlePosition (geo, h), colours::text, hover == h || dragging == h);
+                paintNoteOff (g, geo, handlePosition (geo, h), hover == h || dragging == h);
             }
 
             if (hoverSpot.has_value() && dragging.kind == Kind::none)
