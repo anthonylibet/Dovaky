@@ -252,8 +252,8 @@ continuent là où la piste en était.
 
 **Dessiner les enveloppes sur la courbe, comme dans ShaperBox.** La forme d'onde (haute définition : vrais
 minimum / maximum de chaque pixel de l'écran, échantillon par échantillon quand on zoome) montre ce
-qu'on entend, cycle par cycle (une sinus monte puis descend), avec le fichier d'origine en gris, en retrait, et
-l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
+qu'on entend, cycle par cycle (une sinus monte puis descend), **après le filtre** quand il est allumé, avec le
+fichier d'origine en gris, en retrait, et l'enveloppe par-dessus. Les deux enveloppes (**Amp** : le volume ; **Pitch** : la hauteur)
 sont **libres** : autant de points que tu veux (jusqu'à 32). Comme dans ShaperBox : une ligne de la couleur du
 son, des **ronds blancs** pour les points, et **pas de poignée de courbe** : ce sont les points **Smooth** qui
 courbent la ligne.

@@ -169,6 +169,9 @@ namespace dovaky::sampler
         bool detectPitch();
         void clearPitchTrack();
 
+        /** Le son edite apres son filtre, avant son enveloppe de volume : echantillons entendus depuis le debut, mono, au
+            moins jusqu'au bord droit de la vue (ou jusqu'a ce que le son s'arrete). */
+        const std::vector<float>& filteredWave (const Geometry&) const;
     private:
         struct Peaks
         {
@@ -231,6 +234,14 @@ namespace dovaky::sampler
             float peak = 0.0f;
         };
         mutable std::array<LayerWave, 4> layerWaves;   // A et B joues par le moteur (garde tant que rien ne change)
+        struct Filtered
+        {
+            SampleData::Ptr sample;
+            std::vector<double> key;      // tout ce qui change le resultat : filtre, hauteur, debut
+            SlopeFilter hpf, lpf;         // leur etat, pour calculer la suite sans tout refaire
+            std::vector<float> samples;
+        };
+        mutable Filtered filtered;
         mutable SamplerProcessor::SidechainTake shownTake;   // le sidechain affiche, depuis la derniere note
         mutable float shownTakePeak = 0.0f;
         mutable size_t shownTakeSeen = 0;                    // echantillons deja comptes dans shownTakePeak

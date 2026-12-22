@@ -4268,6 +4268,84 @@ struct SamplerTests : public juce::UnitTest
             view.zoomToFit();
         }
 
+        beginTest ("Forme d'onde : apres le filtre quand il est allume");
+        {
+            const auto file = dir.getChildFile ("Filtered.wav");
+            {
+                // 50 Hz (fort) + 3 kHz (faible)
+                juce::AudioBuffer<float> b (2, 19200);
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                        b.setSample (ch, i, 0.6f * (float) std::sin (juce::MathConstants<double>::twoPi * 50.0 * i / 48000.0)
+                                                + 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 3000.0 * i / 48000.0));
+                writeWav (file, b, 48000.0);
+            }
+            SamplerProcessor p;
+            expect (p.loadSampleFile (file));
+            p.setZeroSnap (false);
+            auto set = [&p] (const char* id, float v)
+            {
+                auto* param = p.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+
+            // Les memes echantillons que le moteur (filtre, hauteur, enveloppe)
+            set (ids::filterOn, 1.0f);
+            set (ids::hpf, 200.0f);
+            set (ids::hpfSlope, 2.0f);
+            set (ids::lpf, 5000.0f);
+            set (ids::lpfRes, 40.0f);
+            auto worst = [&]
+            {
+                const auto g = view.computeGeometry();
+                const auto& mine = view.filteredWave (g);
+                const auto& engine = view.renderedLayer (0, g);
+                const float gain = juce::Decibels::decibelsToGain (p.currentSettings().volumeDb);
+                float d = 0.0f;
+                const int n = juce::jmin (15000, (int) juce::jmin (mine.size(), engine.size()));
+                expectGreaterThan (n, 9000);
+                for (int i = 0; i < n; ++i)
+                    d = juce::jmax (d, std::abs (mine[(size_t) i] * view.envelopeAt (g, i) - engine[(size_t) i] / gain));
+                return d;
+            };
+            expectLessThan (worst(), 1.0e-3f);
+            set (ids::transpose, 5.0f);
+            expectLessThan (worst(), 1.0e-3f, "transpose");
+            set (ids::hpf, 90.0f);
+            expectLessThan (worst(), 1.0e-3f, "le filtre bouge : recalcule");
+            set (ids::transpose, 0.0f);
+
+            // A l'ecran : le passe-haut enleve les cycles de 50 Hz ; eteint, ils reviennent (vue d'ensemble, puis zoome)
+            set (ids::hpf, 1000.0f);
+            for (double zoom : { 1.0, 20.0, 6.0 })
+            {
+                if (zoom > 1.0)
+                    view.zoomBy (zoom, 200.0f);
+                auto height = [&]   // le plus haut pixel de la couleur du son, en part de la hauteur de la vue
+                {
+                    const auto g = view.computeGeometry();
+                    const auto image = view.createComponentSnapshot (view.getLocalBounds());
+                    float top = 0.0f;
+                    for (int x = (int) g.area.getX() + 20; x < (int) g.area.getRight() - 20; ++x)
+                        for (int y = (int) g.area.getY() + 12; y < (int) g.area.getCentreY(); ++y)
+                            if (const auto c = image.getPixelAt (x, y); g.heardAt ((float) x) < 0.3 * g.rate && c.getSaturation() > 0.3f && c.getBrightness() > 0.35f)
+                            {
+                                top = juce::jmax (top, (g.area.getCentreY() - (float) y) / (0.5f * g.area.getHeight()));
+                                break;
+                            }
+                    return top;
+                };
+                const float with = height();
+                set (ids::filterOn, 0.0f);
+                const float without = height();
+                set (ids::filterOn, 1.0f);
+                expect (with > 0.12f && with < 0.45f, "filtre allume : les 3 kHz seuls (" + juce::String (with, 3) + ")");
+                expect (without > with + 0.2f, "filtre eteint : le son entier (" + juce::String (without, 3) + ")");
+            }
+        }
+
         beginTest ("Vue Pitch : la hauteur se calcule a la demande, les notes restent en place");
         {
             SamplerProcessor p;

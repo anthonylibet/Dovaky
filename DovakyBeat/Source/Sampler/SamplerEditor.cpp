@@ -1622,6 +1622,51 @@ namespace dovaky::sampler
         paintWaveLine (g, line, midY, fill, stroke, 1.5f);
     }
 
+    const std::vector<float>& EnvelopeView::filteredWave (const Geometry& geo) const
+    {
+        auto sample = processor.getPlayedSample();
+        if (sample == nullptr)
+            sample = processor.getSample();
+        std::vector<double> key { geo.rate, geo.start, geo.increment, geo.warpLength, geo.tailSpeed };
+        for (auto [on, f] : { std::pair<bool, const SlopeFilter*> { voice.hpfOn, &voice.hpf }, { voice.lpfOn, &voice.lpf } })
+        {
+            key.push_back (on ? f->count : 0);
+            for (int i = 0; on && i < f->count; ++i)
+                for (float c : { f->stages[(size_t) i].a1, f->stages[(size_t) i].a2, f->stages[(size_t) i].a3, f->stages[(size_t) i].k })
+                    key.push_back (c);
+        }
+        key.insert (key.end(), geo.warp.begin(), geo.warp.end());
+        if (filtered.sample != sample || filtered.key != key)
+            filtered = { sample, std::move (key), voice.hpf, voice.lpf, {} };
+        if (sample == nullptr)
+            return filtered.samples;
+
+        // Comme le moteur : le son lu a sa vitesse, puis le filtre (l'enveloppe de volume vient apres)
+        const auto& b = sample->buffer;
+        const int frames = b.getNumSamples(), channels = b.getNumChannels();
+        double until = jmin (geo.heardForSource (frames), geo.heardAt (geo.area.getRight()) + 2.0);
+        if (geo.releaseEnd >= 0.0)
+            until = jmin (until, geo.releaseEnd + 2.0);
+        while ((double) filtered.samples.size() < until)
+        {
+            const double at = geo.sourceForHeard ((double) filtered.samples.size());
+            if (at >= (double) frames)
+                break;
+            const int i0 = jmax (0, (int) at), i1 = jmin (i0 + 1, frames - 1);
+            const float part = (float) (at - (double) i0);
+            float v = 0.0f;
+            for (int ch = 0; ch < channels; ++ch)
+                v += b.getSample (ch, i0) + part * (b.getSample (ch, i1) - b.getSample (ch, i0));
+            v /= (float) channels;
+            if (voice.hpfOn)
+                v = filtered.hpf.process (v, 0);
+            if (voice.lpfOn)
+                v = filtered.lpf.process (v, 0);
+            filtered.samples.push_back (v);
+        }
+        return filtered.samples;
+    }
+
     void EnvelopeView::paintWave (Graphics& g, const Geometry& geo, const SampleData& sample, float scale) const
     {
         const auto accent = processor.getColour();
@@ -1633,6 +1678,9 @@ namespace dovaky::sampler
         const int frames = sample.buffer.getNumSamples();
         auto heardGain = [&] (double pos) { return pos < geo.start ? 0.0f : envelopeAt (geo, geo.heardForSource (pos)); };
 
+        // Filtre actif : ce qu'on entend est dessine apres le filtre (le gris reste le fichier d'origine)
+        const std::vector<float>* after = voice.hpfOn || voice.lpfOn ? &filteredWave (geo) : nullptr;
+
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
         if ((geo.sourceAt (area.getRight()) - geo.sourceAt (area.getX())) / columns >= samplesPerColumnForBlocks)
         {
@@ -1643,15 +1691,49 @@ namespace dovaky::sampler
                 edges[(size_t) c] = geo.sourceForHeard (geo.viewStart + geo.viewLength * c / columns);
             updatePeaks (sample, std::move (edges));
             WaveTrace raw (area, w), heard (area, w);
+            auto addHeard = [&] (int c, float lo, float hi)
+            {
+                const float env = envelopeAt (geo, geo.viewStart + (c + 0.5) * geo.viewLength / columns);   // (0 avant le debut)
+                if (env > 0.001f)
+                    heard.add (c, lo * env * halfH, hi * env * halfH);
+            };
             for (int c = 0; c < columns; ++c)
             {
                 const float lo = jlimit (-1.0f, 1.0f, peaks.mins[(size_t) c]), hi = jlimit (-1.0f, 1.0f, peaks.maxs[(size_t) c]);
                 if (hi < lo)
                     continue;
                 raw.add (c, lo * halfH, hi * halfH);
-                const float env = envelopeAt (geo, geo.viewStart + (c + 0.5) * geo.viewLength / columns);   // (0 avant le debut)
-                if (env > 0.001f)
-                    heard.add (c, lo * env * halfH, hi * env * halfH);
+                if (after == nullptr)
+                    addHeard (c, lo, hi);
+            }
+            if (after != nullptr && ! after->empty())
+            {
+                const double last = (double) (after->size() - 1);
+                auto valueAt = [&] (double h)
+                {
+                    const size_t i = (size_t) h, next = jmin (after->size() - 1, i + 1);
+                    return (*after)[i] + (float) (h - (double) i) * ((*after)[next] - (*after)[i]);
+                };
+                for (int c = 0; c < columns; ++c)
+                {
+                    const double h0 = geo.viewStart + geo.viewLength * c / columns, h1 = h0 + geo.viewLength / columns;
+                    if (h1 <= 0.0)
+                        continue;
+                    if (h0 > last)
+                        break;
+                    // La courbe entre les bords de la colonne : ses deux bouts, et les echantillons entre eux
+                    const double from = jmax (0.0, h0), to = jmin (last, h1);
+                    const float a = valueAt (from), b = valueAt (to);
+                    float lo = jmin (a, b), hi = jmax (a, b);
+                    const int first = (int) std::ceil (from), count = (int) std::floor (to) - first + 1;
+                    if (count > 0)
+                    {
+                        const auto range = FloatVectorOperations::findMinAndMax (after->data() + first, count);
+                        lo = jmin (lo, range.getStart());
+                        hi = jmax (hi, range.getEnd());
+                    }
+                    addHeard (c, jlimit (-1.0f, 1.0f, lo * peaks.displayGain), jlimit (-1.0f, 1.0f, hi * peaks.displayGain));
+                }
             }
             raw.paint (g, rawColour.withAlpha (rawFill), rawColour.withAlpha (rawLine));
             heard.paint (g, accent.withAlpha (heardFill), accent);
@@ -1676,8 +1758,10 @@ namespace dovaky::sampler
             v = jlimit (-1.0f, 1.0f, v / b.getNumChannels() * gain);
             const float x = geo.xForSource (i);
             const float yRaw = midY - v * halfH, yHeard = midY - v * heardGain (i) * halfH;
-            if (i == first) { raw.startNewSubPath (x, yRaw); heard.startNewSubPath (x, yHeard); }
-            else            { raw.lineTo (x, yRaw); heard.lineTo (x, yHeard); }
+            if (i == first) raw.startNewSubPath (x, yRaw); else raw.lineTo (x, yRaw);
+            if (after != nullptr)
+                continue;
+            if (i == first) heard.startNewSubPath (x, yHeard); else heard.lineTo (x, yHeard);
             if (dots)
             {
                 g.setColour (accent);
@@ -1686,8 +1770,24 @@ namespace dovaky::sampler
         }
         if (last < first)
             return;
+        if (after != nullptr)
+        {
+            const int from = jmax (0, (int) std::floor (geo.viewStart) - 1);
+            const int to = jmin ((int) after->size() - 1, (int) std::ceil (geo.viewStart + geo.viewLength) + 1);
+            const bool eachDot = geo.xForHeard (1.0) - geo.xForHeard (0.0) > 6.0f;
+            g.setColour (accent);
+            for (int i = from; i <= to; ++i)
+            {
+                const float v = jlimit (-1.0f, 1.0f, (*after)[(size_t) i] * gain) * envelopeAt (geo, i);
+                const Point<float> at (geo.xForHeard (i), midY - v * halfH);
+                if (i == from) heard.startNewSubPath (at); else heard.lineTo (at);
+                if (eachDot)
+                    g.fillEllipse (Rectangle<float> (4.0f, 4.0f).withCentre (at));
+            }
+        }
         paintWaveLine (g, raw, midY, rawColour.withAlpha (rawFill), rawColour.withAlpha (rawLine), 1.2f);
-        paintWaveLine (g, heard, midY, accent.withAlpha (heardFill), accent, 1.5f);
+        if (! heard.isEmpty())
+            paintWaveLine (g, heard, midY, accent.withAlpha (heardFill), accent, 1.5f);
     }
 
     void EnvelopeView::paintPitch (Graphics& g, const Geometry& geo) const
