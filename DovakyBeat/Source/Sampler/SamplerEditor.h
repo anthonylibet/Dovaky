@@ -254,7 +254,10 @@ namespace dovaky::sampler
             std::vector<float> own, turned;   // le debut du son edite avant la rotation, et H(son)
         };
         bool ownWindow (AlignInput&, bool alone) const;
-        void applyAlignment (float offsetMs, float degrees);
+        /** offsetMs vide : Offset ne bouge pas. */
+        void applyAlignment (std::optional<float> offsetMs, float degrees);
+        /** Le decalage actuel du son edite, en echantillons a ce rate : Align le garde sauf recalage evident. */
+        int currentLag (double rate) const;
         void keepTake (const SamplerProcessor::SidechainTake&);
         bool listening = false;
         double listenStart = 0.0;

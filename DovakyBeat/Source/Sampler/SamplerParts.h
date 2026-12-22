@@ -52,18 +52,23 @@ namespace dovaky::sampler
         bool found = false;
         int lag = 0;
         float degrees = 0.0f;
+        double match = 0.0;       // ressemblance obtenue (correlation, 1 : identiques)
+        double keptMatch = 0.0;   // celle sans changer le decalage (la meilleure rotation a keepLag)
     };
     /** Comme le module Phase de Neutron (Delay + Rotation, Learn sur le sidechain).
         own : le debut du son NON tourne (length echantillons, a sampleRate) et ownTurned = H(own) ;
         reference : de -maxLag a length + maxLag (length + 2 maxLag valeurs). Le son tourne est modelise comme
         rotatePhase le joue (fondu du debut compris) ; pour chaque decalage et chaque rotation, la correlation
         normalisee (1 : identiques), un tout petit peu moins pour un grand decalage ou une grande rotation
-        (un son tenu se cale de plusieurs facons : la plus simple). */
+        (un son tenu se cale de plusieurs facons : la plus simple).
+        keepLag : le decalage actuel. On le garde (rotation seule) sauf si un autre est nettement meilleur. */
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
-                             const std::vector<float>& reference, int maxLag, double sampleRate);
+                             const std::vector<float>& reference, int maxLag, double sampleRate, int keepLag = 0);
+    /** Le recalage est evident : `best` ressemble vraiment a la reference, et `kept` nettement moins. */
+    bool needsNewLag (double best, double kept);
     /** Pareil sur plusieurs references (les notes entendues sur le sidechain) : la ressemblance a toutes a la fois. */
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
-                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate);
+                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate, int keepLag = 0);
     /** Sans reference (le Learn de Neutron sans sidechain) : la rotation (absolue) qui rend la forme d'onde la plus
         symetrique, des cretes plus basses pour la meme energie ; 0 si rien ne baisse vraiment. */
     float symmetricRotation (const std::vector<float>& own, const std::vector<float>& ownTurned, double sampleRate);

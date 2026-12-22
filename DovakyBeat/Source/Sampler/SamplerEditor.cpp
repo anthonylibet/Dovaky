@@ -1371,7 +1371,12 @@ namespace dovaky::sampler
         return true;
     }
 
-    void EnvelopeView::applyAlignment (float offsetMs, float degrees)
+    int EnvelopeView::currentLag (double rate) const
+    {
+        return (int) std::round (processor.offsetMs (processor.getEditLayer()) * 0.001 * rate);
+    }
+
+    void EnvelopeView::applyAlignment (std::optional<float> offsetMs, float degrees)
     {
         auto set = [this] (const char* id, float value)
         {
@@ -1383,7 +1388,8 @@ namespace dovaky::sampler
             }
         };
         set (ids::alignBypass, 0.0f);   // le nouveau reglage s'entend
-        set (ids::offset, offsetMs);
+        if (offsetMs.has_value())
+            set (ids::offset, *offsetMs);
         set (ids::phase, degrees);
         processor.updateParts();   // la forme d'onde tournee tout de suite
         processor.updateLatency();
@@ -1422,7 +1428,7 @@ namespace dovaky::sampler
         if (alone)
         {
             // Rien a cote (le Learn de Neutron sans sidechain) : la forme d'onde la plus symetrique, cretes plus basses
-            applyAlignment (processor.offsetMs (processor.getEditLayer()), symmetricRotation (in.own, in.turned, in.rate));
+            applyAlignment (std::nullopt, symmetricRotation (in.own, in.turned, in.rate));
             alignMessage = "Phase rotated for the most symmetric waveform";
             return true;
         }
@@ -1435,14 +1441,15 @@ namespace dovaky::sampler
         for (int t = -in.maxLag; t < in.length + in.maxLag; ++t)
             if (const int k = t - shift; k >= 0 && k < (int) wave.size())
                 reference[(size_t) (t + in.maxLag)] = wave[(size_t) k];
-        const auto found = findAlignment (in.own, in.turned, reference, in.maxLag, in.rate);
+        const auto found = findAlignment (in.own, in.turned, reference, in.maxLag, in.rate, currentLag (in.rate));
         if (! found.found)
         {
             alignMessage = "Nothing to align with";
             return false;   // rien de ressemblant (silence...)
         }
-        applyAlignment ((float) (found.lag / in.rate * 1000.0), found.degrees);
-        alignMessage = "Aligned with the other sound";
+        const bool moved = found.lag != currentLag (in.rate);
+        applyAlignment (moved ? std::optional<float> ((float) (found.lag / in.rate * 1000.0)) : std::nullopt, found.degrees);
+        alignMessage = String ("Aligned with the other sound") + (moved ? " (offset and phase)" : " (phase only)");
         return true;
     }
 
@@ -1523,14 +1530,16 @@ namespace dovaky::sampler
             }
             references.push_back (std::move (reference));
         }
-        const auto found = findAlignment (in.own, in.turned, references, in.maxLag, in.rate);
+        const auto found = findAlignment (in.own, in.turned, references, in.maxLag, in.rate, currentLag (in.rate));
         if (! found.found)
         {
             alignMessage = "Nothing to align with on the sidechain";
             return false;
         }
-        applyAlignment ((float) (found.lag / in.rate * 1000.0), found.degrees);
-        alignMessage = "Aligned on " + String ((int) takes.size()) + (takes.size() > 1 ? " notes" : " note") + " of the sidechain";
+        const bool moved = found.lag != currentLag (in.rate);
+        applyAlignment (moved ? std::optional<float> ((float) (found.lag / in.rate * 1000.0)) : std::nullopt, found.degrees);
+        alignMessage = "Aligned on " + String ((int) takes.size()) + (takes.size() > 1 ? " notes" : " note") + " of the sidechain"
+                       + (moved ? " (offset and phase)" : " (phase only)");
         return true;
     }
 

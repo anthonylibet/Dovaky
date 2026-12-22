@@ -357,10 +357,12 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
   zoomant sur l'attaque. Calcul : transformée de Hilbert du son (une fois par son), puis x·cos − H(x)·sin à
   chaque réglage ; les 1,5 premières ms passent en douceur du son d'origine au son tourné (pas de clic à
   l'attaque). À 0°, le son d'origine, exactement.
-- **Align** cale le son édité **en phase** avec ce que Wave montre, comme le Learn de Neutron : il cherche
-  **ensemble** le décalage (−50 à +50 ms) et la rotation (au dixième de degré) où les deux se ressemblent le plus
-  sur les 150 premières ms (corrélation normalisée, la rotation modélisée comme elle est jouée), et les met dans
-  **Offset** et **Phase**. La Phase trouvée est absolue : cliquer encore donne le même réglage.
+- **Align** cale le son édité **en phase** avec ce que Wave montre, comme le Learn de Neutron. Il règle
+  d'abord la **Phase** (au dixième de degré) pour que les deux se ressemblent le plus sur les 150 premières ms
+  (corrélation normalisée, la rotation modélisée comme elle est jouée), **sans toucher à Offset**. Il ne déplace
+  **Offset** (−50 à +50 ms) que si le recalage est **évident** : le décalage trouvé donne une ressemblance nettement
+  meilleure que la rotation seule (une attaque de kick 3 ms à côté, par exemple). L'info-bulle du bouton dit s'il a
+  réglé la phase seule ou les deux. La Phase trouvée est absolue : cliquer encore donne le même réglage.
   - **B / A** : tout de suite (le sampler joue lui-même l'autre son, rien à écouter).
   - **SC** : comme Neutron, Align **écoute** pendant 4 secondes (le bouton affiche **Listen** et une barre
     avance ; un clic l'arrête) : joue des notes avec le sidechain qui arrive. Chaque note compte, avec ce que le
@@ -369,8 +371,8 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
     note après 12 s : rien ne change, l'info-bulle du bouton dit pourquoi.
   - **Rien d'affiché à côté** (ni B ni SC) : Align tourne seulement la phase pour rendre la forme d'onde **la plus
     symétrique** (crêtes plus basses pour la même énergie, plus de marge), et ne touche pas à Offset.
-  - Sur un son tenu (une basse sans attaque), plusieurs couples décalage + rotation se valent : Align prend le
-    plus petit.
+  - Sur un son tenu (une basse sans attaque), plusieurs couples décalage + rotation se valent : Align garde
+    l'Offset et ne règle que la phase.
 - La **diode** à droite d'Align allume / coupe **Offset et Phase** (bypass) : on entend le son sans eux (ni
   décalage, ni rotation, ni latence), les réglages sont gardés ; pour comparer avant / après Align. Coupés, leurs
   potards sont grisés. Un nouvel Align les rallume.

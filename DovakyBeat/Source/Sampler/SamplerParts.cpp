@@ -415,13 +415,21 @@ namespace dovaky::sampler
     }
 
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
-                             const std::vector<float>& reference, int maxLag, double sampleRate)
+                             const std::vector<float>& reference, int maxLag, double sampleRate, int keepLag)
     {
-        return findAlignment (own, ownTurned, std::vector<std::vector<float>> { reference }, maxLag, sampleRate);
+        return findAlignment (own, ownTurned, std::vector<std::vector<float>> { reference }, maxLag, sampleRate, keepLag);
+    }
+
+    bool needsNewLag (double best, double kept)
+    {
+        // Mesure, ce qu'on gagne a decaler plutot que tourner seulement : une basse contre elle-meme decalee, 0,14 au
+        // plus (la rotation fait presque tout) ; le meme kick 3 ms trop tard, 0,22, et 0,5 a 5 ms. Moins ca se
+        // ressemble, plus il en faut (une basse contre un kick : 0,16 pour une ressemblance de 0,2 a 0,5).
+        return best >= 0.4 && best - kept >= 0.15 + 0.3 * (1.0 - best);
     }
 
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
-                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate)
+                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate, int keepLag)
     {
         Alignment result;
         const int length = (int) juce::jmin (own.size(), ownTurned.size());
@@ -472,48 +480,59 @@ namespace dovaky::sampler
             norms[(size_t) k] = 1.0 / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (cosines[(size_t) k], sines[(size_t) k])));
             penalties[(size_t) k] = 0.003 * std::abs (degreesOf (k, steps)) / 180.0;
         }
-        double best = 0.0;
-        int bestE = -1, bestK = 0;
-        for (int e = 0; e < lags; ++e)
+        struct Spot { double score = 0.0; int e = -1, k = 0; };
+        // La meilleure rotation a ce decalage, si elle bat `best`
+        auto look = [&] (int e, Spot& best)
         {
             // La reference depuis le debut (avant la note compris) jusqu'a la fin du son edite : un son qui
             // demarre apres elle laisse sans reponse ce qu'elle joue avant lui
             const double energy = prefix[(size_t) (e + length)];
             if (energy <= 1.0e-12)
-                continue;
+                return;
             const double refNorm = 1.0 / std::sqrt (energy);
             const double lagPenalty = 0.003 * std::abs (e - maxLag) / juce::jmax (1, maxLag);
             for (int k = 0; k < steps; ++k)
             {
                 const double dot = cp[(size_t) e] + cosines[(size_t) k] * cq[(size_t) e] - sines[(size_t) k] * cs[(size_t) e];
                 const double score = dot * norms[(size_t) k] * refNorm - lagPenalty - penalties[(size_t) k];
-                if (score > best)
-                {
-                    best = score;
-                    bestE = e;
-                    bestK = k;
-                }
+                if (score > best.score)
+                    best = { score, e, k };
             }
-        }
-        if (bestE < 0 || best < 1.0e-3)
+        };
+        auto matchAt = [&] (int e, double degrees)
+        {
+            const double a = juce::degreesToRadians (degrees), c = std::cos (a), sn = std::sin (a);
+            const double dot = cp[(size_t) e] + c * cq[(size_t) e] - sn * cs[(size_t) e];
+            return dot / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (c, sn)) * prefix[(size_t) (e + length)]);
+        };
+        Spot best, kept;
+        for (int e = 0; e < lags; ++e)
+            look (e, best);
+        if (best.e < 0 || best.score < 1.0e-3)
             return result;   // rien de ressemblant (silence...)
-        const double energy = prefix[(size_t) (bestE + length)];
-        float bestDegrees = degreesOf (bestK, steps);
+        // L'Offset ne bouge que si c'est evident : la rotation seule suffit presque toujours
+        look (juce::jlimit (-maxLag, maxLag, keepLag) + maxLag, kept);
+        result.match = matchAt (best.e, degreesOf (best.k, steps));
+        result.keptMatch = kept.e >= 0 ? matchAt (kept.e, degreesOf (kept.k, steps)) : 0.0;
+        if (kept.e >= 0 && ! needsNewLag (result.match, result.keptMatch))
+        {
+            best = kept;
+            result.match = result.keptMatch;
+        }
+
+        float bestDegrees = degreesOf (best.k, steps);
         double fine = -1.0e300;
         for (int t = -10; t <= 10; ++t)
         {
-            const float d = wrapDegrees (degreesOf (bestK, steps) + 0.1f * (float) t);
-            const double a = juce::degreesToRadians ((double) d), c = std::cos (a), sn = std::sin (a);
-            const double dot = cp[(size_t) bestE] + c * cq[(size_t) bestE] - sn * cs[(size_t) bestE];
-            const double score = dot / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (c, sn)) * energy) - 0.003 * std::abs (d) / 180.0;
-            if (score > fine)
+            const float d = wrapDegrees (degreesOf (best.k, steps) + 0.1f * (float) t);
+            if (const double score = matchAt (best.e, d) - 0.003 * std::abs (d) / 180.0; score > fine)
             {
                 fine = score;
                 bestDegrees = d;
             }
         }
         result.found = true;
-        result.lag = bestE - maxLag;
+        result.lag = best.e - maxLag;
         result.degrees = bestDegrees;
         return result;
     }

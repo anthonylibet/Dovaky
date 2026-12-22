@@ -4766,11 +4766,15 @@ struct SamplerTests : public juce::UnitTest
                 return ab / std::sqrt (aa * bb);
             };
             expect (view.alignPhase());
+            expect (view.getAlignMessage().contains ("offset and phase"), view.getAlignMessage());
             expectWithinAbsoluteError (p.offsetMs (0), 5.0f, 0.05f, "cale sur B");
             expectWithinAbsoluteError (p.phaseDegrees (0), 0.0f, 3.0f, "le meme son : pas de rotation");
             set (p, "b_offset", -7.5f);
             expect (view.alignPhase());
-            expectGreaterThan (inStep(), 0.99, "et en avance : en phase");
+            // Deux battements plus tot : la rotation suffit presque, l'Offset reste ou il est
+            expect (view.getAlignMessage().contains ("phase only"), view.getAlignMessage());
+            expectWithinAbsoluteError (p.offsetMs (0), 5.0f, 0.05f, "Offset ne bouge pas");
+            expectGreaterThan (inStep(), 0.85, "en phase");
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
 
             // Align avec le sidechain (comme Neutron : il ecoute) : une boucle de 6 notes ou le son de A arrive 3 ms
@@ -4837,7 +4841,7 @@ struct SamplerTests : public juce::UnitTest
             listen (juce::roundToInt (0.003 * g.rate), 1);
             expect (view.isListening(), "4 secondes d'ecoute");
             expect (view.finishListening());
-            expect (view.getAlignMessage().contains ("6 notes"), view.getAlignMessage());
+            expect (view.getAlignMessage().contains ("6 notes") && view.getAlignMessage().contains ("offset and phase"), view.getAlignMessage());
             expectWithinAbsoluteError (p.offsetMs (0), 3.0f, 1000.0f / (float) g.rate + 0.01f, "cale sur le sidechain");
             expectWithinAbsoluteError (p.phaseDegrees (0), 0.0f, 3.0f);
             const float first = p.offsetMs (0);
@@ -5044,6 +5048,76 @@ struct SamplerTests : public juce::UnitTest
                 expectEquals (p.offsetMs (0), o, "cliquer encore : le meme reglage");
                 expectEquals (p.phaseDegrees (0), d);
             }
+        }
+
+        beginTest ("Align : l'Offset ne bouge que si le recalage est evident");
+        {
+            constexpr double rate = 48000.0, twoPi = juce::MathConstants<double>::twoPi;
+            const int length = (int) (0.15 * rate), maxLag = (int) (0.05 * rate);
+            using Signal = std::vector<float>;
+            auto kick = [&] (double from, double to, double fall, double decay)
+            {
+                Signal x ((size_t) (4 * length));
+                double acc = 0.0;
+                for (size_t i = 0; i < x.size(); ++i)
+                {
+                    const double t = (double) i / rate;
+                    acc += twoPi * (to + (from - to) * std::exp (-t / fall)) / rate;
+                    x[i] = (float) (0.8 * std::exp (-t / decay) * std::sin (acc));
+                }
+                return x;
+            };
+            auto bass = [&] (double f, double phase)
+            {
+                Signal x ((size_t) (4 * length));
+                for (size_t i = 0; i < x.size(); ++i)
+                {
+                    const double t = (double) i / rate;
+                    double v = 0.0;
+                    for (int k = 1; k <= 8; ++k)
+                        v += (k == 1 ? 1.0 : 0.4 / k) * std::sin (k * (twoPi * f * t + phase));
+                    x[i] = (float) (0.5 * v * std::exp (-t / 0.8) * juce::jmin (1.0, t / 0.002));
+                }
+                return x;
+            };
+            auto align = [&] (const Signal& own, const Signal& other, double laterMs, int keepLag)
+            {
+                SampleData piece;
+                piece.sampleRate = rate;
+                piece.buffer.setSize (1, 2 * length);
+                for (int i = 0; i < 2 * length; ++i)
+                    piece.buffer.setSample (0, i, own[(size_t) i]);
+                const auto h = hilbert (piece);
+                const Signal mine (own.begin(), own.begin() + length),
+                             turned (h->buffer.getReadPointer (0), h->buffer.getReadPointer (0) + length);
+                const int later = juce::roundToInt (laterMs * 0.001 * rate);
+                Signal reference ((size_t) (length + 2 * maxLag), 0.0f);
+                for (int t = -maxLag; t < length + maxLag; ++t)
+                    if (t - later >= 0)
+                        reference[(size_t) (t + maxLag)] = other[(size_t) (t - later)];
+                return findAlignment (mine, turned, reference, maxLag, rate, keepLag);
+            };
+            const auto aKick = kick (180.0, 50.0, 0.03, 0.12), otherKick = kick (150.0, 60.0, 0.05, 0.1);
+            // Rien d'evident : la rotation seule (Offset garde, meme s'il n'est pas a zero)
+            for (int keep : { 0, 96 })
+            {
+                for (double f : { 43.65, 55.0, 65.4 })
+                {
+                    expectEquals (align (bass (f, 0.0), aKick, 0.0, keep).lag, keep, "basse contre kick");
+                    expectEquals (align (bass (f, 0.0), aKick, 12.0, keep).lag, keep);
+                    const auto turnedBass = align (bass (f, 0.0), bass (f, 1.5), 0.0, keep);
+                    expectEquals (turnedBass.lag, keep, "la meme note, une autre phase");
+                    expectGreaterThan (turnedBass.match, 0.8, "la rotation suffit");
+                }
+                expectEquals (align (aKick, otherKick, 0.0, keep).lag, keep, "deux kicks deja ensemble");
+            }
+            expectEquals (align (aKick, aKick, 1.0, 0).lag, 0, "1 ms : la phase suffit");
+            // Evident : la meme attaque, ailleurs
+            for (double ms : { -20.0, -5.0, -3.0, 3.0, 5.0, 10.0, 20.0 })
+                expectWithinAbsoluteError ((double) align (aKick, aKick, ms, 0).lag, ms * 48.0, 5.0, "un kick en retard ou en avance");
+            const auto again = align (aKick, aKick, 10.0, 480);
+            expectEquals (again.lag, 480, "deja cale : ne bouge plus");
+            expectGreaterThan (again.match, 0.99);
         }
 
         beginTest ("Enveloppe reglee directement sur la courbe");
