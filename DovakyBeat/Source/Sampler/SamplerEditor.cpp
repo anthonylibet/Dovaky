@@ -1307,7 +1307,8 @@ namespace dovaky::sampler
         for (auto* p : processor.getParameters())
             if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (p))
                 if (withId->paramID.startsWith ("b_") == (layer == 1) && withId->paramID != ids::layer
-                    && ! withId->paramID.endsWith (ids::offset) && ! (unrotated && withId->paramID.endsWith (ids::phase)))
+                    && ! withId->paramID.endsWith (ids::offset)
+                    && withId->paramID != paramId (ids::mute, layer) && withId->paramID != paramId (ids::solo, layer) && ! (unrotated && withId->paramID.endsWith (ids::phase)))
                     key << " " << p->getValue();
         constexpr double maxSeconds = 30.0;
         const double needed = jlimit (1.0, maxSeconds * g.rate, jmax (atLeast, g.heardAt (g.area.getRight()) + 2.0));
@@ -2439,6 +2440,23 @@ namespace dovaky::sampler
             addAndMakeVisible (led);
         }
 
+        // Mute et Solo de A et B
+        for (int l = 0; l < numLayers; ++l)
+        {
+            auto setup = [this, l] (TextButton& b, const char* id, const char* text, const String& tip, Colour on)
+            {
+                b.setButtonText (text);
+                b.setTooltip (tip);
+                b.setColour (TextButton::buttonOnColourId, on);
+                b.setColour (TextButton::textColourOnId, Colours::black);
+                b.onClick = [this, id, l] { toggleLayer (id, l); };
+                addAndMakeVisible (b);
+            };
+            const String name = l == 0 ? "A" : "B";
+            setup (muteButtons[(size_t) l], ids::mute, "M", "Mute sound " + name, Colour (0xffff6b5e));
+            setup (soloButtons[(size_t) l], ids::solo, "S", "Solo: hear only sound " + name, Colour (0xffffc23d));
+        }
+
         // Volumes de A et B, a regler en direct quel que soit le son edite
         auto setupVolume = [this] (Slider& sl, const String& id, std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment>& attachment)
         {
@@ -2544,6 +2562,28 @@ namespace dovaky::sampler
             param->beginChangeGesture();
             param->setValueNotifyingHost (on ? 1.0f : 0.0f);
             param->endChangeGesture();
+        }
+        refreshControls();
+    }
+
+    void SamplerEditor::toggleLayer (const char* id, int layer)
+    {
+        auto set = [this] (const String& name, bool on)
+        {
+            auto* param = processor.apvts.getParameter (name);
+            if (param == nullptr || (param->getValue() > 0.5f) == on)
+                return;
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (on ? 1.0f : 0.0f);
+            param->endChangeGesture();
+        };
+        const bool on = processor.apvts.getRawParameterValue (paramId (id, layer))->load() < 0.5f;
+        set (paramId (id, layer), on);
+        if (on && String (id) == ids::solo)
+        {
+            // Un seul Solo a la fois, et on l'entend
+            set (paramId (ids::solo, 1 - layer), false);
+            set (paramId (ids::mute, layer), false);
         }
         refreshControls();
     }
@@ -2747,9 +2787,16 @@ namespace dovaky::sampler
         layerB.setToggleState (edited == 1, dontSendNotification);
         layerOn.setToggleState (processor.isLayerOn(), dontSendNotification);
         layerB.setAlpha (processor.isLayerOn() || edited == 1 ? 1.0f : 0.6f);
-        volumeB.setAlpha (processor.isLayerOn() ? 1.0f : 0.5f);
         for (int l = 0; l < numLayers; ++l)
         {
+            const bool plays = l == 0 || processor.isLayerOn();
+            (l == 0 ? volumeA : volumeB).setAlpha (plays && processor.isLayerHeard (l) ? 1.0f : 0.5f);
+            for (auto [b, id] : { std::pair<TextButton*, const char*> { &muteButtons[(size_t) l], ids::mute }, { &soloButtons[(size_t) l], ids::solo } })
+            {
+                b->setToggleState (processor.apvts.getRawParameterValue (paramId (id, l))->load() > 0.5f, dontSendNotification);
+                b->setEnabled (plays);
+                b->setAlpha (plays ? 1.0f : 0.5f);
+            }
             auto& sl = l == 0 ? volumeA : volumeB;
             const auto tip = "Volume of sound " + String (l == 0 ? "A: " : "B: ") + sl.getTextFromValue (sl.getValue())
                              + (l == 1 && ! processor.isLayerOn() ? String (" (Layer B is off)") : String());
@@ -2996,9 +3043,19 @@ namespace dovaky::sampler
         auto top = r.removeFromTop (row1);
         layerA.setBounds (top.removeFromLeft (26).reduced (0, 3));
         volumeA.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
+        auto placeMuteSolo = [&] (int l)
+        {
+            top.removeFromLeft (3);
+            muteButtons[(size_t) l].setBounds (top.removeFromLeft (18).withSizeKeepingCentre (18, 20));
+            top.removeFromLeft (2);
+            soloButtons[(size_t) l].setBounds (top.removeFromLeft (18).withSizeKeepingCentre (18, 20));
+            top.removeFromLeft (4);
+        };
+        placeMuteSolo (0);
         top.removeFromLeft (6);
         layerB.setBounds (top.removeFromLeft (26).reduced (0, 3));
         volumeB.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
+        placeMuteSolo (1);
         top.removeFromLeft (6);
         layerOn.setBounds (top.removeFromLeft (58).reduced (0, 3));
         top.removeFromLeft (12);

@@ -5763,6 +5763,26 @@ struct SamplerTests : public juce::UnitTest
             expect (! p.canRedo());
         }
 
+        beginTest ("Menu Style : un clic ouvre un seul panneau");
+        {
+            // (ComboBox appelle showPopup en differe, a l'appui puis au relachement ; voir aussi --ui-style-click)
+            StyleBox box;
+            int opened = 0;
+            box.onOpen = [&] { ++opened; };
+            const juce::Point<float> at (5.0f, 5.0f);
+            const auto now = juce::Time::getCurrentTime();
+            const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &box, &box, now, at, now, 1, false);
+            for (int click = 1; click <= 2; ++click)
+            {
+                box.mouseDown (e);
+                box.showPopup();
+                box.mouseUp (e);
+                box.showPopup();
+                expectEquals (opened, click);
+            }
+        }
+
         beginTest ("Layer : un deuxieme son complet joue par les memes notes");
         {
             expectEquals (paramId (ids::start, 0), juce::String ("start"));
@@ -5826,6 +5846,91 @@ struct SamplerTests : public juce::UnitTest
                 for (int i = 0; i < both.getNumSamples(); ++i)
                     worst = juce::jmax (worst, std::abs (both.getSample (ch, i) - onlyA.getSample (ch, i) - onlyB.getSample (ch, i)));
             expect (worst < 1.0e-5f, "layer allume : A + B");
+
+            // Mute et Solo
+            {
+                const juce::AudioBuffer<float> silence = [&] { juce::AudioBuffer<float> z (2, both.getNumSamples()); z.clear(); return z; }();
+                auto same = [&] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+                {
+                    float d = 0.0f;
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < b.getNumSamples(); ++i)
+                            d = juce::jmax (d, std::abs (a.getSample (ch, i) - b.getSample (ch, i)));
+                    return d < 1.0e-5f;
+                };
+                setParam (p, "mute", 1.0f);
+                expect (same (render (p), onlyB), "A coupe : B seul");
+                setParam (p, "b_mute", 1.0f);
+                expect (same (render (p), silence), "les deux coupes");
+                setParam (p, "mute", 0.0f);
+                expect (same (render (p), onlyA), "B coupe : A seul");
+                setParam (p, "b_mute", 0.0f);
+                setParam (p, "solo", 1.0f);
+                expect (same (render (p), onlyA), "Solo A");
+                setParam (p, "solo", 0.0f);
+                setParam (p, "b_solo", 1.0f);
+                expect (same (render (p), onlyB), "Solo B");
+                setParam (p, ids::layer, 0.0f);
+                expect (same (render (p), onlyA), "Layer B eteint : le Solo de B ne coupe pas A");
+                setParam (p, ids::layer, 1.0f);
+                setParam (p, "b_solo", 0.0f);
+                expect (same (render (p), both), "plus rien de coupe : A + B");
+
+                // En cours de note : un fondu (sans clic), et le son reprend la ou il en est
+                p.prepareToPlay (48000.0, 512);
+                juce::AudioBuffer<float> live (2, 512 * 20);
+                for (int block = -1; block < 20; ++block)
+                {
+                    juce::AudioBuffer<float> b (2, 512);
+                    juce::MidiBuffer midi;
+                    if (block == 0)
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+                    if (block == 5 || block == 10)
+                        setParam (p, "mute", block == 5 ? 1.0f : 0.0f);
+                    p.processBlock (b, midi);
+                    if (block >= 0)
+                        for (int ch = 0; ch < 2; ++ch)
+                            live.copyFrom (ch, block * 512, b, ch, 0, 512);
+                }
+                float muted = 0.0f, back = 0.0f, jump = 0.0f, usual = 0.0f;
+                for (int i = 1; i < live.getNumSamples(); ++i)
+                {
+                    const float a = live.getSample (0, i) - onlyB.getSample (0, i);   // ce qui reste de A
+                    if (i >= 6 * 512 && i < 10 * 512)
+                        muted = juce::jmax (muted, std::abs (a));
+                    if (i >= 11 * 512)
+                        back = juce::jmax (back, std::abs (live.getSample (0, i) - both.getSample (0, i)));
+                    if (i >= 5 * 512)
+                        jump = juce::jmax (jump, std::abs (live.getSample (0, i) - live.getSample (0, i - 1)));
+                    usual = juce::jmax (usual, std::abs (both.getSample (0, i) - both.getSample (0, i - 1)));
+                }
+                expect (muted < 1.0e-5f, "coupe en cours de note");
+                expect (back < 1.0e-5f, "remis : la note a continue");
+                expect (jump < usual + 0.01f, "sans clic");
+
+                // Les boutons : un seul Solo a la fois
+                std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+                auto button = [&] (const juce::String& tip) -> juce::TextButton*
+                {
+                    for (auto* c : editor->getChildren())
+                        if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getTooltip() == tip)
+                            return b;
+                    return nullptr;
+                };
+                auto on = [&] (const char* id) { return p.apvts.getRawParameterValue (id)->load() > 0.5f; };
+                auto *muteB = button ("Mute sound B"), *soloA = button ("Solo: hear only sound A"), *soloB = button ("Solo: hear only sound B");
+                expect (muteB != nullptr && soloA != nullptr && soloB != nullptr);
+                if (muteB != nullptr && soloA != nullptr && soloB != nullptr)
+                {
+                    muteB->onClick();
+                    soloA->onClick();
+                    expect (on ("b_mute") && on ("solo") && soloA->getToggleState());
+                    soloB->onClick();
+                    expect (on ("b_solo") && ! on ("solo") && ! on ("b_mute"), "Solo B remplace Solo A, et B s'entend");
+                    soloB->onClick();
+                    expect (! on ("b_solo") && p.isLayerHeard (0) && p.isLayerHeard (1));
+                }
+            }
 
             // Etat : les deux sons et leurs reglages
             juce::MemoryBlock state;
@@ -6239,9 +6344,51 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
     return ok ? 0 : 1;
 }
 
+/** Un vrai clic (appui, 100 ms, relache) sur le menu Style du sampler, puis Done : une seule fenetre s'ouvre, et se
+    ferme. Demande un ecran (xvfb-run), donc hors des tests habituels : --ui-style-click. */
+static int uiStyleClick()
+{
+    sampler::SamplerProcessor proc;
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    editor->addToDesktop (0);
+    editor->setVisible (true);
+    juce::Component* style = nullptr;
+    for (auto* c : editor->getChildren())
+        if (dynamic_cast<StyleBox*> (c) != nullptr)
+            style = c;
+    if (style == nullptr)
+        return 1;
+    const auto at = editor->getLocalArea (style, style->getLocalBounds()).getCentre().toFloat();
+    auto mouse = [&] (bool down)
+    {
+        editor->getPeer()->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at,
+                                             down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys(), 0.0f, 0.0f,
+                                             juce::Time::currentTimeMillis());
+    };
+    auto* modals = juce::ModalComponentManager::getInstance();
+    int opened = -1, left = -1;
+    juce::Timer::callAfterDelay (300, [&] { mouse (false); mouse (true); });
+    juce::Timer::callAfterDelay (400, [&] { mouse (false); });
+    juce::Timer::callAfterDelay (460, [&]
+    {
+        opened = modals->getNumModalComponents();
+        if (opened > 0)
+            for (auto* c : modals->getModalComponent (0)->getChildComponent (0)->getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Done")
+                    b->onClick();
+    });
+    juce::Timer::callAfterDelay (490, [&] { left = modals->getNumModalComponents(); });
+    juce::Timer::callAfterDelay (1200, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+    juce::MessageManager::getInstance()->runDispatchLoop();
+    std::cout << "Fenetres de style : " << opened << " ouverte(s), " << left << " apres Done" << std::endl;
+    return opened == 1 && left == 0 ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
+    if (argc == 2 && juce::String (argv[1]) == "--ui-style-click")
+        return uiStyleClick();
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
     {
         juce::String mode (argv[1]);

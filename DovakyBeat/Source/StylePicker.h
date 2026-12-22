@@ -51,8 +51,27 @@ namespace dovaky
         void showPopup() override
         {
             hidePopup();   // sinon le menu se croit encore ouvert et ignore les clics suivants
+            // Un clic, un seul panneau : ComboBox demande aussi le menu quand on glisse et quand on relache le bouton
+            if (pressed && opened)
+                return;
+            opened = true;
             if (onOpen)
                 onOpen();
         }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            pressed = true;
+            opened = false;
+            ComboBox::mouseDown (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            ComboBox::mouseUp (e);
+            // (apres le showPopup que mouseUp vient peut-etre de demander, lui aussi en differe)
+            juce::MessageManager::callAsync ([safe = SafePointer<StyleBox> (this)] { if (safe != nullptr) safe->pressed = false; });
+        }
+
+    private:
+        bool pressed = false, opened = false;
     };
 }

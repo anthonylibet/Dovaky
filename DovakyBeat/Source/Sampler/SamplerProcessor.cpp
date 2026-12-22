@@ -162,6 +162,8 @@ namespace dovaky::sampler
             addFloat (ids::noiseHigh, "Noise part high", eq, 0.0f, db);
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::tonalSolo), prefix + "Tonal solo", false));
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::noiseSolo), prefix + "Noise part solo", false));
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::mute), (layer == 0 ? "A " : prefix) + "Mute", false));
+            layout.add (std::make_unique<AudioParameterBool> (pid (ids::solo), (layer == 0 ? "A " : prefix) + "Solo", false));
         }
         return layout;
     }
@@ -492,6 +494,8 @@ namespace dovaky::sampler
     void SamplerProcessor::prepareToPlay (double sampleRate, int maximumBlock)
     {
         sidechainCopy.setSize (2, juce::jmax (maximumBlock, 4096));
+        layerMix.setSize (2, juce::jmax (maximumBlock, 4096));
+        layerGain.fill (-1.0f);
         sidechainRate = sampleRate;
         sidechainRecording = false;
         sidechainRawWritten = 0;
@@ -506,6 +510,14 @@ namespace dovaky::sampler
             layer.engine.setSampleRate (sampleRate);
             layer.engine.allNotesOff();
         }
+    }
+
+    bool SamplerProcessor::isLayerHeard (int layer) const
+    {
+        auto on = [this] (const char* id, int l) { return apvts.getRawParameterValue (paramId (id, l))->load() > 0.5f; };
+        const bool layerOn = isLayerOn();
+        const bool anySolo = on (ids::solo, 0) || (layerOn && on (ids::solo, 1));
+        return ! on (ids::mute, layer) && (! anySolo || (on (ids::solo, layer) && (layer == 0 || layerOn)));
     }
 
     PartsSettings SamplerProcessor::partsFor (int layer) const
@@ -823,12 +835,24 @@ namespace dovaky::sampler
         for (int i = 0; i < numLayers; ++i)
         {
             auto& l = layers[(size_t) i];
+            // Mute / Solo : le son joue toujours (il reprend en route), dans un buffer a part qu'on baisse ou remonte en 5 ms
+            float& gain = layerGain[(size_t) i];
+            const float wanted = isLayerHeard (i) ? 1.0f : 0.0f;
+            if (gain < 0.0f)
+                gain = wanted;
+            const bool apart = gain < 1.0f || wanted < 1.0f;
+            if (apart)
+            {
+                layerMix.setSize (buffer.getNumChannels(), numSamples, false, false, true);
+                layerMix.clear();
+            }
+            auto& target = apart ? layerMix : buffer;
             int done = 0, used = 0;
             for (; used < l.pendingCount && l.pending[(size_t) used].time < sampleClock + numSamples; ++used)
             {
                 const auto& e = l.pending[(size_t) used];
                 const int at = (int) juce::jlimit ((juce::int64) 0, (juce::int64) numSamples, e.time - sampleClock);
-                l.engine.render (buffer, done, at - done);
+                l.engine.render (target, done, at - done);
                 done = at;
                 if (e.kind == 0)
                     l.engine.noteOn (e.note, e.velocity, current[(size_t) i], s[(size_t) i], tempo);
@@ -837,7 +861,17 @@ namespace dovaky::sampler
                 else
                     l.engine.allNotesOff();
             }
-            l.engine.render (buffer, done, numSamples - done);
+            l.engine.render (target, done, numSamples - done);
+            if (apart)
+            {
+                const float step = (float) (1.0 / (0.005 * rate));
+                for (int n = 0; n < numSamples; ++n)
+                {
+                    gain = wanted > gain ? juce::jmin (wanted, gain + step) : juce::jmax (wanted, gain - step);
+                    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                        buffer.addSample (ch, n, layerMix.getSample (ch, n) * gain);
+                }
+            }
             for (int k = used; k < l.pendingCount; ++k)
                 l.pending[(size_t) (k - used)] = l.pending[(size_t) k];
             l.pendingCount -= used;
@@ -1345,6 +1379,11 @@ namespace dovaky::sampler
                 for (auto* id : { ids::filterOn, ids::noiseOn })
                     if (const auto name = paramId (id, layer); ! params.getChildWithProperty ("id", name).isValid())
                         params.appendChild (juce::ValueTree ("PARAM", { { "id", name }, { "value", 1.0f } }), nullptr);
+            // ... d'avant Mute et Solo : rien de coupe
+            for (int layer = 0; layer < numLayers; ++layer)
+                for (auto* id : { ids::mute, ids::solo })
+                    if (const auto name = paramId (id, layer); ! params.getChildWithProperty ("id", name).isValid())
+                        params.appendChild (juce::ValueTree ("PARAM", { { "id", name }, { "value", 0.0f } }), nullptr);
             apvts.replaceState (params);
         }
         zeroSnap = (bool) state.getProperty ("zeroSnap", true);

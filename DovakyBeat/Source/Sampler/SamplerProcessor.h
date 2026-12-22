@@ -79,6 +79,9 @@ namespace dovaky::sampler
         inline constexpr const char* noiseHigh = "nhigh";
         inline constexpr const char* tonalSolo = "tsolo";
         inline constexpr const char* noiseSolo = "nsolo";
+        // Couper un son, ou n'entendre que lui (les notes continuent de jouer en silence)
+        inline constexpr const char* mute = "mute";
+        inline constexpr const char* solo = "solo";
         // Layer : un deuxieme son complet (parametres "b_..."), joue par les memes notes
         inline constexpr const char* layer = "layer";
     }
@@ -148,6 +151,8 @@ namespace dovaky::sampler
         /** Changer de son edite ; B sans son en tire un du meme type et du meme style que A. */
         void setEditLayer (int layer);
         juce::String pid (const char* id) const { return paramId (id, editLayer); }
+        /** Ce son s'entend : pas de Mute, et l'autre n'est pas en Solo seul (le Solo de B ne compte que si Layer B est allume). */
+        bool isLayerHeard (int layer) const;
         bool isLayerOn() const { return apvts.getRawParameterValue (ids::layer)->load() > 0.5f; }
         bool hasLayerSound (int layer) const;
 
@@ -385,6 +390,8 @@ namespace dovaky::sampler
         // Sidechain : enregistre, echantillon par echantillon, a partir de chaque note (affichage et Align)
         void captureSidechain (const juce::AudioBuffer<float>& input, int from, int count);
         WaveSource waveSource = WaveSource::own;
+        std::array<float, numLayers> layerGain { -1.0f, -1.0f };   // Mute / Solo, avec un court fondu (< 0 : au debut)
+        juce::AudioBuffer<float> layerMix;                         // un son seul, le temps de le baisser
         std::atomic<bool> sidechainConnected { false };
         std::atomic<bool> sidechainRecording { false };   // une note est arrivee depuis prepareToPlay
         bool readSidechain (SidechainTake& take, int from, int limit) const;

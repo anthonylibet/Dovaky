@@ -421,6 +421,8 @@ namespace dovaky::sampler
         std::map<juce::String, Knob> knobs;
         std::array<juce::TextButton, numLengthChoices> lengthButtons;
         juce::TextButton oneShot { "One-shot" }, gate { "Gate" }, mono { "Mono" }, poly { "Poly" };
+        std::array<juce::TextButton, numLayers> muteButtons, soloButtons;   // A, B
+        void toggleLayer (const char* id, int layer);
         juce::TextButton layerA { "A" }, layerB { "B" }, layerOn { "Layer B" };
         // Sous la courbe : la forme d'onde du son edite seule, ou avec l'autre son, ou avec le sidechain
         juce::TextButton waveLayer { "B" }, waveSidechain { "SC" }, alignButton { "Align" };

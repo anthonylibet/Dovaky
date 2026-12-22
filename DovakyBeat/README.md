@@ -411,7 +411,8 @@ La fenêtre garde l'onglet ouvert dans le projet.
 sampler complet (son propre son pris dans la bibliothèque, enveloppe, durée, mode, filtre, bruit,
 hauteur, glide, volume…) joué par **les mêmes notes** que A. Il est **éteint par défaut** ; la première fois
 qu'on ouvre **B**, il tire un son du même type et du même style que A. Le volume de chaque son est un petit
-potard rond **juste à côté de A et de B**, à régler en direct quel que soit le son affiché.
+potard rond **juste à côté de A et de B**, à régler en direct quel que soit le son affiché, suivi de **M** (mute) et **S** (solo : n'entendre que ce son ; un seul à la
+fois). Les notes continuent en silence : le son reprend en route, sans clic.
 
 **Annuler / rétablir** : **↶ ↷** en haut à droite (ou Ctrl/Cmd+Z, Ctrl/Cmd+Maj+Z) : réglages, sons, recherche ;
 un potard tourné = un pas. L'export depuis Dovaky Beat règle le son A.
