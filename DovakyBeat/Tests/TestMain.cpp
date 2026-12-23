@@ -4389,6 +4389,124 @@ struct SamplerTests : public juce::UnitTest
             g = view.computeGeometry();
             expectWithinAbsoluteError (g.pitchHigh - g.pitchLow, high - low, 0.01f);
 
+            // Zoom vertical : Cmd + molette partout, ou la molette / le pad sur les noms des notes ; la note visee reste la
+            auto event = [&] (juce::Point<float> where, juce::ModifierKeys mods, juce::Point<float> from, bool wasDragged)
+            {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), where, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &view, &view, t, from, t, 1, wasDragged);
+            };
+            const juce::Point<float> names { g.area.getX() - 20.0f, 150.0f };
+            expect (view.isOverNotes (names) && ! view.isOverNotes (at));
+            wheel.deltaY = 0.5f;
+            for (const auto& e : { event (at, juce::ModifierKeys::commandModifier, at, false), event (names, {}, names, false) })
+            {
+                view.zoomToFit();
+                g = view.computeGeometry();
+                const float aimed = g.noteAt (150.0f);
+                view.mouseWheelMove (e, wheel);
+                const auto closer = view.computeGeometry();
+                expectWithinAbsoluteError (closer.pitchHigh - closer.pitchLow, 0.5f * (high - low), 0.01f, "deux fois plus pres");
+                expectWithinAbsoluteError (closer.noteAt (150.0f), aimed, 0.01f);
+                expectWithinAbsoluteError (closer.viewLength, g.viewLength, 1.0e-9, "le temps ne zoome pas");
+            }
+            view.mouseMagnify (event (names, {}, names, false), 2.0f);
+            expectWithinAbsoluteError (view.computeGeometry().pitchHigh - view.computeGeometry().pitchLow, 0.25f * (high - low), 0.01f, "le pad aussi");
+            // Tirer les noms : la note suit la souris, sans rien changer au son
+            {
+                g = view.computeGeometry();
+                const float grabbed = g.noteAt (120.0f);
+                const auto from = names.withY (120.0f), to = names.withY (160.0f);
+                view.mouseDown (event (from, juce::ModifierKeys::leftButtonModifier, from, false));
+                view.mouseDrag (event (to, juce::ModifierKeys::leftButtonModifier, from, true));
+                view.mouseUp (event (to, {}, from, true));
+                expectWithinAbsoluteError (view.computeGeometry().noteAt (160.0f), grabbed, 0.01f);
+                expectEquals (p.getEnvelope (Env::pitch).count, 1, "aucun point ajoute");
+            }
+            // Notes zoomees : le point tire plus haut que la vue l'emmene avec lui
+            {
+                view.zoomToFit();
+                g = view.computeGeometry();
+                const auto kept = p.getEnvelope (Env::pitch);
+                const auto from = view.handlePosition (g, Handle::point (0));
+                view.zoomNotesBy (3.0, from.y);
+                const auto to = from.withY (g.area.getY() - 60.0f);
+                view.mouseDown (event (from, juce::ModifierKeys::leftButtonModifier, from, false));
+                view.mouseDrag (event (to, juce::ModifierKeys::leftButtonModifier, from, true));
+                g = view.computeGeometry();
+                expectWithinAbsoluteError (g.pitchHigh, g.basePitch + p.getEnvelope (Env::pitch)[0].value, 0.01f);
+                expectGreaterThan (p.getEnvelope (Env::pitch)[0].value, kept[0].value);
+                view.mouseUp (event (to, {}, from, true));
+                p.setEnvelope (Env::pitch, kept);
+            }
+            for (int i = 0; i < 12; ++i)
+                view.zoomNotesBy (4.0, 150.0f);
+            expectWithinAbsoluteError (view.computeGeometry().pitchHigh - view.computeGeometry().pitchLow, 3.0f, 0.01f, "au plus pres : 3 demi-tons");
+            view.zoomToFit();
+            g = view.computeGeometry();
+            expectWithinAbsoluteError (g.pitchHigh - g.pitchLow, high - low, 0.01f, "Fit : tout");
+
+            // La note ou ca se termine : une 808 qui tombe d'une octave et se pose sur F0, 20 centiemes trop haut
+            {
+                const auto fall = dir.getChildFile ("Fall_F.wav");
+                juce::AudioBuffer<float> b (1, 48000);
+                double turn = 0.0;
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                {
+                    const double sec = i / 48000.0, note = 29.2 + 12.0 * std::exp (-sec / 0.05);
+                    turn += 440.0 * std::exp2 ((note - 69.0) / 12.0) / 48000.0;
+                    b.setSample (0, i, 0.7f * (float) std::sin (juce::MathConstants<double>::twoPi * turn));
+                }
+                writeWav (fall, b, 48000.0);
+                SamplerProcessor q;
+                expect (q.loadSampleFile (fall));
+                auto setQ = [&q] (const char* id, float v)
+                {
+                    auto* param = q.apvts.getParameter (id);
+                    param->setValueNotifyingHost (param->convertTo0to1 (v));
+                };
+                setQ (ids::transpose, 0.0f);
+                setQ (ids::fine, 0.0f);
+                EnvelopeView v (q);
+                v.setSize (800, 300);
+                v.setPitchView (true);
+                expect (! v.endNote (v.computeGeometry(), true).has_value(), "rien de detecte");
+                expect (v.detectPitch());
+                const auto end = v.endNote (v.computeGeometry(), true);
+                expect (end.has_value());
+                if (end.has_value())
+                {
+                    expectWithinAbsoluteError (end->note, 29.2f, 0.06f);
+                    expect (EnvelopeView::noteText (end->note).startsWith ("F0 +"), EnvelopeView::noteText (end->note));
+                }
+                setQ (ids::transpose, 7.0f);
+                const auto up = v.endNote (v.computeGeometry(), true), original = v.endNote (v.computeGeometry(), false);
+                expect (up.has_value() && std::abs (up->note - 36.2f) < 0.06f, "ce qu'on entend suit Transpose");
+                expect (original.has_value() && std::abs (original->note - 29.2f) < 0.06f, "pas le fichier");
+                expect (! v.createComponentSnapshot (v.getLocalBounds()).isNull());
+                // Une descente de 2 demi-tons a la fin : la note ou la courbe s'arrete, pas la moyenne de la descente
+                {
+                    Envelope bend = Envelope::flat (0.0f);
+                    bend.count = 2;
+                    bend[0].ms = 0.0;
+                    bend[0].value = 0.0f;
+                    bend[1].ms = 5000.0;
+                    bend[1].value = -12.0f;
+                    q.setEnvelope (Env::pitch, bend);
+                    const auto bent = v.computeGeometry();
+                    const auto stop = v.endNote (bent, true);
+                    expect (stop.has_value());
+                    if (stop.has_value())
+                        expectWithinAbsoluteError (stop->note, 36.2f - 12.0f * (float) (bent.heardForSource (stop->position) / bent.rate / 5.0), 0.15f);
+                }
+                // Zoome, Transpose ne fait pas sauter la vue
+                v.zoomNotesBy (3.0, 200.0f);
+                const auto closeUp = v.computeGeometry();
+                setQ (ids::transpose, 24.0f);
+                expectWithinAbsoluteError (v.computeGeometry().pitchLow, closeUp.pitchLow, 1.0e-4f, "la vue zoomee reste en place");
+                expectEquals (EnvelopeView::noteText (36.01f), juce::String ("C1"));
+                expectEquals (EnvelopeView::noteText (35.88f), juce::String ("C1 -12 ct"));
+            }
+
             // Le bouton
             expect (view.detectPitch(), "un sinus : sa hauteur");
             expectGreaterThan ((int) view.pitchTrack().size(), 20);
@@ -6445,7 +6563,11 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
     {
         ed->getEnvelope().setPitchView (true);
-        ed->getEnvelope().detectPitch();
+        auto& view = ed->getEnvelope();
+        view.detectPitch();
+        const auto g = view.computeGeometry();
+        if (const auto end = view.endNote (g, true); end.has_value() && rotation > 0.0f)
+            view.zoomNotesBy (3.5, g.yForNote (end->note));   // les notes de pres
     }
     std::unique_ptr<sampler::SamplerSettingsPanel> settingsPanel;
     if (settings)
@@ -6548,12 +6670,12 @@ int main (int argc, char** argv)
         mode = mode.upToLastOccurrenceOf ("-classic", false, false);
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
-        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-pitch" || mode == "--snapshot-sampler-wave"
+        if (mode == "--snapshot-sampler" || mode.startsWith ("--snapshot-sampler-pitch") || mode == "--snapshot-sampler-wave"
             || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover"
             || mode == "--snapshot-sampler-curve" || mode == "--snapshot-sampler-settings" || mode.startsWith ("--snapshot-sampler-sidechain"))
-            return snapshotSampler (juce::File (juce::String (argv[2])), mode == "--snapshot-sampler-pitch",
+            return snapshotSampler (juce::File (juce::String (argv[2])), mode.startsWith ("--snapshot-sampler-pitch"),
                                     mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
-                                    mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-sidechain-zoom" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
+                                    mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-sidechain-zoom" || mode == "--snapshot-sampler-pitch-zoom" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
                                     : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f, mode == "--snapshot-sampler-settings", mode.startsWith ("--snapshot-sampler-sidechain"));
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles

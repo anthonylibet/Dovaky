@@ -130,6 +130,19 @@ namespace dovaky::sampler
         void scrollBy (double fraction);   // fraction de la largeur affichee
         /** Vue Pitch : les notes affichees defilent (fraction de la hauteur). */
         void scrollNotesBy (double fraction);
+        /** Vue Pitch : zoom vertical, facteur > 1 rapproche les notes, autour de y (pixels de la vue). */
+        void zoomNotesBy (double factor, float y);
+        /** La colonne des noms de notes, a gauche de la vue Pitch (molette, pad : zoom vertical ; tirer : defiler). */
+        bool isOverNotes (juce::Point<float>) const;
+        /** Sur quelle note la hauteur detectee se termine : ce qu'on entend (heard), ou le fichier. */
+        struct EndNote
+        {
+            float note = 0.0f;       // MIDI, avec sa fraction
+            double position = 0.0;   // echantillons du sample
+        };
+        std::optional<EndNote> endNote (const Geometry&, bool heard) const;
+        /** Une hauteur en toutes lettres : la note, et l'ecart en centiemes s'il compte ("F1", "F1 -12 ct"). */
+        static juce::String noteText (float note);
         /** Tout le son dans la vue, a sa hauteur actuelle. */
         void zoomToFit();
         /** Fit apparait quand on a zoome, ou quand le son ne tient plus dans la vue (ou y est tout petit) apres un Transpose. */
@@ -193,6 +206,7 @@ namespace dovaky::sampler
         juce::Range<double> scrollRange (const Geometry&) const;
         void paintWave (juce::Graphics&, const Geometry&, const SampleData&, float scale) const;
         void paintPitch (juce::Graphics&, const Geometry&) const;
+        void paintNoteNames (juce::Graphics&, const Geometry&) const;
         /** Par-dessus la forme d'onde du son edite : l'autre son (tel qu'on l'entend) ou le sidechain, en contour. */
         void paintOtherWave (juce::Graphics&, const Geometry&, float scale) const;
 
@@ -284,7 +298,7 @@ namespace dovaky::sampler
         const SampleData* shownSample = nullptr;
         bool pitchView = false;
         /** Vue Pitch : les notes affichees. Elles restent en place ; la vue suit seulement quand la courbe atteint un
-            bord, ou avec Maj + molette. */
+            bord, ou quand l'utilisateur defile ou zoome (scrolled). */
         struct NoteRange
         {
             bool valid = false, scrolled = false;
@@ -292,6 +306,9 @@ namespace dovaky::sampler
             float contentLow = 0.0f, contentHigh = 0.0f;   // l'enveloppe au dernier dessin : la vue ne suit que ses changements
         };
         mutable NoteRange notes;
+        void setNotes (float low, float span);
+        std::optional<float> notesDragged;   // on tire la colonne des notes : la note du bas au depart
+        bool overNotes = false;
         struct Track
         {
             SampleData::Ptr sample;               // le son analyse

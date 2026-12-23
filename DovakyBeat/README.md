@@ -301,12 +301,15 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
   hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est
-  bien sur C. Elle se calcule **à la demande**, avec le bouton **Detect pitch** (re-clic : la masque ; *No pitch found*
+  bien sur C. À gauche, les **noms des notes** ; derrière la courbe, une bande et un trait par note, comme un piano roll.
+  La note où le son **se termine** est allumée à gauche et écrite au bout de la courbe, avec l'écart en centièmes
+  (*C1 -12 ct*). La courbe se calcule **à la demande**, avec le bouton **Detect pitch** (re-clic : la masque ; *No pitch found*
   si le son n'a pas de hauteur claire). L'**enveloppe de hauteur** (ligne blanche, en demi-tons autour de la note, ±48) se dessine
   avec les mêmes gestes. Monter ou descendre un point ne fait pas glisser
   les autres sur le côté ; la forme d'onde de la vue Amp suit cette enveloppe. Des repères pointillés marquent ±12 / ±24 / ±36 demi-tons. L'échelle
-  des notes **ne bouge pas** pendant qu'on règle : elle défile seulement quand un point atteint le bord, ou avec
-  **Maj + molette** (en vue Pitch) ; **Fit** la recadre ;
+  des notes **ne bouge pas** pendant qu'on règle : elle défile seulement quand un point atteint le bord. Pour
+  **zoomer verticalement** : la molette ou deux doigts écartés **sur les noms des notes**, ou **Cmd** (ou Alt) + molette partout ;
+  pour défiler : tirer les noms, ou **Maj + molette** ; **Fit** recadre tout ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
 - les enveloppes se règlent **pendant que les notes jouent**, s'annulent (Ctrl/Cmd+Z), et sont gardées dans

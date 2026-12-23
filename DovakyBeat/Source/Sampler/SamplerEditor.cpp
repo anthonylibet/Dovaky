@@ -14,6 +14,7 @@ namespace dovaky::sampler
         constexpr float handleRadius = 4.0f, lineGrab = 6.0f, pointGrab = 13.0f;   // pointGrab : le halo au survol
         constexpr float curveGrab = 10.0f, gridMagnet = 4.0f;   // la courbe sous la souris ; la grille attire le petit point
         constexpr float headerHeight = 22.0f;
+        constexpr float noteColumn = 34.0f;   // vue Pitch : les noms des notes, a gauche
         constexpr double zeroSnapReachMs = 20.0;   // l'aimant cherche un passage a zero a moins de 20 ms
 
         String msText (double ms)
@@ -123,7 +124,7 @@ namespace dovaky::sampler
                 detectPitch();
         };
         ampButton.setTooltip (fr ("Volume envelope: click to add points, drag the first one to the right for the attack"));
-        pitchButton.setTooltip (fr ("Pitch envelope (white: points like the volume). Shift + scroll: move up and down the notes"));
+        pitchButton.setTooltip (fr ("Pitch envelope (white: points like the volume). Scroll or pinch over the note names (or hold Cmd): zoom the notes. Drag the names, or Shift + scroll: move up and down"));
         for (auto* b : { &ampButton, &pitchButton })
         {
             b->setRadioGroupId (1);
@@ -291,6 +292,8 @@ namespace dovaky::sampler
     {
         Geometry g;
         g.area = getLocalBounds().toFloat().reduced (10.0f, 6.0f).withTrimmedTop (headerHeight);
+        if (pitchView)
+            g.area.removeFromLeft (noteColumn);
         configureVoice();
         const auto sample = voice.sample;
         if (sample == nullptr)
@@ -394,13 +397,14 @@ namespace dovaky::sampler
             const float centre = (low + high) * 0.5f, half = jmax (10.0f, (high - low) * 0.5f + 2.0f);
             notes = { true, false, centre - half, centre + half, lo, hi };
         }
-        // Ensuite la vue ne bouge que si la courbe vient d'atteindre un bord
-        if (hi > notes.contentHigh + 1.0e-4f && hi > notes.high)
+        // Ensuite la vue ne bouge que si la courbe vient d'atteindre un bord ; une fois zoomee ou defilee a la main,
+        // elle ne suit plus que le point qu'on tire (mouseDrag)
+        if (! notes.scrolled && hi > notes.contentHigh + 1.0e-4f && hi > notes.high)
         {
             notes.low += hi - notes.high;
             notes.high = hi;
         }
-        if (lo < notes.contentLow - 1.0e-4f && lo < notes.low)
+        if (! notes.scrolled && lo < notes.contentLow - 1.0e-4f && lo < notes.low)
         {
             notes.high -= notes.low - lo;
             notes.low = lo;
@@ -1046,12 +1050,33 @@ namespace dovaky::sampler
         if (! pitchView || voice.sample == nullptr)
             return;
         const float span = notes.high - notes.low;
-        const float low = jlimit (-12.0f, 140.0f - span, notes.low + (float) fraction * span);
-        notes.low = low;
-        notes.high = low + span;
+        setNotes (notes.low + (float) fraction * span, span);
+    }
+
+    void EnvelopeView::zoomNotesBy (double factor, float y)
+    {
+        const auto g = computeGeometry();
+        if (! pitchView || voice.sample == nullptr || factor <= 0.0)
+            return;
+        // De 3 demi-tons (on lit les centiemes) a 8 octaves ; la note sous la souris ne bouge pas
+        const float span = jlimit (3.0f, 96.0f, (float) ((g.pitchHigh - g.pitchLow) / factor));
+        const float fraction = jlimit (0.0f, 1.0f, (g.area.getBottom() - y) / jmax (1.0f, g.area.getHeight()));
+        setNotes (g.pitchLow + fraction * (g.pitchHigh - g.pitchLow - span), span);
+    }
+
+    void EnvelopeView::setNotes (float low, float span)
+    {
+        notes.low = jlimit (-12.0f, 140.0f - span, low);
+        notes.high = notes.low + span;
         notes.scrolled = true;
         updateFitButton();
         repaint();
+    }
+
+    bool EnvelopeView::isOverNotes (Point<float> p) const
+    {
+        const auto g = computeGeometry();
+        return pitchView && voice.sample != nullptr && p.x >= 0.0f && p.x < g.area.getX() && p.y >= g.area.getY() && p.y <= g.area.getBottom();
     }
 
     void EnvelopeView::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& wheel)
@@ -1062,6 +1087,13 @@ namespace dovaky::sampler
         {
             // Les notes (macOS donne parfois ce geste en horizontal)
             scrollNotesBy ((double) (horizontal ? wheel.deltaX : wheel.deltaY) * (wheel.isReversed ? -1.0 : 1.0) * 0.5);
+            return;
+        }
+        if (pitchView && (e.mods.isCommandDown() || e.mods.isAltDown() || isOverNotes (e.position)))
+        {
+            // Zoom vertical : avec Cmd (ou Alt), ou la souris sur les noms des notes
+            const double turned = (horizontal ? wheel.deltaX : wheel.deltaY) * (wheel.isReversed ? -1.0 : 1.0);
+            zoomNotesBy (std::pow (2.0, turned * 2.0), e.position.y);
             return;
         }
         if (e.mods.isShiftDown() || horizontal)
@@ -1079,7 +1111,9 @@ namespace dovaky::sampler
     {
         // Le geste habituel du pad : ecarter / pincer deux doigts, autour de la souris
         hoverSpot.reset();
-        if (scaleFactor > 0.0f)
+        if (pitchView && (e.mods.isCommandDown() || e.mods.isAltDown() || isOverNotes (e.position)))
+            zoomNotesBy ((double) scaleFactor, e.position.y);
+        else if (scaleFactor > 0.0f)
             zoomBy ((double) scaleFactor, e.position.x);
     }
 
@@ -1095,10 +1129,13 @@ namespace dovaky::sampler
                 repaint (Rectangle<float> (16.0f, 16.0f).withCentre (at).getSmallestIntegerContainer());
         }
         hoverSpot = spot;
-        if (h != hover || onCurveChanged)
+        const bool onNotes = h.kind == Kind::none && isOverNotes (e.position);
+        if (h != hover || onCurveChanged || onNotes != overNotes)
         {
             hover = h;
-            setMouseCursor (h.kind == Kind::none ? (spot.has_value() ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor)
+            overNotes = onNotes;
+            setMouseCursor (onNotes ? MouseCursor::DraggingHandCursor
+                            : h.kind == Kind::none ? (spot.has_value() ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor)
                             : h.kind == Kind::releaseCurve ? MouseCursor::UpDownResizeCursor
                             : h.kind == Kind::end && isNoteOffPoint (computeGeometry()) ? MouseCursor::DraggingHandCursor
                             : h.kind == Kind::point ? (h.index == 0 && pitchView ? MouseCursor::UpDownResizeCursor : MouseCursor::DraggingHandCursor)
@@ -1130,6 +1167,12 @@ namespace dovaky::sampler
             return;
         }
         dragging = handleAt (e.position);
+        notesDragged.reset();
+        if (dragging.kind == Kind::none && isOverNotes (e.position))
+        {
+            notesDragged = notes.low;
+            return;
+        }
         if (dragging.kind == Kind::point && e.mods.isAltDown())
         {
             // Alt + clic : les trois types tour a tour (Hard -> Smooth -> Step -> Hard)
@@ -1175,6 +1218,13 @@ namespace dovaky::sampler
 
     void EnvelopeView::mouseDrag (const MouseEvent& e)
     {
+        if (notesDragged.has_value())
+        {
+            const float span = notes.high - notes.low;
+            if (e.mouseWasDraggedSinceMouseDown())
+                setNotes (*notesDragged + (float) e.getDistanceFromDragStartY() / jmax (1.0f, computeGeometry().area.getHeight()) * span, span);
+            return;
+        }
         if (dragging.kind == Kind::none || (pointJustAdded && ! e.mouseWasDraggedSinceMouseDown()))
             return;   // (un clic qui tremble ne deplace pas le point qu'il vient d'ajouter)
         // Points : sur la grille si Grid est allume (Maj : librement) ; debut / fin : Maj = valeurs de note
@@ -1185,10 +1235,23 @@ namespace dovaky::sampler
         // Une ligne se courbe la ou on l'a prise : la souris ne compte que de haut en bas
         const auto at = isCurve ? e.position.withX (e.mouseDownPosition.x) : e.position;
         dragHandleTo (dragging, at, isPoint ? snapsToGrid (e) : e.mods.isShiftDown(), e.mods.isCommandDown());
+
+        // Notes zoomees : le point tire au-dela d'un bord emmene la vue
+        if (const auto env = shownEnvelope(); pitchView && notes.scrolled && dragging.kind == Kind::point && dragging.index < env.count
+                                              && e.mouseWasDraggedSinceMouseDown())
+        {
+            const auto g = computeGeometry();
+            const float note = g.basePitch + env[dragging.index].value, span = g.pitchHigh - g.pitchLow;
+            if (note > g.pitchHigh)
+                setNotes (note - span, span);
+            else if (note < g.pitchLow)
+                setNotes (note, span);
+        }
     }
 
     void EnvelopeView::mouseUp (const MouseEvent& e)
     {
+        notesDragged.reset();
         if (dragging.kind == Kind::none)
         {
             dragText = {};
@@ -1804,33 +1867,39 @@ namespace dovaky::sampler
         const auto accent = processor.getColour();
         const auto& area = geo.area;
         const auto s = processor.currentSettings();
-
-        // Une ligne par demi-ton depuis la hauteur de base du son : Cmd y pose les points
         const float perSemitone = area.getHeight() / jmax (0.01f, geo.pitchHigh - geo.pitchLow);
-        if (perSemitone >= 5.0f)
-            for (int k = (int) std::ceil (geo.pitchLow - geo.basePitch); k <= (int) std::floor (geo.pitchHigh - geo.basePitch); ++k)
-            {
-                g.setColour (Colours::white.withAlpha (k == 0 ? 0.11f : 0.055f));
-                g.fillRect (area.getX(), geo.yForNote (geo.basePitch + (float) k) - 0.5f, area.getWidth(), 1.0f);
-            }
+        const auto ends = endNote (geo, true);
 
-        // Les notes : les Do, avec leur nom a gauche (tous les noms si la place le permet)
-        g.setFont (FontOptions (10.5f));
-        for (int n = (int) std::ceil (geo.pitchLow); n <= (int) std::floor (geo.pitchHigh); ++n)
+        // Comme un piano roll : une bande par note (les touches noires plus sombres), un trait a sa hauteur exacte
+        for (int n = (int) std::floor (geo.pitchLow); n <= (int) std::ceil (geo.pitchHigh); ++n)
         {
-            const bool isC = n % 12 == 0;
-            if (! isC && perSemitone < 13.0f)
-                continue;
             const float y = geo.yForNote ((float) n);
-            if (isC)
+            const Rectangle<float> row (area.getX(), y - perSemitone * 0.5f, area.getWidth(), perSemitone);
+            if (MidiMessage::isMidiNoteBlack (jmax (0, n + 12)))
             {
-                g.setColour (Colours::white.withAlpha (0.12f));
+                g.setColour (Colours::black.withAlpha (0.2f));
+                g.fillRect (row);
+            }
+            if (ends.has_value() && n == roundToInt (ends->note))
+            {
+                g.setColour (accent.withAlpha (0.13f));   // la note ou le son se pose
+                g.fillRect (row);
+            }
+            const bool isC = (n + 120) % 12 == 0;
+            if (isC || perSemitone >= 5.0f)
+            {
+                g.setColour (Colours::white.withAlpha (isC ? 0.2f : 0.075f));
                 g.fillRect (area.getX(), y - 0.5f, area.getWidth(), 1.0f);
             }
-            g.setColour (colours::textDim.withAlpha (isC ? 0.9f : 0.55f));
-            g.drawText (MidiMessage::getMidiNoteName (n, true, true, 3), Rectangle<float> (area.getX() + 3.0f, y - 12.0f, 40.0f, 11.0f),
-                        Justification::centredLeft);
         }
+
+        // Pendant qu'on tire un point avec Cmd : les demi-tons depuis la hauteur de base du son, la ou il se pose
+        if (dragging.kind == Kind::point && ModifierKeys::currentModifiers.isCommandDown() && perSemitone >= 5.0f)
+            for (int k = (int) std::ceil (geo.pitchLow - geo.basePitch); k <= (int) std::floor (geo.pitchHigh - geo.basePitch); ++k)
+            {
+                g.setColour (accent.withAlpha (k == 0 ? 0.6f : 0.3f));
+                g.fillRect (area.getX(), geo.yForNote (geo.basePitch + (float) k) - 0.5f, area.getWidth(), 1.0f);
+            }
 
         // La note racine (ce que le sampler doit jouer quand on joue la racine), si elle est dans la vue
         if (geo.rootNote > geo.pitchLow && geo.rootNote < geo.pitchHigh)
@@ -1854,7 +1923,7 @@ namespace dovaky::sampler
             const float y = geo.yForNote (n);
             const float dashes[] = { 2.0f, 4.0f };
             g.setColour (colours::text.withAlpha (0.16f));
-            g.drawDashedLine (Line<float> (area.getX() + 44.0f, y, area.getRight(), y), dashes, 2, 1.0f);
+            g.drawDashedLine (Line<float> (area.getX(), y, area.getRight(), y), dashes, 2, 1.0f);
             g.setColour (colours::textDim.withAlpha (0.8f));
             g.drawText ((k > 0 ? "+" : "") + String (k) + " st", Rectangle<float> (area.getRight() - 46.0f, y - 12.0f, 42.0f, 11.0f),
                         Justification::centredRight);
@@ -1914,6 +1983,117 @@ namespace dovaky::sampler
         }
         g.setColour (colours::text.withAlpha (0.95f));
         g.strokePath (envelopePath (drawnVoice), PathStrokeType (2.2f, PathStrokeType::curved, PathStrokeType::rounded));
+
+        // Au bout de la courbe : la note ou elle se termine (celle du fichier aussi, si elle est ailleurs)
+        auto tag = [&] (const EndNote& end, bool main)
+        {
+            const auto text = noteText (end.note);
+            const Font font (FontOptions (12.0f, Font::bold));
+            const float width = GlyphArrangement::getStringWidth (font, text) + 12.0f, height = 17.0f, y = geo.yForNote (end.note);
+            const float x = jlimit (area.getX() + 2.0f, area.getRight() - width - 2.0f, geo.xForSource (end.position) + 6.0f);
+            // Au-dessus de la courbe si possible, la ou aucun point ne la cache
+            const auto env = shownEnvelope();
+            auto isFree = [&] (Rectangle<float> r)
+            {
+                if (r.getY() < area.getY() || r.getBottom() > area.getBottom())
+                    return false;
+                for (int i = 0; i < env.count; ++i)
+                    if (r.expanded (8.0f).contains (handlePosition (geo, Handle::point (i))))
+                        return false;
+                return true;
+            };
+            Rectangle<float> box (x, jlimit (area.getY() + 1.0f, area.getBottom() - height - 1.0f, y - height - 8.0f), width, height);
+            for (float top : { y - height - 8.0f, y - height - 18.0f, y - height - 28.0f, y + 8.0f, y + 18.0f, y + 28.0f })
+                if (isFree (box.withY (top)))
+                {
+                    box.setY (top);
+                    break;
+                }
+            g.setColour (main ? accent : colours::background.withAlpha (0.85f));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (main ? Colours::black : colours::textDim.brighter (0.3f));
+            g.setFont (font);
+            g.drawText (text, box, Justification::centred);
+        };
+        if (const auto original = endNote (geo, false); original.has_value() && (! ends.has_value() || std::abs (original->note - ends->note) > 0.5f))
+            tag (*original, false);
+        if (ends.has_value())
+            tag (*ends, true);
+    }
+
+    std::optional<EnvelopeView::EndNote> EnvelopeView::endNote (const Geometry& geo, bool heard) const
+    {
+        // La hauteur du sample sur ses 50 dernieres ms (mediane : un dernier point de travers ne compte pas), puis
+        // Transpose et l'enveloppe la ou la courbe s'arrete
+        const auto s = processor.currentSettings();
+        std::vector<float> last;
+        double position = -1.0;
+        const auto& points = pitchTrack();
+        for (auto p = points.rbegin(); p != points.rend(); ++p)
+        {
+            if (p->note < 0.0f)
+                continue;
+            if (last.size() >= 3 && position - p->position > 0.05 * geo.rate)
+                break;
+            if (heard && (p->position < geo.start || envelopeAt (geo, geo.heardForSource (p->position)) < 0.02f))
+                continue;
+            position = jmax (position, p->position);
+            last.push_back (p->note);
+        }
+        if (last.empty())
+            return std::nullopt;
+        const auto middle = last.begin() + (std::ptrdiff_t) (last.size() / 2);
+        std::nth_element (last.begin(), middle, last.end());
+        return EndNote { *middle + (heard ? s.transpose + voice.pitchSemitones (geo.heardForSource (position)) : 0.0f), position };
+    }
+
+    String EnvelopeView::noteText (float note)
+    {
+        const int nearest = roundToInt (note), cents = roundToInt ((note - (float) nearest) * 100.0f);
+        const auto name = MidiMessage::getMidiNoteName (nearest, true, true, 3);
+        return std::abs (cents) < 5 ? name : name + (cents > 0 ? " +" : " ") + String (cents) + " ct";
+    }
+
+    void EnvelopeView::paintNoteNames (Graphics& g, const Geometry& geo) const
+    {
+        const Rectangle<float> column (geo.area.getX() - noteColumn, geo.area.getY(), noteColumn - 2.0f, geo.area.getHeight());
+        const float perSemitone = column.getHeight() / jmax (0.01f, geo.pitchHigh - geo.pitchLow);
+        Graphics::ScopedSaveState clip (g);
+        g.reduceClipRegion (column.toNearestInt());
+        g.setColour (Colours::white.withAlpha (overNotes || notesDragged.has_value() ? 0.09f : 0.05f));
+        g.fillRect (column);
+
+        const auto ends = endNote (geo, true);
+        const int landed = ends.has_value() ? roundToInt (ends->note) : -1000;
+        constexpr float textHeight = 11.0f;
+        for (int n = (int) std::floor (geo.pitchLow); n <= (int) std::ceil (geo.pitchHigh); ++n)
+        {
+            const float y = geo.yForNote ((float) n);
+            const int key = (n + 120) % 12;
+            if (MidiMessage::isMidiNoteBlack (key))
+            {
+                g.setColour (Colours::black.withAlpha (0.3f));
+                g.fillRect (column.withY (y - perSemitone * 0.5f).withHeight (perSemitone));
+            }
+            // Autant de noms que la place le permet : tous, puis C E G, puis les C ; celui ou le son se pose, toujours
+            const bool shown = perSemitone >= textHeight || key == 0 || (perSemitone >= 4.5f && (key == 4 || key == 7));
+            const auto text = column.withY (y - textHeight * 0.5f).withHeight (textHeight);
+            if (n == landed || ! shown || text.getY() < column.getY() - 1.0f || text.getBottom() > column.getBottom() + 1.0f
+                || std::abs ((float) (n - landed)) * perSemitone < textHeight + 2.0f)
+                continue;
+            g.setFont (FontOptions (10.5f, key == 0 ? Font::bold : Font::plain));
+            g.setColour (key == 0 ? colours::text : colours::textDim);
+            g.drawText (MidiMessage::getMidiNoteName (n, true, true, 3), text, Justification::centred);
+        }
+        if (ends.has_value() && ends->note > geo.pitchLow - 0.5f && ends->note < geo.pitchHigh + 0.5f)
+        {
+            const auto box = column.withY (geo.yForNote ((float) landed) - 7.5f).withHeight (15.0f);
+            g.setColour (processor.getColour());
+            g.fillRoundedRectangle (box, 3.0f);
+            g.setColour (Colours::black);
+            g.setFont (FontOptions (11.0f, Font::bold));
+            g.drawText (MidiMessage::getMidiNoteName (landed, true, true, 3), box, Justification::centred);
+        }
     }
 
     Colour EnvelopeView::envelopeColour() const
@@ -2028,6 +2208,8 @@ namespace dovaky::sampler
         const float scale = jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
         const bool gateMode = geo.noteOff >= 0.0;
         const auto env = shownEnvelope();
+        if (pitchView)
+            paintNoteNames (g, geo);
 
         {
             // Tout ce qui suit la forme d'onde reste dans la zone (zoom)
@@ -2192,7 +2374,7 @@ namespace dovaky::sampler
         g.setFont (FontOptions (11.5f));
         g.setColour (colours::textDim);
         String info = processor.getStatus();
-        if (info.isEmpty() && env.count <= 1 && hover.kind == Kind::none && dragging.kind == Kind::none)
+        if (info.isEmpty() && ! pitchView && env.count <= 1 && hover.kind == Kind::none && dragging.kind == Kind::none)
             info = fr ("Click to add points  ·  click a point: hard / smooth");
         if (isZoomed())
             info << (info.isEmpty() ? "" : fr ("  ·  ")) << fr ("×") << String (geo.total / geo.viewLength, geo.total / geo.viewLength < 10.0 ? 1 : 0);
