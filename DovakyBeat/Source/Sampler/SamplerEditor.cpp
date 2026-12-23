@@ -29,6 +29,7 @@ namespace dovaky::sampler
         // Bloc de la courbe (forme d'onde + potards dessous), puis les onglets a gauche et le jeu (duree, mode, voix) a droite
         constexpr int width = 720, margin = 12, row1 = 30, row2 = 28, curveHeight = 190, controls = 68, bottom = 138,
                       playWidth = 262, gap = 8, cell = 56;
+        constexpr int largeWidth = 1100, largeHeight = 720;   // la courbe en grand
         constexpr int height = margin + 3 + row1 + 6 + row2 + gap + curveHeight + controls + 8 + gap + bottom + margin;
     }
 
@@ -142,12 +143,24 @@ namespace dovaky::sampler
             addAndMakeVisible (*b);
         }
         fitButton.setVisible (false);
+        largeButton.setWantsKeyboardFocus (false);
+        largeButton.onClick = [this] { if (onLargeClicked != nullptr) onLargeClicked(); };
+        addAndMakeVisible (largeButton);
+        setLarge (false);
         refreshButtons();
+    }
+
+    void EnvelopeView::setLarge (bool on)
+    {
+        largeButton.setIcon (on ? IconButton::Icon::shrink : IconButton::Icon::expand);
+        largeButton.setTooltip (on ? "Back to the normal size" : "Large editor: Amp and Pitch in a bigger window");
     }
 
     void EnvelopeView::resized()
     {
         auto top = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
+        largeButton.setBounds (top.removeFromRight (24));
+        top.removeFromRight (6);
         zeroSnap.setBounds (top.removeFromRight (44));
         top.removeFromRight (6);
         gridButton.setBounds (top.removeFromRight (40));
@@ -2776,7 +2789,11 @@ namespace dovaky::sampler
         // Un sampler tout neuf : un son tire au hasard, comme une piste de Dovaky Beat
         if (processor.getSample() == nullptr && processor.getSampleFile() == File())
             processor.randomSample();
-        setSize (layout::width, layout::height);
+        envelope.onLargeClicked = [this] { setLarge (! processor.isLargeCurve()); };
+        shownLarge = processor.isLargeCurve();
+        envelope.setLarge (shownLarge);
+        const auto size = wantedSize();
+        setSize (size.x, size.y);
         applyColour();
         refreshBrowser();
         refreshControls();
@@ -3111,6 +3128,8 @@ namespace dovaky::sampler
 
     void SamplerEditor::timerCallback()
     {
+        if (processor.isLargeCurve() != shownLarge)
+            setLarge (processor.isLargeCurve());
         const bool wasListening = envelope.isListening();
         envelope.listenTick();
         envelope.updateFitButton();
@@ -3144,6 +3163,8 @@ namespace dovaky::sampler
             g.fillRoundedRectangle (track.toFloat(), 7.0f);
         g.fillRoundedRectangle (waveTrack.toFloat(), 7.0f);
 
+        if (processor.isLargeCurve())
+            return;   // ni onglets ni jeu
         const int shown = processor.getShownSection();
         if (shown == SamplerProcessor::filterSection)
         {
@@ -3324,6 +3345,30 @@ namespace dovaky::sampler
         showSection (section);
     }
 
+    Point<int> SamplerEditor::wantedSize() const
+    {
+        if (! processor.isLargeCurve())
+            return { layout::width, layout::height };
+        // Sur un petit ecran, la fenetre garde de la marge (barre du DAW comprise)
+        Point<int> size { layout::largeWidth, layout::largeHeight };
+        const auto& displays = Desktop::getInstance().getDisplays();
+        if (const auto* d = isShowing() ? displays.getDisplayForRect (getScreenBounds()) : displays.getPrimaryDisplay())
+            if (! d->userArea.isEmpty())
+                size = { jmin (size.x, d->userArea.getWidth() * 95 / 100), jmin (size.y, d->userArea.getHeight() * 88 / 100) };
+        return { jmax (size.x, layout::width), jmax (size.y, layout::height) };
+    }
+
+    void SamplerEditor::setLarge (bool on)
+    {
+        shownLarge = on;
+        processor.setLargeCurve (on);
+        envelope.setLarge (on);
+        const auto size = wantedSize();
+        setSize (size.x, size.y);
+        resized();   // meme si l'hote garde la fenetre a sa taille
+        repaint();
+    }
+
     void SamplerEditor::resized()
     {
         using namespace layout;
@@ -3383,9 +3428,11 @@ namespace dovaky::sampler
             k.slider.setVisible (false);
             k.label.setVisible (false);
         }
-        curveBlock = r.removeFromTop (curveHeight + controls + 8);
+        const bool large = processor.isLargeCurve();
+        const int curveRoom = large ? jmax (curveHeight, r.getHeight() - controls - 8) : curveHeight;
+        curveBlock = r.removeFromTop (curveRoom + controls + 8);
         auto block = curveBlock;
-        envelope.setBounds (block.removeFromTop (curveHeight));
+        envelope.setBounds (block.removeFromTop (curveRoom));
         curveLine = { block.getX() + 10, block.getY(), block.getWidth() - 20, 1 };
         auto row = block.reduced (10, 0).withTrimmedTop (5).withTrimmedBottom (3);
         const bool pitch = envelope.isPitchView();
@@ -3426,7 +3473,26 @@ namespace dovaky::sampler
         placeKnob (ids::volume, right.removeFromLeft (w));
         r.removeFromTop (gap);
 
-        // En bas : les onglets (filtre, bruit, parties, clavier) et le jeu (duree, mode, voix)
+        // En bas : les onglets (filtre, bruit, parties, clavier) et le jeu (duree, mode, voix) ; en grand, la courbe
+        // prend leur place
+        for (auto* b : { &oneShot, &gate, &mono, &poly })
+            b->setVisible (! large);
+        for (int c = 0; c < numLengthChoices; ++c)
+            lengthButtons[(size_t) c].setVisible (! large && lengthShown (c));
+        for (auto& b : sectionTabs)
+            b.setVisible (! large);
+        for (auto& b : sectionLeds)
+            b.setVisible (! large);
+        if (large)
+        {
+            for (auto* b : { &preFilter, &postFilter, &tonalSolo, &noiseSolo, &slopeButtons[0], &slopeButtons[1] })
+                b->setVisible (false);
+            keyboard.setVisible (false);
+            for (auto* area : { &tabsBlock, &playBlock, &tabLine, &selectedTab })
+                *area = {};
+            playTracks = {};
+            return;
+        }
         auto bottomRow = r.removeFromTop (bottom);
         playBlock = bottomRow.removeFromRight (playWidth);
         bottomRow.removeFromRight (gap);

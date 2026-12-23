@@ -5931,10 +5931,50 @@ struct SamplerTests : public juce::UnitTest
             expectEquals (p.getShownSection(), (int) SamplerProcessor::filterSection, "jamais aucun onglet");
             p.setShownSection (SamplerProcessor::keysSection);
             juce::MemoryBlock state;
+            p.setLargeCurve (true);
             p.getStateInformation (state);
+            p.setLargeCurve (false);
             SamplerProcessor q;
             q.setStateInformation (state.getData(), (int) state.getSize());
             expectEquals (q.getShownSection(), (int) SamplerProcessor::keysSection);
+            expect (q.isLargeCurve(), "la courbe en grand : gardee dans le projet");
+            {
+                // Le bouton de la courbe : la fenetre s'agrandit, la courbe prend toute la place, puis tout revient
+                std::unique_ptr<juce::AudioProcessorEditor> made (p.createEditor());
+                auto* ed = dynamic_cast<SamplerEditor*> (made.get());
+                expect (ed != nullptr);
+                auto shownNow = [&]
+                {
+                    juce::StringArray all;
+                    for (auto* c : ed->getChildren())
+                        if (c->isVisible())
+                            all.add (c->getName() + c->getBounds().toString());
+                    return all.joinIntoString ("|");
+                };
+                const auto before = shownNow();
+                const auto size = ed->getLocalBounds();
+                auto& curve = ed->getEnvelope();
+                const int curveHeight = curve.getHeight();
+                curve.onLargeClicked();
+                expect (p.isLargeCurve());
+                expectGreaterOrEqual (ed->getWidth(), size.getWidth());
+                expectGreaterThan (curve.getHeight(), 2 * curveHeight);
+                for (bool pitch : { false, true })
+                {
+                    curve.setPitchView (pitch);
+                    for (auto* c : ed->getChildren())
+                        if (c->isVisible() && c != &curve)
+                        {
+                            expect (ed->getLocalBounds().contains (c->getBounds()), "dans la fenetre : " + c->getName());
+                            expect (! c->getBounds().intersects (curve.getBounds()), "pas sur la courbe : " + c->getName());
+                        }
+                }
+                expect (! ed->createComponentSnapshot (ed->getLocalBounds()).isNull());
+                curve.setPitchView (false);
+                curve.onLargeClicked();
+                expect (! p.isLargeCurve() && ed->getLocalBounds() == size);
+                expectEquals (shownNow(), before, "tout est revenu a sa place");
+            }
 
             // Filtre et bruit : coupes par defaut ; une diode les coupe sans perdre les reglages
             for (int layer = 0; layer < numLayers; ++layer)
@@ -6443,7 +6483,7 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
     --snapshot-sampler-pitch : la vue Pitch (hauteur du sample et enveloppe de hauteur).
     --snapshot-sampler-wave : la forme d'onde de B sous l'enveloppe de A ; --snapshot-sampler-phase : et A tourne de 90 degres. */
 static int snapshotSampler (const juce::File& png, bool pitchView = false, bool otherWave = false, float rotation = 0.0f,
-                            bool settings = false, bool sidechain = false)
+                            bool settings = false, bool sidechain = false, bool large = false)
 {
     const auto dir = juce::File::createTempFile ("dovaky-sampler-snap");
     dir.createDirectory();
@@ -6559,6 +6599,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
         proc.updateParts();
     }
 
+    proc.setLargeCurve (large);
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()); ed != nullptr && pitchView)
     {
@@ -6670,13 +6711,14 @@ int main (int argc, char** argv)
         mode = mode.upToLastOccurrenceOf ("-classic", false, false);
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
-        if (mode == "--snapshot-sampler" || mode.startsWith ("--snapshot-sampler-pitch") || mode == "--snapshot-sampler-wave"
+        if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-large" || mode.startsWith ("--snapshot-sampler-pitch") || mode == "--snapshot-sampler-wave"
             || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover"
             || mode == "--snapshot-sampler-curve" || mode == "--snapshot-sampler-settings" || mode.startsWith ("--snapshot-sampler-sidechain"))
             return snapshotSampler (juce::File (juce::String (argv[2])), mode.startsWith ("--snapshot-sampler-pitch"),
                                     mode == "--snapshot-sampler-wave" || mode == "--snapshot-sampler-phase",
                                     mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-sidechain-zoom" || mode == "--snapshot-sampler-pitch-zoom" ? 90.0f : mode == "--snapshot-sampler-hover" ? -1.0f
-                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f, mode == "--snapshot-sampler-settings", mode.startsWith ("--snapshot-sampler-sidechain"));
+                                    : mode == "--snapshot-sampler-curve" ? -2.0f : 0.0f, mode == "--snapshot-sampler-settings", mode.startsWith ("--snapshot-sampler-sidechain"),
+                                    mode.endsWith ("-large"));
         return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-library" ? SnapshotView::library
                                                              : mode == "--snapshot-styles" ? SnapshotView::styles
                                                              : mode == "--snapshot-shape" ? SnapshotView::shape

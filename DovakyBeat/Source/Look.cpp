@@ -285,6 +285,27 @@ namespace dovaky
                 break;
             }
 
+            case Icon::expand:
+            case Icon::shrink:
+            {
+                // deux fleches en diagonale : vers les coins (agrandir) ou vers le centre (revenir)
+                const float side = icon == Icon::expand ? 1.0f : -1.0f;
+                for (float dir : { 1.0f, -1.0f })
+                {
+                    const auto corner = box.getCentre().translated (dir * s * 0.55f, -dir * s * 0.55f);
+                    const auto middle = box.getCentre().translated (dir * s * 0.12f, -dir * s * 0.12f);
+                    const auto tip = side > 0.0f ? corner : middle;
+                    const float back = -side * dir * s * 0.34f;
+                    p.startNewSubPath (corner);
+                    p.lineTo (middle);
+                    p.startNewSubPath (tip.translated (back, 0.0f));
+                    p.lineTo (tip);
+                    p.lineTo (tip.translated (0.0f, -back));
+                }
+                g.strokePath (p, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                break;
+            }
+
             case Icon::close:
                 g.drawLine ({ box.getTopLeft(), box.getBottomRight() }, 2.0f);
                 g.drawLine ({ box.getTopRight(), box.getBottomLeft() }, 2.0f);

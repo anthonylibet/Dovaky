@@ -310,6 +310,8 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   des notes **ne bouge pas** pendant qu'on règle : elle défile seulement quand un point atteint le bord. Pour
   **zoomer verticalement** : la molette ou deux doigts écartés **sur les noms des notes**, ou **Cmd** (ou Alt) + molette partout ;
   pour défiler : tirer les noms, ou **Maj + molette** ; **Fit** recadre tout ;
+- **en grand** (les deux flèches, à droite de Snap) : la fenêtre s'agrandit et la courbe, Amp ou Pitch, prend la place des
+  onglets et du choix de la durée ; ses réglages restent dessous. Un autre clic revient à la taille normale. Gardé dans le projet ;
 - **Snap** (aimant, allumé par défaut) : le début et la fin se posent sur le passage à zéro le plus
   proche (à 20 ms près), pour ne pas faire de clic ;
 - les enveloppes se règlent **pendant que les notes jouent**, s'annulent (Ctrl/Cmd+Z), et sont gardées dans

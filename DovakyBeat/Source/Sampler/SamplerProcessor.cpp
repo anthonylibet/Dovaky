@@ -1297,6 +1297,7 @@ namespace dovaky::sampler
         state.setProperty ("zeroSnap", zeroSnap, nullptr);
         state.setProperty ("followPitch", followPitch.load(), nullptr);
         state.setProperty ("uiSection", shownSection, nullptr);
+        state.setProperty ("uiLarge", largeCurve, nullptr);
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
         if (hasLayerSound (1))
@@ -1389,6 +1390,7 @@ namespace dovaky::sampler
         zeroSnap = (bool) state.getProperty ("zeroSnap", true);
         followPitch = (bool) state.getProperty ("followPitch", false);
         shownSection = juce::jlimit (0, numSections - 1, (int) state.getProperty ("uiSection", filterSection));
+        largeCurve = (bool) state.getProperty ("uiLarge", false);
         favourites.fromString (state.getProperty ("favourites", "").toString());
         loadLayer (state, 0, params);
         // B sans son : seulement ses enveloppes (anciens parametres "b_..." ou celles par defaut)

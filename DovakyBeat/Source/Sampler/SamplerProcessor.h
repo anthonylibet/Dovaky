@@ -221,6 +221,9 @@ namespace dovaky::sampler
         /** Onglet affiche sous la courbe (toujours un) : filtre, bruit, parties tonale / bruit ou clavier. */
         enum Section { filterSection = 0, noiseSection, partsSection, keysSection, numSections };
         int getShownSection() const { return shownSection; }
+        /** L'editeur montre la courbe en grand (Amp et Pitch) ; garde avec le projet. */
+        bool isLargeCurve() const { return largeCurve; }
+        void setLargeCurve (bool on) { largeCurve = on; }
         void setShownSection (int s) { shownSection = juce::jlimit (0, numSections - 1, s); }
 
         // ---- annuler / retablir (reglages, sons, recherche ; pas les favoris ni l'affichage)
@@ -416,6 +419,7 @@ namespace dovaky::sampler
         bool zeroSnap = true;
         std::atomic<bool> followPitch { false };
         int shownSection = filterSection;
+        bool largeCurve = false;
         FavouriteList favourites;
         juce::Random random;
 

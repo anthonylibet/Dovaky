@@ -156,6 +156,8 @@ namespace dovaky::sampler
         void setPitchView (bool on);
         bool isPitchView() const { return pitchView; }
         std::function<void()> onViewChanged;      // Amp <-> Pitch : l'editeur montre les reglages de cette enveloppe
+        std::function<void()> onLargeClicked;     // le bouton d'agrandissement : l'editeur change de taille
+        void setLarge (bool on);                  // l'icone et l'info-bulle de ce bouton
         std::function<void()> onEnvelopeChanged;  // l'enveloppe affichee a change
         /** Ce qui s'ajoute a la forme d'onde du son edite : rien, l'autre son (s'il en a un) ou le sidechain. */
         SamplerProcessor::WaveSource shownWave() const;
@@ -318,6 +320,7 @@ namespace dovaky::sampler
         juce::String dragText;
         juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" },
                          detectButton { "Detect pitch" };
+        IconButton largeButton { IconButton::Icon::expand, "" };
         /** Les points se calent : Grid allume (eteint par defaut), sauf avec Maj (et inversement). */
         bool snapsToGrid (const juce::MouseEvent& e) const { return gridButton.getToggleState() != e.mods.isShiftDown(); }
     };
@@ -406,8 +409,12 @@ namespace dovaky::sampler
         /** Tout ce qui vient de la bibliotheque (nom, position, styles, boutons) : apres un changement. */
         void refreshBrowser();
         EnvelopeView& getEnvelope() { return envelope; }
+        /** La courbe en grand : la fenetre s'agrandit, la courbe prend la place des onglets et du jeu. */
+        void setLarge (bool on);
 
     private:
+        juce::Point<int> wantedSize() const;
+        bool shownLarge = false;   // la taille affichee (un autre projet charge peut en changer)
         void timerCallback() override;
         void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshBrowser(); }
         void addKnob (const char* id, const char* name, const char* tooltip);
