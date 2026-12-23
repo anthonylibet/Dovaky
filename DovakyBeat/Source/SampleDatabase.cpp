@@ -9,8 +9,8 @@ namespace dovaky
     namespace
     {
         constexpr int rescanIntervalMs = 30000;
-        constexpr int cacheVersion = 9;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte,
-                                          // 8 : styles de Splice, 9 : FX (risers longs...)
+        constexpr int cacheVersion = 10;   // 3 : tonalite Splice, 4 : categorie Basse, 5 : boucles, 6 : tops, 7 : date + empreinte,
+                                          // 8 : styles de Splice, 9 : FX (risers longs...), 10 : autres FX (synth fx...)
         constexpr double featureSecondsOneShot = 1.0, featureSecondsLoop = 2.0;
         constexpr double maxLoopSeconds = 40.0;
 
@@ -90,11 +90,7 @@ namespace dovaky
 
         if (settings->containsKey ("folders"))
         {
-            juce::StringArray paths;
-            paths.addLines (settings->getValue ("folders"));
-            for (auto& p : paths)
-                if (p.isNotEmpty())
-                    folders.add (juce::File (p));
+            readFolders();
         }
         else
         {
@@ -102,16 +98,66 @@ namespace dovaky
             saveFolders();
         }
 
-        const auto savedPackStyles = juce::JSON::parse (settings->getValue ("packStyles"));
-        if (auto* obj = savedPackStyles.getDynamicObject())
-            for (auto& prop : obj->getProperties())
-                packStyles[prop.name.toString()] = fromVar (prop.value);
-
+        settingsOnDisk = settings->getAllProperties();
+        readPackStyles();
         loadCache();
         rebuildIndex();
 
         if (startScanning)
             startThread (juce::Thread::Priority::low);
+    }
+
+    void SampleDatabase::readFolders()
+    {
+        juce::StringArray paths;
+        paths.addLines (settings->getValue ("folders"));
+        const juce::ScopedLock sl (lock);
+        folders.clear();
+        for (auto& p : paths)
+            if (p.isNotEmpty())
+                folders.add (juce::File (p));
+    }
+
+    void SampleDatabase::readPackStyles()
+    {
+        const auto saved = juce::JSON::parse (settings->getValue ("packStyles"));
+        const juce::ScopedLock sl (lock);
+        if (auto* obj = saved.getDynamicObject())
+            for (auto& prop : obj->getProperties())
+                packStyles[prop.name.toString()] = fromVar (prop.value);
+    }
+
+    void SampleDatabase::syncWithDisk()
+    {
+        if (settings->getFile().existsAsFile())
+        {
+            juce::PropertiesFile::Options options;
+            options.storageFormat = juce::PropertiesFile::storeAsXML;
+            options.millisecondsBeforeSaving = -1;
+            juce::PropertiesFile disk (settings->getFile(), options);
+            bool changed = false;
+            for (auto& key : disk.getAllProperties().getAllKeys())
+            {
+                // Seulement ce qui a change sur le disque depuis la derniere fois : un reglage qu'on vient de changer
+                // ici, pas encore ecrit, n'est pas defait.
+                const auto value = disk.getValue (key);
+                if (settingsOnDisk.containsKey (key) && settingsOnDisk[key] == value)
+                    continue;
+                settingsOnDisk.set (key, value);
+                if (value != settings->getValue (key))
+                {
+                    settings->setValue (key, value);
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                readFolders();
+                readPackStyles();
+            }
+        }
+        if (const auto t = getCacheFile().getLastModificationTime(); t != juce::Time() && t != cacheFileTime)
+            loadCache();
     }
 
     class SampleDatabase::ClaudeJob : public juce::Thread
@@ -262,6 +308,7 @@ namespace dovaky
         const juce::ScopedLock scanGuard (scanLock);
         scanning = true;
         progress = 0.0f;
+        syncWithDisk();
         sendChangeMessage();
 
         // --- Base Splice
@@ -314,6 +361,7 @@ namespace dovaky
         }
 
         std::map<juce::String, CacheEntry> newCache;
+        bool changed = spliceChanged;
         for (size_t i = 0; i < items.size(); ++i)
         {
             if (threadShouldExit())
@@ -327,14 +375,20 @@ namespace dovaky
             auto old = oldCache.find (path);
             const bool sameFile = old != oldCache.end() && old->second.modified == item.modified;
             if (sameFile && ! spliceChanged && ! old->second.needsFeatures && ! old->second.staleStyles)
+            {
                 newCache[path] = old->second;
+            }
             else   // l'empreinte d'un fichier inchange est reprise telle quelle (seuls les tags Splice ont pu changer)
+            {
+                changed = true;
                 newCache[path] = { item.modified, analyse (item.file, item.root, splice,
                                                            sameFile && ! old->second.needsFeatures ? &old->second.entry : nullptr) };
+            }
 
             progress = (float) (i + 1) / (float) items.size();
         }
 
+        changed = changed || newCache.size() != oldCache.size();
         {
             const juce::ScopedLock sl (lock);
             cache = std::move (newCache);
@@ -345,7 +399,8 @@ namespace dovaky
         }
 
         rebuildIndex();
-        saveCache();
+        if (changed || ! getCacheFile().existsAsFile())   // rien de neuf : les autres plugins n'ont pas a tout relire
+            saveCache();
         progress = 1.0f;
         scanning = false;
         sendChangeMessage();
@@ -488,6 +543,8 @@ namespace dovaky
             auto e = cached.entry;
             applyPackStyles (e);
             packHasStyle[e.pack] = packHasStyle[e.pack] || ! e.styles.isEmpty();
+            e.fx = e.category == catFx || isFxInContext (e.category, path, e.tags);
+            e.fxTypes = e.fx ? fxTypesFor (path, e.tags) | (e.category == catVocal ? fxTypeBit (fxVoice) : e.category == cat808 ? fxTypeBit (fxSub) : 0) : 0;
 
             if (e.loop)
                 s.loops++;
@@ -595,9 +652,7 @@ namespace dovaky
         const juce::ScopedLock sl (lock);
         for (auto& e : entries)
         {
-            if (e.category != catFx)
-                continue;
-            if (fxType >= 0 && fxTypeFor (e.file.getFullPathName(), e.tags) != fxType)
+            if (! e.fx || ! hasFxType (e.fxTypes, fxType))
                 continue;
             if ((minSeconds > 0.0 && e.seconds < minSeconds) || (maxSeconds > 0.0 && e.seconds > maxSeconds))
                 continue;
@@ -623,12 +678,12 @@ namespace dovaky
         return result;
     }
 
-    int SampleDatabase::getFxType (const juce::File& file) const
+    int SampleDatabase::getFxTypes (const juce::File& file) const
     {
         const juce::ScopedLock sl (lock);
         if (auto it = indexByPath.find (file.getFullPathName()); it != indexByPath.end())
-            return fxTypeFor (file.getFullPathName(), entries[it->second].tags);
-        return -1;
+            return entries[it->second].fxTypes;
+        return 0;
     }
 
     juce::Array<juce::File> SampleDatabase::getSimilar (const juce::File& reference, const juce::Array<juce::File>& candidates,
@@ -682,7 +737,7 @@ namespace dovaky
             const juce::ScopedLock sl (lock);
             for (auto& e : entries)
             {
-                if (e.category != catFx || (fxType >= 0 && fxTypeFor (e.file.getFullPathName(), e.tags) != fxType))
+                if (! e.fx || ! hasFxType (e.fxTypes, fxType))
                     continue;
                 juce::StringArray families;
                 for (auto& s : e.styles)
@@ -804,7 +859,7 @@ namespace dovaky
     }
 
     //==============================================================================
-    void SampleDatabase::saveCache() const
+    void SampleDatabase::saveCache()
     {
         juce::Array<juce::var> files;
         juce::String stamp;
@@ -850,6 +905,7 @@ namespace dovaky
         const auto tmp = file.getSiblingFile ("library.json.tmp");
         if (tmp.replaceWithText (juce::JSON::toString (juce::var (root), true)))
             tmp.moveFileTo (file);
+        cacheFileTime = file.getLastModificationTime();
     }
 
     void SampleDatabase::reloadFromCache()
@@ -865,9 +921,10 @@ namespace dovaky
 
     void SampleDatabase::loadCache()
     {
-        const auto json = juce::JSON::parse (dataDirectory.getChildFile ("library.json"));
+        cacheFileTime = getCacheFile().getLastModificationTime();
+        const auto json = juce::JSON::parse (getCacheFile());
         const int version = (int) json.getProperty ("version", 0);
-        if (version != cacheVersion && version != 6 && version != 7 && version != 8)
+        if (version < 6 || version > cacheVersion)
             return;   // versions 6 et 7 : reprises ; le prochain scan refait les styles (et l'empreinte pour la 6)
 
         const juce::ScopedLock sl (lock);
@@ -893,8 +950,8 @@ namespace dovaky
                     for (auto& x : *fa)
                         c.entry.features.push_back ((float) (double) x);
                 c.needsFeatures = version < 7 && c.entry.category >= 0;
-                // < 9 : tout est reclasse (nouveaux mots FX, FX plus longs acceptes), l'empreinte est reprise
-                c.staleStyles = (version < 8 && c.entry.category >= 0) || version < 9;
+                // < 10 : tout est reclasse (nouveaux mots FX, FX plus longs acceptes), l'empreinte est reprise
+                c.staleStyles = version < 10;
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }

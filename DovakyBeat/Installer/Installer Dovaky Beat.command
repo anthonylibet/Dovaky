@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installe Dovaky Beat sur macOS : plugins VST3 + AU (Dovaky Beat et Dovaky Sampler), et script Ableton (création des pistes).
+# Installe Dovaky Beat sur macOS : plugins VST3 + AU (Dovaky Beat, Dovaky Sampler et Dovaky FX), et script Ableton (création des pistes).
 # Double-clic dans le Finder, ou dans le Terminal : bash "Installer Dovaky Beat.command"
 # Option : bash "Installer Dovaky Beat.command" "/chemin/vers/User Library"
 
@@ -9,6 +9,8 @@ VST3_SRC="$HERE/Dovaky Beat.vst3"
 AU_SRC="$HERE/Dovaky Beat.component"
 SAMPLER_VST3_SRC="$HERE/Dovaky Sampler.vst3"
 SAMPLER_AU_SRC="$HERE/Dovaky Sampler.component"
+FX_VST3_SRC="$HERE/Dovaky FX.vst3"
+FX_AU_SRC="$HERE/Dovaky FX.component"
 SCRIPT_SRC="$HERE/Script Ableton/DovakyBeat"
 
 VST3_DIR="$HOME/Library/Audio/Plug-Ins/VST3"
@@ -61,9 +63,11 @@ install_bundle() {   # $1 = source, $2 = dossier de destination
 echo "Plugins :"
 install_bundle "$VST3_SRC" "$VST3_DIR"
 [ -d "$SAMPLER_VST3_SRC" ] && install_bundle "$SAMPLER_VST3_SRC" "$VST3_DIR"
-if [ -d "$AU_SRC" ] || [ -d "$SAMPLER_AU_SRC" ]; then
+[ -d "$FX_VST3_SRC" ] && install_bundle "$FX_VST3_SRC" "$VST3_DIR"
+if [ -d "$AU_SRC" ] || [ -d "$SAMPLER_AU_SRC" ] || [ -d "$FX_AU_SRC" ]; then
     [ -d "$AU_SRC" ] && install_bundle "$AU_SRC" "$AU_DIR"
     [ -d "$SAMPLER_AU_SRC" ] && install_bundle "$SAMPLER_AU_SRC" "$AU_DIR"
+    [ -d "$FX_AU_SRC" ] && install_bundle "$FX_AU_SRC" "$AU_DIR"
     # Force macOS à relire la liste des plugins AU
     killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
 fi
@@ -87,7 +91,7 @@ fi
 cat <<'TXT'
 Installation terminée. Dans Ableton Live :
   1. Réglages → Plug-ins : active « Utiliser les dossiers système VST3 » (et Audio Units),
-     puis clique « Rescanner ». Dovaky Beat et Dovaky Sampler apparaissent dans Plug-ins → Dovaky.
+     puis clique « Rescanner ». Dovaky Beat, Dovaky Sampler et Dovaky FX apparaissent dans Plug-ins → Dovaky.
   2. Réglages → Link, Tempo & MIDI : dans une case « Control Surface » libre, choisis
      « DovakyBeat » (Entrée et Sortie : Aucun).
   3. Mets Dovaky Beat sur une piste MIDI, ouvre « Bibliothèque » pour vérifier que ton

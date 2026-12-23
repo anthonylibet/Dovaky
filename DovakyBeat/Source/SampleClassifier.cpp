@@ -102,7 +102,8 @@ namespace dovaky
             if (has (t, { "fx", "sfx", "riser", "risers", "impact", "impacts", "sweep", "sweeps", "uplifter", "uplifters",
                           "downlifter", "downlifters", "downer", "downers", "whoosh", "whooshes", "noise", "reverse", "rev",
                           "transition", "transitions", "rise", "boom", "booms", "subdrop", "subdrops", "swell", "swells",
-                          "upsweep", "downsweep", "explosion" })
+                          "upsweep", "downsweep", "explosion", "effect", "effects", "swoosh", "swooshes", "swish", "laser",
+                          "lasers", "siren", "sirens", "glitch", "glitches", "stutter" })
                 || (has (t, { "sub" }) && has (t, { "drop", "drops" })))                   return catFx;
             if (has (t, { "vox", "vocal", "vocals", "chant", "chants", "shout", "shouts", "adlib", "adlibs", "voice" })) return catVocal;
             // Basse : pas quand "bass" fait partie d'un nom de style (Future Bass, Bass House, Drum & Bass...)
@@ -298,6 +299,33 @@ namespace dovaky
             return -1;
         }
 
+        bool hasFxWord (const juce::StringArray& t) { return has (t, { "fx", "sfx", "effect", "effects" }); }
+
+        /** Tous les types de FX que disent des mots (masque). */
+        int fxTypesFromTokens (const juce::StringArray& t)
+        {
+            int mask = fxTypeBit (fxTypeFromTokens (t));
+            if (has (t, { "impact", "impacts", "boom", "booms", "slam", "slams", "subdrop", "subdrops" }))
+                mask |= fxTypeBit (fxImpact);      // "Downlifter_Impact" : les deux
+            if (has (t, { "riser", "risers", "uplifter", "uplifters" }))
+                mask |= fxTypeBit (fxRiser);
+            if (has (t, { "sub", "subs", "subby", "subdrop", "subdrops", "subboom" }))
+                mask |= fxTypeBit (fxSub);
+            if (has (t, { "transition", "transitions", "whoosh", "whooshes", "swoosh", "swooshes", "swish", "sweep", "sweeps",
+                          "upsweep", "downsweep", "reverse", "reversed", "rev" }))
+                mask |= fxTypeBit (fxTransition);
+            if (has (t, { "synth", "synths", "laser", "lasers", "zap", "zaps", "siren", "sirens", "arp", "arps", "glitch",
+                          "glitches", "robot", "scifi" })
+                || (has (t, { "sci" }) && has (t, { "fi" })))
+                mask |= fxTypeBit (fxSynth);
+            if (has (t, { "vox", "vocal", "vocals", "voice", "voices", "chant", "chants", "shout", "shouts", "adlib", "adlibs",
+                          "scream", "screams", "whisper", "whispers", "breath", "breaths", "choir", "speech" }))
+                mask |= fxTypeBit (fxVoice);
+            if (has (t, { "noise", "noises", "whitenoise", "static", "hiss", "crackle", "crackles" }))
+                mask |= fxTypeBit (fxNoise);
+            return mask;
+        }
+
         int classifyLoopTokens (juce::StringArray t)
         {
             for (auto* w : { "loop", "loops", "bpm" })
@@ -317,21 +345,39 @@ namespace dovaky
         }
     }
 
-    int fxTypeFor (const juce::String& path, const juce::StringArray& tags)
+    int fxTypesFor (const juce::String& path, const juce::StringArray& tags)
     {
+        constexpr int shapes = (1 << fxRiser) | (1 << fxDownlifter) | (1 << fxImpact);
         const auto parts = pathParts (path);
-        if (! parts.isEmpty())
-            if (const int t = fxTypeFromTokens (tokens (parts[parts.size() - 1].upToLastOccurrenceOf (".", false, false))); t >= 0)
-                return t;
+        const int fromName = parts.isEmpty() ? 0 : fxTypesFromTokens (tokens (parts[parts.size() - 1].upToLastOccurrenceOf (".", false, false)));
         juce::StringArray t;
         for (auto& tag : tags)
             t.addArray (tokens (tag));
-        if (const int fromTags = fxTypeFromTokens (t); fromTags >= 0)
-            return fromTags;
-        for (int i = parts.size() - 2; i >= juce::jmax (0, parts.size() - 4); --i)
-            if (const int fromFolder = fxTypeFromTokens (tokens (parts[i])); fromFolder >= 0)
-                return fromFolder;
-        return -1;
+        const int fromTags = fxTypesFromTokens (t);
+
+        // Riser / downlifter / impact : le nom d'abord (plus sur que les tags) ; le reste s'ajoute
+        int mask = (fromName | fromTags) & ~shapes;
+        mask |= (fromName & shapes) != 0 ? fromName & shapes : fromTags & shapes;
+        if (parts.size() >= 2)   // dossier "Vocal FX", "Synth FX" : le type s'ajoute
+            if (const auto folder = tokens (parts[parts.size() - 2]); hasFxWord (folder))
+                mask |= fxTypesFromTokens (folder) & (fxTypeBit (fxSynth) | fxTypeBit (fxVoice) | fxTypeBit (fxSub) | fxTypeBit (fxNoise));
+        for (int i = parts.size() - 2; mask == 0 && i >= juce::jmax (0, parts.size() - 4); --i)
+            mask = fxTypesFromTokens (tokens (parts[i]));
+        return mask;
+    }
+
+    bool isFxInContext (int category, const juce::String& path, const juce::StringArray& tags)
+    {
+        if (category != catVocal && category != cat808 && category != catBass)
+            return false;
+        const auto parts = pathParts (path);
+        for (int i = parts.size() - 1; i >= juce::jmax (0, parts.size() - 2); --i)
+            if (hasFxWord (tokens (parts[i])))
+                return true;
+        for (auto& tag : tags)
+            if (hasFxWord (tokens (tag)))
+                return true;
+        return false;
     }
 
     int classifyLoopPath (const juce::String& path)
@@ -343,7 +389,7 @@ namespace dovaky
         if (fxTypeFromTokens (nameTokens) >= 0)
             return catFx;   // "Synth Riser 128 BPM" : un FX, pas une boucle melodique
         if (isMelodic (nameTokens))
-            return -1;
+            return hasFxWord (nameTokens) ? catFx : -1;   // "Synth_FX_Loop"
         const auto fromName = classifyLoopTokens (nameTokens);
         for (int i = parts.size() - 2; i >= juce::jmax (0, parts.size() - 4); --i)
         {
@@ -367,7 +413,7 @@ namespace dovaky
         const auto parts = pathParts (path);
         const auto nameTokens = parts.isEmpty() ? juce::StringArray()
                                                 : tokens (parts[parts.size() - 1].upToLastOccurrenceOf (".", false, false));
-        if (fxTypeFromTokens (nameTokens) >= 0)
+        if (fxTypeFromTokens (nameTokens) >= 0 || (isMelodic (nameTokens) && hasFxWord (nameTokens)))
             return catFx;
         if (const auto fromName = classifyLoopTokens (nameTokens); fromName >= 0 && ! isMelodic (nameTokens))
             return fromName;

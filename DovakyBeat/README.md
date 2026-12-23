@@ -4,7 +4,8 @@ Plugin VST3 / AU pour poser un beat vite : **7 pistes** (kick, clap, hat par dé
 libres), des sons de ta bibliothèque Splice triés et tagués automatiquement, un séquenceur qui boucle
 sur 1, 2 ou 4 mesures calé sur le tempo du projet, puis **un bouton qui crée les pistes dans Ableton** (un Simpler avec le
 sample + un clip MIDI de la longueur de la boucle sur chaque piste). Avec lui, **Dovaky Sampler** : une piste
-de Dovaky Beat sous forme d'instrument, qui peut remplacer le Simpler à l'export.
+de Dovaky Beat sous forme d'instrument, qui peut remplacer le Simpler à l'export, et **Dovaky FX** : les risers,
+downlifters, impacts et autres FX de ta bibliothèque, calés sur le morceau.
 
 ![Interface](docs/interface.png)
 
@@ -18,7 +19,7 @@ si ton hôte garde l'ancienne taille, ferme et rouvre la fenêtre du plugin.
   ▶ (écouter), le **type** (menu), la **forme d'onde** du son, ◀ ▶ 🎲, ☆ (favori), ★≡ (favoris seulement),
   le **cadenas** (Random kit garde ce son), la grille de 16 pas (chiffres des temps au-dessus), **VOL**, **M** et **S**.
   En haut : **KIT** (sons récents, style de toutes les pistes, Random kit), **KEY**, la roue des **Settings** ; puis
-  **1 bar / 2 bars / 4 bars**, les mesures, Copy to all, Clear, Swing et FX.
+  **1 bar / 2 bars / 4 bars**, les mesures, Copy to all, Clear et Swing.
 - **Clic sur la forme d'onde** : le **panneau du son** s'ouvre au centre de la fenêtre (un Dovaky Sampler simplifié,
   limité à ce que le Simpler sait refaire), aux couleurs de la piste. **Glisser** la forme d'onde dépose le sample
   d'origine dans Ableton. Un clic à côté, ✕ ou Échap ferme le panneau.
@@ -66,7 +67,7 @@ dans le panneau du son.
 | **Sons récents** | Le menu en haut, à gauche de **Random kit** : **All sounds**, **Last 7 days**, **Last 30 days**, **Last 6 months**. ◀ ▶ et 🎲 ne proposent alors que les sons **téléchargés** pendant cette période (s'il n'y en a aucun pour une piste, tous ses sons). La date vient de la base de l'app Splice (`sounds.db`) ; pour un son hors Splice, c'est la date de création du fichier. |
 | **Sons similaires** | Le bouton **≈** (après le dé) : le son en cours devient la **référence**, et ◀ ▶ parcourent les **40 sons qui lui ressemblent le plus**, du plus proche au plus éloigné (le compteur affiche « 1 / 41 » sur la référence) ; 🎲 tire parmi les 12 plus proches. La ressemblance est calculée à l'analyse de la bibliothèque, à partir du début de chaque son (1 s, 2 s pour une boucle) : **timbre** (énergie de 9 bandes d'une octave, de 60 Hz à 16 kHz), part de **bruit**, **attaque**, longueur de la **queue** et durée. Le style, le filtre, le pack et la période s'appliquent toujours. Un nouveau clic sur ≈ coupe le mode ; il se coupe aussi quand tu changes le type de la piste ou passes de SHOT à LOOP. |
 | **Mute / Solo** | Tout à droite de chaque piste : **M** coupe la piste, **S** la met en solo (seules les pistes en solo jouent). Le solo sert à écouter : l'export vers Ableton l'ignore (seul le mute compte). |
-| **FX (riser, downlifter, impact)** | Le bouton **FX** (à droite de la ligne du séquenceur) ouvre un panneau avec **six emplacements, deux par type** : **Riser 1 et 2**, **Downlifter 1 et 2**, **Impact 1 et 2**. Chacun prend un son FX de ta bibliothèque (◀ ▶ du plus récent au plus ancien, 🎲 au hasard), a un bouton **ON / OFF**, son **style** (le même panneau de styles que les pistes, avec le nombre de FX de chaque style ; à la fermeture un nouveau FX est tiré dans ce style) et un **potard de volume** rond (−30 à +6 dB). **▶ écoute** le FX et se transforme en **■ stop** pendant l'écoute : un clic l'arrête. **Glisse le nom du FX** dans Ableton (ou ailleurs) pour y déposer le sample d'origine. Les FX jouent **avec le beat, quand l'hôte joue** (barre d'espace) : l'**impact** et le **downlifter** commencent sur le pas choisi (le 1er temps par défaut), le **riser se termine pile** sur le pas choisi (il commence avant, quitte à démarrer dans la répétition précédente). La **frise** de chaque emplacement montre le FX sur la grille et la tête de lecture : un clic choisit le pas (aimanté au temps, **Shift** = au 1/16). Le motif est répété autant de fois qu'il faut pour contenir le son (cycle de 1, 2, 4, 8… fois la longueur du motif) : un riser de 8 mesures sur un motif d'1 mesure arrive une fois toutes les 8 mesures. Le texte sous la frise le résume (« Lands on bar 1, beat 1 · 8 bars long · once every 8 bars »). Pour le riser et le downlifter, le menu de **durée** (*Any length*, ≈ 1, 2, 4, 8 ou 16 mesures, au tempo du projet) ne propose que les sons de cette longueur. Exemple : Riser 1 en Techno ≈ 2 bars qui arrive sur le 1er temps, Riser 2 de 8 mesures, Impact 1 sur le 1er temps et Impact 2 sur le 3e. Un son est reconnu d'après son nom, ses tags Splice ou son dossier : *riser*, *uplifter*, *build up*, *swell* → riser ; *downlifter*, *downer*, *down sweep* → downlifter ; *impact*, *boom*, *sub drop*, *slam* → impact. Un projet enregistré avec l'ancien panneau (un emplacement par type) retrouve ses FX dans les emplacements 1. Les FX ne partent pas encore vers Ableton à l'export : glisse leur nom. |
+| **FX (risers, impacts…)** | Ils ont leur propre plugin : [**Dovaky FX**](#dovaky-fx). Les FX enregistrés dans un ancien projet Dovaky Beat ne jouent plus : ils sont à remettre dans Dovaky FX. |
 | **Styles et tags** | Sous chaque piste, le menu **style** limite le hasard et ◀ ▶ aux sons de ce style. En haut, le sélecteur **de toutes les pistes** (à gauche de Random kit) ouvre le même panneau, avec les sons de tous les types : le style choisi s'applique à **chaque piste** (une piste sans aucun son de ce style garde sa famille, sinon *All styles*), puis **Done** tire un nouveau kit dans ce style (**↶** rend le kit d'avant). Il affiche *Mixed styles* quand les pistes ont des styles différents. Un clic ouvre un **grand panneau** : une **carte par famille** sur 3 colonnes, avec le nombre de sons de chaque style pour le type de la piste. **Tu peux choisir plusieurs styles** : chaque clic sur un **style** l'ajoute ou l'enlève, et un clic sur le **titre d'une carte** ajoute ou enlève toute la famille ; la piste prend alors les sons de **l'un ou l'autre** des styles choisis (OU). Exemple : Tech House + Techno + Afro House. **All styles** en haut à droite efface le choix, **Done** (ou un clic à côté) ferme le panneau et tire un nouveau son dans les styles choisis. Les styles choisis sont surlignés à la couleur de la piste. Sur la piste, le sélecteur affiche seulement les noms (« Tech House, Techno », « Tech House, Techno +2 » au-delà de deux), sans les nombres de sons, qui restent dans le panneau. ![Panneau des styles](docs/styles.png) Les styles sont **rangés comme sur Splice** (splice.com/sounds/genres), avec les mêmes familles et les mêmes noms : **HIP HOP / R&B** (Trap, Drill, Boom Bap, Lo-Fi Hip Hop, Reggaeton, Dancehall, Future Bass…), **HOUSE / TECHNO** (Tech House, Deep House, Afro House, Amapiano, Nu Disco, UK Garage, Melodic Techno, Hardstyle…), **POP / EDM** (Pop, EDM, Afropop & Afrobeats, Trance, Psytrance, Future House, Tropical House…), **BASS MUSIC** (Drum and Bass, Jungle, Dubstep, Breakbeat, Grime…), **ELECTRONIC** (Downtempo, Ambient, Synthwave, IDM, Trip Hop, Footwork…), **LIVE SOUNDS** (Rock, Jazz, Funk, Indie Dance, Afrobeat…), **GLOBAL** (African, Brazilian, Latin American…), **CINEMATIC / FX** et **OTHER**. Deux styles absents de Splice sont rangés au plus proche : Hardcore avec Hardstyle (House / Techno), Electro House avec Future House (Pop / EDM). Un projet enregistré avec les anciennes familles passe automatiquement aux nouvelles. Quand tu changes le type d'une piste (ou passes de SHOT à LOOP), le style est gardé s'il existe des sons de ce style, sinon sa famille, sinon *All styles*. Le bouton **entonnoir** ouvre une petite fenêtre de **filtre** : des tags ou des mots (`punchy`, `909`, `acoustic`, un nom de pack…) ; Entrée tire un son au hasard. L'entonnoir s'allume quand un filtre est actif. Exemple : piste Kick + style *techno* + filtre `punchy` → 🎲 tire un kick techno punchy. |
 | **Accorder sur la tonalité** | En haut, **KEY** : **Auto (Ableton)** lit la tonalité réglée dans Live (sélecteur de gamme, Live 11 et plus, avec le script DovakyBeat installé), ou choisis-la toi-même (C majeur … B mineur). Sur les pistes **Kick, 808, Tom, Bass et Vocal**, le bouton **croche** (♪, à côté du compteur) accorde le son : la note du kick / 808 / tom / basse va sur la **tonique** ; une voix est transposée de sa tonalité vers celle du projet (ou, si sa tonalité est inconnue, sa note va sur la note de la gamme la plus proche). La note du son vient de Splice ou du nom du fichier (`Vox_Am_120`, `808 - F#`…), sinon elle est **détectée** à l'écoute. Le décalage reste petit (moins d'une demi-octave) et corrige aussi les quelques cents d'écart ; le bouton PITCH s'ajoute par-dessus (ex. +12 pour une octave). Survole la croche pour voir la note trouvée et le décalage. À l'export, le sample est écrit déjà accordé (`… (accordé).wav`). |
 | **Bibliothèque** | **Settings → Manage the library…** : le plugin analyse tes dossiers (Splice par défaut), garde les **one-shots de batterie** et, pour le mode loop, les **boucles** non mélodiques (jusqu'à 40 s), les range par catégorie et garde le résultat dans une base locale (rescan automatique toutes les 30 s, seuls les nouveaux fichiers sont analysés). Voir plus bas d'où viennent les tags. |
@@ -76,7 +77,7 @@ dans le panneau du son.
 | **Couleurs des types** | **Settings → Edit colours…** (la section montre la couleur de chaque type) : choisis la couleur de chaque type de son (exemple : Kick et Snare en rouge). Clique un type à gauche, choisis la couleur à droite (palette, nuancier ou code hexadécimal) ; la piste, sa grille, ses potards, sa forme d'onde et l'éditeur de forme prennent la couleur, et elle part dans Ableton à l'export. **Reset all** revient aux couleurs d'origine. Le choix est gardé pour tous les projets. ![Couleurs](docs/couleurs.png) |
 | **Export** | **Send to Ableton** écrit dans `Documents/Dovaky Beat/Exports/Beat <date> - <tempo> BPM/` : les samples, un `.mid` et une boucle audio de la longueur de la boucle **pour chaque piste qui a des notes** (les pistes vides ou mutées sont ignorées). Puis le script Ableton crée les pistes. À côté du bouton, **« ● Ableton connected »** indique que le script tourne dans Live (sinon « No Ableton script »). **Settings → Open the export folder** ouvre le dossier du dernier export. |
 | **Settings** | Le bouton **Settings** (en haut à droite ; la roue dentée en vue compacte) ouvre un **panneau** à droite de la fenêtre, en sections (sur deux colonnes si la fenêtre est basse) : **View** (Compact / Classic), **Sample library** (nombre de one-shots, de boucles et de packs, dossiers surveillés, état de la base Splice, **Manage the library…**), **Loudness** (normalisation ON / OFF), **Track colours** (aperçu des couleurs, **Edit colours…**), **Favourites** (nombre de favoris de cette instance, **Clear the favourites**), **Ableton** (script connecté ou non et comment l'installer, dossier des exports, **Open the export folder**). Un clic à côté du panneau ou sur ✕ le ferme. ![Settings](docs/settings.png) |
-| **Annuler / rétablir** | Les flèches **↶ ↷** (en haut, à gauche de Settings) annulent et rétablissent les changements : pas de la grille, sons (◀ ▶ 🎲, Random kit, fichier glissé), types, styles, modes, formes, volumes, FX… Un geste à la souris (un potard tourné, des pas peints d'un trait) compte pour un seul pas. Les liens avec Ableton et les favoris ne sont pas concernés. **Ctrl/Cmd+Z** et **Ctrl/Cmd+Maj+Z** font de même quand la fenêtre du plugin a le clavier. Jusqu'à 40 pas, pour la session en cours. |
+| **Annuler / rétablir** | Les flèches **↶ ↷** (en haut, à gauche de Settings) annulent et rétablissent les changements : pas de la grille, sons (◀ ▶ 🎲, Random kit, fichier glissé), types, styles, modes, formes, volumes… Un geste à la souris (un potard tourné, des pas peints d'un trait) compte pour un seul pas. Les liens avec Ableton et les favoris ne sont pas concernés. **Ctrl/Cmd+Z** et **Ctrl/Cmd+Maj+Z** font de même quand la fenêtre du plugin a le clavier. Jusqu'à 40 pas, pour la session en cours. |
 | **Pistes liées** | Après un premier export, chaque piste du plugin reste **liée** à sa piste Ableton. Au prochain clic sur **Send to Ableton**, le plugin demande : **Update** (le script retrouve les pistes, remplace le sample, le clip et les niveaux sur place, et renomme la piste si la catégorie a changé), **New tracks** ou **Cancel**. Le bouton **Unlink** casse le lien : le prochain export crée de nouvelles pistes. Si une piste liée a été supprimée dans Live, elle est recréée. |
 
 ## D'où viennent les catégories, tags et styles
@@ -111,8 +112,6 @@ Pour chaque son, dans cet ordre :
 
 ![Éditeur de forme](docs/forme.png)
 
-![Panneau FX](docs/fx.png)
-
 ## Installation
 
 ### Le plus simple : le script d'installation
@@ -128,7 +127,7 @@ Pour chaque son, dans cet ordre :
      protégé votre ordinateur », clique *Informations complémentaires* → *Exécuter quand même*.
      Windows demande ensuite l'autorisation d'écrire dans `C:\Program Files\Common Files\VST3`.
 
-L'installeur copie les plugins **Dovaky Beat** et **Dovaky Sampler** (VST3, et AU sur Mac) au bon endroit, retire la quarantaine macOS, et
+L'installeur copie les plugins **Dovaky Beat**, **Dovaky Sampler** et **Dovaky FX** (VST3, et AU sur Mac) au bon endroit, retire la quarantaine macOS, et
 installe le script Ableton dans `Remote Scripts` de ta User Library (il retrouve son emplacement dans
 les réglages de Live). Il suffit ensuite de faire les réglages dans Live décrits à l'étape 2 ci-dessous
 (*Rescanner* les plug-ins, choisir la Control Surface **DovakyBeat**). Pour mettre à jour : relancer
@@ -148,7 +147,7 @@ version **Windows** se compile sur demande (*Actions* → « Dovaky Beat (VST3 /
   Le plugin n'est pas notarisé par Apple : si macOS le bloque, lancer une fois dans le Terminal :
   `xattr -cr ~/Library/Audio/Plug-Ins/VST3/"Dovaky Beat.vst3" ~/Library/Audio/Plug-Ins/Components/"Dovaky Beat.component"`
 - **Windows** : copier `Dovaky Beat.vst3` dans `C:\Program Files\Common Files\VST3\`.
-- Même chose pour **Dovaky Sampler** (`Dovaky Sampler.vst3`, et `Dovaky Sampler.component` sur Mac).
+- Même chose pour **Dovaky Sampler** (`Dovaky Sampler.vst3`, et `Dovaky Sampler.component` sur Mac) et **Dovaky FX** (`Dovaky FX.vst3`, `Dovaky FX.component`).
 
 Dans Ableton : *Préférences → Plug-ins* → activer les VST3 (et AU sur Mac) → *Rescanner*.
 Le plugin apparaît dans *Plug-ins → Dovaky*.
@@ -220,6 +219,26 @@ mettre dans l'Arrangement, lance la scène avec l'enregistrement Arrangement act
 les effets ajoutés restent neutres (filtre tout en bas, reverb à 0 %) ; un nouveau build-up réutilise
 les mêmes effets (« Dovaky Filtre », « Dovaky Reverb »). Les effets s'ajoutent tout seuls à partir
 de Live 12.1, et par le navigateur sur les versions plus anciennes.
+
+## Dovaky FX
+
+![Dovaky FX](docs/fx.png)
+
+Un **instrument** (VST3 / AU) à poser sur sa propre piste MIDI : **six pistes** de FX pris dans la même bibliothèque
+que Dovaky Beat, qui jouent quand Ableton joue. Un dossier ajouté dans l'un des plugins sert aux autres.
+
+| | |
+|---|---|
+| **Types** | Au départ : un **Riser**, un **Downlifter**, un **Impact**, et trois pistes sans type (**Any FX**). Les autres types : **Sub**, **Transition**, **Synth FX**, **Voice FX**, **Noise**. Un son peut avoir **plusieurs types** (*Riser White Noise* est un riser et un noise). Le type se lit dans le nom, les tags Splice et le dossier. Changer de type garde le son s'il est aussi de ce type, sinon en tire un autre. |
+| **Placer un son** | **Attrape la forme d'onde** et glisse-la. Un simple clic ne déplace rien. **GRID** (en haut à droite) : Off, 1/16, 1/8, 1/4 ou 1 bar ; **Maj** pendant le geste fait l'inverse (libre si la grille est allumée). Le triangle marque le repère : la **fin** d'un riser, le **début** des autres. |
+| **REPEAT EVERY** | Tous les combien de mesures les FX reviennent (1 à 32, 8 par défaut). Un son plus long double cette durée pour sa piste. |
+| **Style** | Un par piste (le même panneau de styles que Dovaky Beat), et **ALL TRACKS** en haut pour toutes les pistes d'un coup. |
+| **Durée mini / maxi** | Tire les deux ronds de la plage : *Any time*, *4 – 12 s*, *< 3 s*… par piste ou pour toutes. C'est la durée **entendue**, pitch compris. Double-clic : toutes les durées. |
+| **PITCH** | −24 à +24 demi-tons. Plus grave = plus long, plus aigu = plus court ; un riser arrive toujours au même endroit. |
+| **Le reste** | ◀ ▶ 🎲, ▶ écouter, **VOL**, ON / OFF, sons récents, **Normalize**, ↶ ↷. |
+
+**Glisser le nom** d'un son dans Ableton y dépose le sample d'origine, à sa hauteur d'origine : si la piste est transposée,
+l'infobulle du nom indique la valeur de Transpose à mettre sur le clip.
 
 ## Dovaky Sampler
 
@@ -464,6 +483,7 @@ JUCE 8 est téléchargé automatiquement. SQLite est celui du système (fourni p
 cmake -S DovakyBeat -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target DovakyBeat_VST3      # + DovakyBeat_AU sur Mac
 cmake --build build --config Release --target DovakySampler_VST3   # + DovakySampler_AU sur Mac
+cmake --build build --config Release --target DovakyFX_VST3        # + DovakyFX_AU sur Mac
 ```
 
 Tests :
@@ -495,11 +515,11 @@ Source/
   PluginEditor, LaneComponent, LibraryPanel, Look   interface (vue compacte ou classique)
   SoundPanel          vue compacte : panneau du son d'une piste (forme, recherche, longueur, Gate, instrument Ableton)
   ShapePanel          éditeur de forme (vue classique), forme d'onde à poignées et vignette des pistes
-  FxPanel             panneau FX : six emplacements (2 risers, 2 downlifters, 2 impacts), style, frise calée sur la grille
   TypeColours(Panel)  couleurs des types de son, réglables dans Settings
   Sampler/            plugin Dovaky Sampler : moteur (enveloppes libres, voix, filtre, bruit), parties tonale / bruit (STFT),
                       plugin (deux sons A / B, paramètres, choix du son, état avec les sons),
                       interface (enveloppes libres dessinées sur la courbe, forme d'onde haute définition)
+  Fx/                 plugin Dovaky FX : calage (FxTiming), moteur et état (FxProcessor), interface et frise (FxEditor)
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python

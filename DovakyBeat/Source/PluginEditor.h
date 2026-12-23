@@ -6,7 +6,6 @@
 #include "ShapePanel.h"
 #include "SoundPanel.h"
 #include "MidiEditor.h"
-#include "FxPanel.h"
 #include "TypeColoursPanel.h"
 #include "SettingsPanel.h"
 #include "Look.h"
@@ -45,8 +44,6 @@ namespace dovaky
         /** Ouvre l'editeur de forme du son d'une piste. */
         void openShapeEditor (int lane);
         void openMidiEditor (int lane);
-        /** Ouvre le panneau FX (riser, downlifter, impact). */
-        void openFxPanel();
         /** Settings > Track colours : couleur de chaque type de son. */
         void openTypeColours (int category = catKick);
         /** Ouvre le panneau Settings (bibliotheque, volume, couleurs, favoris, Ableton). */
@@ -74,7 +71,6 @@ namespace dovaky
         void updateLoopLength();
         void openAllStylePicker();
         void updateAllStyle();
-        void updateFxButton();
         void applyView();
         void resizedCompact();
         void resizedClassic();
@@ -102,7 +98,6 @@ namespace dovaky
 
         std::array<juce::TextButton, numBars> barButtons;
         juce::TextButton copyBarButton, clearButton;
-        juce::TextButton fxButton;
 
         juce::ComboBox recentBox;   // sons telecharges depuis : tous / 7 jours / 30 jours / 6 mois
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> recentAttachment;
@@ -128,7 +123,6 @@ namespace dovaky
         std::unique_ptr<ShapePanel> shapePanel;
         std::unique_ptr<SoundPanel> soundPanel;
         std::unique_ptr<MidiEditorPanel> midiPanel;
-        std::unique_ptr<FxPanel> fxPanel;
         std::unique_ptr<SettingsPanel> settingsPanel;
         int lastPlayStep = -2;
 

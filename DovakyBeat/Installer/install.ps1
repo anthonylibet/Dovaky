@@ -1,4 +1,4 @@
-﻿# Installe Dovaky Beat sur Windows : plugins VST3 (Dovaky Beat et Dovaky Sampler) et script Ableton (création des pistes).
+﻿# Installe Dovaky Beat sur Windows : plugins VST3 (Dovaky Beat, Dovaky Sampler et Dovaky FX) et script Ableton (création des pistes).
 # Lancer « Installer Dovaky Beat.bat » (double-clic).
 # Option : install.ps1 -UserLibrary "D:\Ableton\User Library"
 param([string]$UserLibrary = "")
@@ -58,6 +58,8 @@ $vst3Dir = Join-Path ${env:CommonProgramFiles} "VST3"
 $bundles = @($vst3Src)
 $samplerSrc = Join-Path $here "Dovaky Sampler.vst3"
 if (Test-Path -LiteralPath $samplerSrc) { $bundles += $samplerSrc }
+$fxSrc = Join-Path $here "Dovaky FX.vst3"
+if (Test-Path -LiteralPath $fxSrc) { $bundles += $fxSrc }
 Write-Host "Plugins :"
 
 function Installed-All {
@@ -120,7 +122,7 @@ if (Get-Process | Where-Object { $_.ProcessName -like "Ableton Live*" }) {
 }
 Write-Host "Installation terminée. Dans Ableton Live :" -ForegroundColor Cyan
 Write-Host "  1. Options → Préférences → Plug-ins : active « Utiliser les dossiers système VST3 »,"
-Write-Host "     puis clique « Rescanner ». Dovaky Beat et Dovaky Sampler apparaissent dans Plug-ins → Dovaky."
+Write-Host "     puis clique « Rescanner ». Dovaky Beat, Dovaky Sampler et Dovaky FX apparaissent dans Plug-ins → Dovaky."
 Write-Host "  2. Préférences → Link, Tempo & MIDI : dans une case « Control Surface » libre, choisis"
 Write-Host "     « DovakyBeat » (Entrée et Sortie : Aucun)."
 Write-Host "  3. Mets Dovaky Beat sur une piste MIDI, ouvre « Bibliothèque » pour vérifier que ton"

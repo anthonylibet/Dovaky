@@ -143,13 +143,7 @@ namespace dovaky
         currentSampleRate = sampleRate;
         for (auto& lane : lanes)
             lane.engine.reset();
-        for (auto& f : fx)
-        {
-            f.engine.reset();
-            f.lastCycle = std::numeric_limits<long long>::min();
-        }
         lastTriggeredStep = std::numeric_limits<long long>::min();
-        lastBlockEndPpq = -1.0;
         lastLaneBlockEndPpq = -1.0;
     }
 
@@ -406,175 +400,7 @@ namespace dovaky
         for (auto& lane : lanes)
             lane.engine.render (buffer, cursor, numSamples - cursor);
 
-        processFx (buffer, playing, ppq, bpm, anySolo);
-    }
-
-    void DovakyBeatProcessor::processFx (juce::AudioBuffer<float>& buffer, bool playing, double ppq, double bpm, bool muteAll)
-    {
-        const int numSamples = buffer.getNumSamples();
-        const bool normalize = normalizeParam->load() > 0.5f;
-        const int patternSteps = stepsForBars (getPatternBars());
-        const bool valid = playing && bpm > 0.0 && numSamples > 0;
-        const double samplesPerBeat = valid ? currentSampleRate * 60.0 / bpm : 1.0;
-        const double ppqEnd = ppq + numSamples / samplesPerBeat;
-        // Lecture qui demarre ou saut de la tete de lecture : un FX deja commence repart au bon endroit.
-        const bool jumped = valid && (lastBlockEndPpq < 0.0 || std::abs (ppq - lastBlockEndPpq) > 1.0e-3);
-        lastBlockEndPpq = valid ? ppqEnd : -1.0;
         playPpq = ppq;
-
-        for (int slot = 0; slot < numFxSlots; ++slot)
-        {
-            auto& f = fx[(size_t) slot];
-            const int type = fxSlotType (slot);
-            SampleData::Ptr sample;
-            {
-                const juce::SpinLock::ScopedLockType sl (f.lock);
-                sample = f.current;
-            }
-            float gain = decibelsToGain (f.volumeDb.load());
-            if (normalize && sample != nullptr)
-                gain *= std::pow (10.0f, sample->normalizeGainDb() / 20.0f);
-            const double increment = sample != nullptr ? sample->sampleRate / currentSampleRate : 1.0;
-
-            int cursor = 0;
-            if (f.stopRequest.exchange (false))
-            {
-                f.engine.release (currentSampleRate);   // bouton stop de l'ecoute
-                f.previewing = false;
-            }
-            if (f.previewRequest.exchange (false) && sample != nullptr)
-            {
-                f.engine.trigger (sample, increment, gain, currentSampleRate);
-                f.previewing = true;
-            }
-
-            const bool active = valid && f.enabled.load() && ! muteAll && sample != nullptr;
-            if (! active)
-            {
-                if (fxWasActive[(size_t) slot])
-                    f.engine.release (currentSampleRate);   // arret, FX coupe ou solo : fondu de 3 ms
-                f.lastCycle = std::numeric_limits<long long>::min();
-            }
-            else
-            {
-                const auto t = fxTiming (type, f.position.load(), sample->lengthSeconds() * bpm / 60.0, patternSteps);
-                const long long first = (long long) std::floor ((ppq - t.start) / t.cycle);
-                if (jumped || ! fxWasActive[(size_t) slot])
-                {
-                    const double phase = ppq - (first * t.cycle + t.start);   // [0, cycle)
-                    if (phase > 1.0e-6 && phase < t.length && f.lastCycle != first)
-                    {
-                        VoiceShape shape;
-                        shape.start = (int) (phase * 60.0 / bpm * sample->sampleRate);
-                        f.engine.trigger (sample, increment, gain, currentSampleRate, shape);
-                        f.lastCycle = first;
-                        f.previewing = false;
-                    }
-                }
-                for (long long c = first; c <= first + 1; ++c)
-                {
-                    const double at = c * t.cycle + t.start;
-                    if (at < ppq - 1.0e-9 || at >= ppqEnd || c == f.lastCycle)
-                        continue;
-                    const int offset = juce::jlimit (0, numSamples - 1, (int) std::round ((at - ppq) * samplesPerBeat));
-                    f.engine.render (buffer, cursor, offset - cursor);
-                    cursor = offset;
-                    f.engine.trigger (sample, increment, gain, currentSampleRate);
-                    f.lastCycle = c;
-                    f.previewing = false;
-                }
-            }
-            fxWasActive[(size_t) slot] = active;
-            f.engine.render (buffer, cursor, numSamples - cursor);
-            if (! f.engine.isPlaying())
-                f.previewing = false;
-        }
-    }
-
-    //== Section FX (thread message) ==============================================
-    SampleData::Ptr DovakyBeatProcessor::getFxSample (int slot) const
-    {
-        const juce::SpinLock::ScopedLockType sl (fx[(size_t) slot].lock);
-        return fx[(size_t) slot].current;
-    }
-
-    bool DovakyBeatProcessor::loadFx (int slot, const juce::File& file)
-    {
-        if (slot < 0 || slot >= numFxSlots)
-            return false;
-        auto data = SampleData::load (file, formats, 40.0);
-        if (data == nullptr)
-            return false;
-        pool.add (data);
-        auto& f = fx[(size_t) slot];
-        {
-            const juce::SpinLock::ScopedLockType sl (f.lock);
-            f.current = data;
-        }
-        const bool first = f.file == juce::File();
-        f.file = file;
-        if (first)
-            f.enabled = true;   // premier son choisi : l'emplacement s'allume
-        sendChangeMessage();
-        return true;
-    }
-
-    juce::Array<juce::File> DovakyBeatProcessor::fxCandidates (int slot, bool allTypes) const
-    {
-        double minSeconds = 0.0, maxSeconds = 0.0;
-        fxSecondsRange (fxLengthBarsForChoice (fx[(size_t) slot].lengthChoice), hostBpm.load(), minSeconds, maxSeconds);
-        const int type = allTypes ? -1 : fxSlotType (slot);
-        const auto& style = fx[(size_t) slot].style;
-        auto list = database->getFxFiles (type, style, minSeconds, maxSeconds, {}, getRecentCutoff());
-        if (list.isEmpty() && getRecentCutoff() > 0)   // aucun FX recent : tous
-            list = database->getFxFiles (type, style, minSeconds, maxSeconds);
-        return list;
-    }
-
-    void DovakyBeatProcessor::stepFx (int slot, int delta)
-    {
-        const auto list = fxCandidates (slot);
-        if (list.isEmpty())
-        {
-            setStatus (juce::String ("No ") + fxTypeName (fxSlotType (slot)) + " found with this length and style.");
-            return;
-        }
-        const int current = list.indexOf (fx[(size_t) slot].file);
-        const int next = current < 0 ? (delta >= 0 ? 0 : list.size() - 1)
-                                     : ((current + delta) % list.size() + list.size()) % list.size();
-        loadFx (slot, list[next]);
-    }
-
-    void DovakyBeatProcessor::randomFx (int slot)
-    {
-        const auto list = fxCandidates (slot);
-        if (list.isEmpty())
-        {
-            setStatus (juce::String ("No ") + fxTypeName (fxSlotType (slot)) + " found with this length and style.");
-            return;
-        }
-        const auto now = juce::Time::currentTimeMillis();
-        const auto dates = database->getAddedDates (list);
-        std::vector<double> weights (dates.size(), 1.0);
-        for (size_t i = 0; i < dates.size(); ++i)
-            weights[i] = recencyWeight (now, dates[i]);
-        for (int attempt = 0; attempt < 8; ++attempt)
-        {
-            int index = pickWeighted (weights, list.indexOf (fx[(size_t) slot].file), random);
-            if (index < 0)
-                index = random.nextInt (list.size());
-            if (loadFx (slot, list[index]))
-                return;
-            weights[(size_t) index] = 0.0;
-        }
-    }
-
-    FxTiming DovakyBeatProcessor::getFxTiming (int slot) const
-    {
-        const auto sample = getFxSample (slot);
-        const double bpm = juce::jmax (1.0, hostBpm.load());
-        return fxTiming (fxSlotType (slot), fx[(size_t) slot].position.load(), sample != nullptr ? sample->lengthSeconds() * bpm / 60.0 : 0.0,
-                         stepsForBars (getPatternBars()));
     }
 
     //==============================================================================
@@ -1557,20 +1383,6 @@ namespace dovaky
             e->setAttribute ("loopFile", lanes[(size_t) l].modeFiles[1].getFullPathName());
         }
 
-        for (int slot = 0; slot < numFxSlots; ++slot)
-        {
-            const auto& f = fx[(size_t) slot];
-            auto* e = root.createNewChildElement ("Fx");
-            e->setAttribute ("slot", slot);
-            e->setAttribute ("v", 2);   // 2 emplacements par type (v1 : un seul, numero = type)
-            e->setAttribute ("style", f.style);
-            e->setAttribute ("file", f.file.getFullPathName());
-            e->setAttribute ("enabled", f.enabled.load());
-            e->setAttribute ("volume", (double) f.volumeDb.load());
-            e->setAttribute ("position", f.position.load());
-            e->setAttribute ("length", f.lengthChoice);
-        }
-
         if (withLinksAndFavourites && favouriteList.count() > 0)
             root.createNewChildElement ("Favourites")->addTextElement (favouriteList.toString());   // propres a cette instance
         return xml;
@@ -1650,47 +1462,19 @@ namespace dovaky
             }
         }
 
-        std::array<juce::File, numFxSlots> fxFiles;
-        std::array<bool, numFxSlots> fxEnabled {};
-        for (auto* e : xml->getChildWithTagNameIterator ("Fx"))
-        {
-            int slot = e->getIntAttribute ("slot", -1);
-            if (e->getIntAttribute ("v", 1) < 2)
-                slot = slot >= 0 && slot < numFxTypes ? fxSlotFor (slot, 0) : -1;   // ancien projet : 1er emplacement du type
-            if (slot < 0 || slot >= numFxSlots)
-                continue;
-            auto& f = fx[(size_t) slot];
-            const auto path = e->getStringAttribute ("file");
-            fxFiles[(size_t) slot] = path.isNotEmpty() ? juce::File (path) : juce::File();
-            fxEnabled[(size_t) slot] = e->getBoolAttribute ("enabled");
-            f.volumeDb = (float) e->getDoubleAttribute ("volume", 0.0);
-            f.position = juce::jlimit (0, maxFxPositionSteps - 1, e->getIntAttribute ("position", 0));
-            f.lengthChoice = juce::jlimit (0, numFxLengthChoices - 1, e->getIntAttribute ("length", 0));
-            f.style = e->getStringAttribute ("style");
-        }
-
         // Annuler : les sons deja charges (meme fichier, meme mode) ne sont pas relus
         std::array<bool, numLanes> keep {};
-        std::array<bool, numFxSlots> keepFx {};
         if (undoing)
         {
             for (int l = 0; l < numLanes; ++l)
                 keep[(size_t) l] = files[l] == loadedFiles[(size_t) l] && wasLoop[(size_t) l] == lanes[(size_t) l].isLoop();
-            for (int slot = 0; slot < numFxSlots; ++slot)
-                keepFx[(size_t) slot] = fxFiles[(size_t) slot] == fx[(size_t) slot].file && getFxSample (slot) != nullptr;
         }
 
-        auto loadAll = [this, files, fxFiles, fxEnabled, keep, keepFx]
+        auto loadAll = [this, files, keep]
         {
             for (int l = 0; l < numLanes; ++l)
                 if (files[l] != juce::File() && ! keep[(size_t) l])
                     loadSample (l, files[l]);
-            for (int slot = 0; slot < numFxSlots; ++slot)
-            {
-                if (fxFiles[(size_t) slot] != juce::File() && ! keepFx[(size_t) slot])
-                    loadFx (slot, fxFiles[(size_t) slot]);
-                fx[(size_t) slot].enabled = fxEnabled[(size_t) slot];
-            }
             sendChangeMessage();
         };
 

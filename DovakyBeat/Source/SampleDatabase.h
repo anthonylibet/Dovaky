@@ -24,6 +24,8 @@ namespace dovaky
         float bpm = 0.0f;            // tempo d'origine d'une boucle
         juce::int64 added = 0;       // date de telechargement (Splice), sinon de creation du fichier (ms)
         std::vector<float> features; // empreinte sonore (SoundFeatures.h), vide si illisible
+        bool fx = false;             // propose par Dovaky FX ; fxTypes : ses types (masque, 0 = aucun). Deduits, pas enregistres.
+        int fxTypes = 0;
     };
 
     /** Statistiques affichees dans le panneau Bibliotheque. */
@@ -79,13 +81,13 @@ namespace dovaky
         juce::Array<juce::File> getFiles (int category, const juce::String& style = {}, const juce::String& filter = {},
                                           const juce::String& pack = {}, bool loops = false, juce::int64 addedAfter = 0) const;
 
-        /** FX (risers, downlifters, impacts) : fxType = FxType, -1 = tous les FX. Durée entre minSeconds et
-            maxSeconds (0 = sans limite), style, mots (tags / chemin) ; one-shots et boucles ; les plus recents d'abord. */
+        /** FX : fxType = FxType, -1 = tous les FX. Duree entre minSeconds et maxSeconds (0 = sans limite), style,
+            mots (tags / chemin) ; one-shots et boucles ; les plus recents d'abord. */
         juce::Array<juce::File> getFxFiles (int fxType, const juce::String& style = {}, double minSeconds = 0.0,
                                             double maxSeconds = 0.0, const juce::String& filter = {},
                                             juce::int64 addedAfter = 0) const;
-        /** Type de FX d'un son de la base (-1 : autre FX ou inconnu). */
-        int getFxType (const juce::File& file) const;
+        /** Types de FX d'un son de la base (masque ; 0 : autre FX ou inconnu). */
+        int getFxTypes (const juce::File& file) const;
 
         /** Sons les plus proches de "reference" (le plus proche d'abord, sans la reference), parmi "candidates". */
         juce::Array<juce::File> getSimilar (const juce::File& reference, const juce::Array<juce::File>& candidates,
@@ -126,8 +128,12 @@ namespace dovaky
     private:
         void run() override;
         void saveFolders();
+        void readFolders();
+        void readPackStyles();
+        /** Une autre instance (Dovaky Beat / Dovaky FX) a change les reglages ou la bibliotheque : on reprend les siens. */
+        void syncWithDisk();
         void loadCache();
-        void saveCache() const;
+        void saveCache();
         void rebuildIndex();
         SampleEntry analyse (const juce::File& file, const juce::File& root, const SpliceIndex& splice,
                              const SampleEntry* previous);
@@ -138,6 +144,7 @@ namespace dovaky
 
         juce::File dataDirectory;
         std::unique_ptr<juce::PropertiesFile> settings;
+        juce::StringPairArray settingsOnDisk;   // derniers reglages lus sur le disque (thread d'analyse)
 
         mutable juce::CriticalSection lock;
         juce::CriticalSection scanLock;   // une seule analyse a la fois (thread de fond / bouton / tests)
@@ -150,6 +157,7 @@ namespace dovaky
 
         std::map<juce::String, CacheEntry> cache;               // tous les fichiers vus (y compris non retenus)
         juce::String cacheSpliceStamp;
+        juce::Time cacheFileTime;                               // library.json : date de la derniere lecture / ecriture d'ici
         SpliceIndex spliceIndex;               // thread d'analyse uniquement
         juce::String loadedSpliceStamp, spliceLoadError;
         std::atomic<bool> scanning { false };

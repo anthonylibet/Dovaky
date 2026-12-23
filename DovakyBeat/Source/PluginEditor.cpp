@@ -97,10 +97,6 @@ namespace dovaky
         swingLabel.setColour (juce::Label::textColourId, colours::textDim);
         addAndMakeVisible (swingLabel);
 
-        fxButton.setTooltip ("Risers, downlifters and impacts played with the beat, snapped to the grid");
-        fxButton.onClick = [this] { openFxPanel(); };
-        addAndMakeVisible (fxButton);
-
         lengthBox.addItemList ({ "1 bar", "2 bars", "4 bars" }, 1);
         lengthBox.setTooltip ("Pattern length: the sequencer loops over 1, 2 or 4 bars, and the export has the same length");
         lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.apvts, "length", lengthBox);
@@ -301,31 +297,6 @@ namespace dovaky
         juce::CallOutBox::launchAsynchronously (std::move (panel), settingsButton.getBounds(), this);
     }
 
-    void DovakyBeatEditor::openFxPanel()
-    {
-        fxPanel = std::make_unique<FxPanel> (processor);
-        juce::Component::SafePointer<DovakyBeatEditor> safe (this);
-        fxPanel->onClose = [safe]
-        {
-            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->fxPanel.reset(); });
-        };
-        addAndMakeVisible (*fxPanel);
-        fxPanel->setBounds (getLocalBounds());
-    }
-
-    void DovakyBeatEditor::updateFxButton()
-    {
-        juce::StringArray on;
-        for (int s = 0; s < numFxSlots; ++s)
-            if (processor.isFxEnabled (s) && processor.getFxSample (s) != nullptr)
-                on.addIfNotAlreadyThere (fxTypeName (fxSlotType (s)));
-        const auto label = on.isEmpty() ? juce::String::fromUTF8 ("FX  (riser, impact\u2026)")
-                                         : juce::String::fromUTF8 ("FX  \u00b7  ") + on.joinIntoString (", ");
-        if (fxButton.getButtonText() != label)
-            fxButton.setButtonText (label);
-        fxButton.setColour (juce::TextButton::buttonColourId, on.isEmpty() ? colours::panelLight : colours::accent.withAlpha (0.35f));
-    }
-
     void DovakyBeatEditor::openShapeEditor (int lane)
     {
         shapePanel = std::make_unique<ShapePanel> (processor, lane);
@@ -411,7 +382,6 @@ namespace dovaky
         shapePanel.reset();
         soundPanel.reset();
         midiPanel.reset();
-        fxPanel.reset();
         settingsPanel.reset();
         setLookAndFeel (nullptr);
     }
@@ -436,7 +406,6 @@ namespace dovaky
             text = juce::String::fromUTF8 ("Build your beat, then click \u201cSend to Ableton\u201d.");
         status.setText (text, juce::dontSendNotification);
         updateAllStyle();
-        updateFxButton();
         if (soundPanel != nullptr)
             soundPanel->refresh();
     }
@@ -706,7 +675,7 @@ namespace dovaky
 
         for (juce::Component* panel : { (juce::Component*) libraryPanel.get(), (juce::Component*) shapePanel.get(),
                                         (juce::Component*) soundPanel.get(), (juce::Component*) midiPanel.get(),
-                                        (juce::Component*) fxPanel.get(), (juce::Component*) settingsPanel.get() })
+                                        (juce::Component*) settingsPanel.get() })
             if (panel != nullptr)
                 panel->setBounds (getLocalBounds());
     }
@@ -739,7 +708,7 @@ namespace dovaky
         header.removeFromRight (8);
         transport.setBounds (header);
 
-        // Ligne 2 : longueur, mesures, copier / effacer, swing | FX
+        // Ligne 2 : longueur, mesures, copier / effacer, swing
         r.removeFromTop (8);
         auto bars = r.removeFromTop (30);
         for (auto& b : lengthButtons)
@@ -757,7 +726,6 @@ namespace dovaky
         bars.removeFromLeft (20);
         swingLabel.setBounds (bars.removeFromLeft (44));
         swing.setBounds (bars.removeFromLeft (92).expanded (0, 3));
-        fxButton.setBounds (bars.removeFromRight (216));
 
         // Regle des temps (dessinee), puis les pistes
         r.removeFromTop (22);
@@ -836,7 +804,6 @@ namespace dovaky
         bars.removeFromLeft (24);
         swingLabel.setBounds (bars.removeFromLeft (44));
         swing.setBounds (bars.removeFromLeft (92).expanded (0, 4));
-        fxButton.setBounds (bars.removeFromRight (240));
 
         r.removeFromTop (12);
         auto footer = r.removeFromBottom (86);

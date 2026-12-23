@@ -20,9 +20,12 @@ namespace dovaky
     /** Categorie d'une boucle Splice : nom d'abord, puis tags. */
     int classifyLoop (const juce::String& path, const juce::StringArray& spliceTags);
 
-    /** Type d'un FX (FxType : riser, downlifter, impact) d'apres son nom, ses tags puis ses dossiers ;
-        -1 pour les autres FX (whoosh, sweep, transition...). */
-    int fxTypeFor (const juce::String& path, const juce::StringArray& tags);
+    /** Types d'un FX (masque, voir FxType) d'apres son nom, ses tags puis ses dossiers ; 0 si rien ne le dit.
+        "Vocal_Riser_01" : riser et voice fx. */
+    int fxTypesFor (const juce::String& path, const juce::StringArray& tags);
+    /** Un son range ailleurs (voix, 808, basse) mais donne comme FX par son nom, ses tags ou son dossier
+        ("Vocal FX/Vox_03.wav") : Dovaky FX le propose aussi. */
+    bool isFxInContext (int category, const juce::String& path, const juce::StringArray& tags);
 
     /** Tempo ecrit dans le nom ("124bpm", "_124_", "128 BPM"), 0 si absent. */
     double tempoFromFileName (const juce::String& fileName);
