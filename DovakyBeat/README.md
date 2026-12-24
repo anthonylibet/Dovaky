@@ -230,15 +230,21 @@ que Dovaky Beat, qui jouent quand Ableton joue. Un dossier ajouté dans l'un des
 | | |
 |---|---|
 | **Types** | Au départ : un **Riser**, un **Downlifter**, un **Impact**, et trois pistes sans type (**Any FX**). Les autres types : **Sub**, **Transition**, **Synth FX**, **Voice FX**, **Noise**. Un son peut avoir **plusieurs types** (*Riser White Noise* est un riser et un noise). Le type se lit dans le nom, les tags Splice et le dossier. Changer de type garde le son s'il est aussi de ce type, sinon en tire un autre. |
-| **Placer un son** | **Attrape la forme d'onde** et glisse-la. Un simple clic ne déplace rien. **GRID** (en bas à droite) : Off, 1/16, 1/8, 1/4 ou 1 bar ; **Maj** pendant le geste fait l'inverse (libre si la grille est allumée). Le triangle marque le repère : la **fin** d'un riser, le **début** des autres. |
+| **Placer un son** | **Attrape la forme d'onde** et glisse-la. Un simple clic ne déplace rien. **GRID** (en bas à droite) : Off, 1/16, 1/8, 1/4 ou 1 bar ; **Maj** pendant le geste : libre. Le triangle marque le repère : la **fin** d'un riser, le **début** des autres. |
 | **REPEAT** | En bas à gauche : tous les combien de mesures les FX reviennent (1 à 32, 8 par défaut). Un son plus long double cette durée pour sa piste. |
 | **Style** | Un par piste (le même panneau de styles que Dovaky Beat), et **All tracks** en haut pour toutes les pistes d'un coup. |
 | **Durée mini / maxi** | Tire les deux ronds de la plage : *Any time*, *4 – 12 s*, *< 3 s*… par piste ou pour toutes. C'est la durée **entendue**, pitch compris. Double-clic : toutes les durées. |
 | **PITCH** | −24 à +24 demi-tons. Plus grave = plus long, plus aigu = plus court ; un riser arrive toujours au même endroit. |
-| **Le reste** | ◀ ▶ 🎲, ▶ écouter, **Volume**, la diode à gauche (piste allumée / coupée), sons récents, **Normalize**, ↶ ↷. |
+| **Longueur calée au tempo** | Le menu sous la frise de chaque piste : *Free length* (la longueur du sample), *Nearest bars* (arrondie à la longueur la plus proche : 1/2, 1, 2, 4, 8 ou 16 mesures, pour chaque son essayé) ou une longueur choisie. Le son est allongé ou raccourci **sans changer de hauteur**, et suit le tempo du morceau ; PITCH ne change alors plus la durée. Plus on s'éloigne de la longueur d'origine, plus ça s'entend. |
+| **Le reste** | ◀ ▶ 🎲, ▶ écouter, **Volume**, la diode à gauche (piste allumée / coupée), sons récents, ↶ ↷. |
+| **Réglages** (engrenage) | Ce qu'on dépose dans Ableton (voir plus bas), **Normalize**, et la bibliothèque de sons. |
 
-**Glisser le nom** d'un son dans Ableton y dépose le sample d'origine, à sa hauteur d'origine : si la piste est transposée,
-l'infobulle du nom indique la valeur de Transpose à mettre sur le clip.
+**Glisser le nom** d'un son dans Ableton, au choix dans les réglages (le choix vaut pour tous les Dovaky FX) :
+
+- **As you hear it** (par défaut) : un nouveau fichier aussi long que la frise (8 mesures si REPEAT est sur 8), avec la position,
+  le pitch, la longueur et le volume. À poser sur le premier temps de la section. Les fichiers sont gardés dans
+  `Documents/Dovaky Beat/FX`, et un ancien rendu n'est jamais remplacé. Si Ableton active Warp sur le clip, coupe-le pour garder le son tel quel.
+- **Original sample** : le fichier de ta bibliothèque, sans rien changer.
 
 ## Dovaky Sampler
 
@@ -519,7 +525,7 @@ Source/
   Sampler/            plugin Dovaky Sampler : moteur (enveloppes libres, voix, filtre, bruit), parties tonale / bruit (STFT),
                       plugin (deux sons A / B, paramètres, choix du son, état avec les sons),
                       interface (enveloppes libres dessinées sur la courbe, forme d'onde haute définition)
-  Fx/                 plugin Dovaky FX : calage (FxTiming), moteur et état (FxProcessor), interface et frise (FxEditor)
+  Fx/                 plugin Dovaky FX : calage (FxTiming), allongement et rendu (FxRender), moteur et état (FxProcessor), interface et frise (FxEditor)
 Ableton/DovakyBeat/   Remote Script (crée pistes, Simpler ou Dovaky Sampler, et clips)
 Installer/            scripts d'installation Mac (.command) et Windows (.bat + .ps1)
 Tests/                tests C++ et Python

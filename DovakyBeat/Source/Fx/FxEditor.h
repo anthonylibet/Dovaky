@@ -86,6 +86,23 @@ namespace dovaky::fxp
         std::vector<float> envelope;   // niveau crete par tranche du son (0..1)
     };
 
+    /** Reglages : ce qu'on depose dans Ableton, le volume egal, la bibliotheque. */
+    class FxSettingsPanel : public juce::Component
+    {
+    public:
+        explicit FxSettingsPanel (FxProcessor&);
+        std::function<void()> onLibrary;
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        void refresh();
+        FxProcessor& processor;
+        juce::TextButton asHeard { "As you hear it" }, original { "Original sample" }, normalize { "Normalize" }, library { "Sample library..." };
+        juce::AudioProcessorValueTreeState::ButtonAttachment normalizeAttachment;
+        juce::Rectangle<int> dragTitle, dragNote, normalizeNote;
+    };
+
     class FxEditor : public juce::AudioProcessorEditor,
                      private juce::ChangeListener,
                      private juce::Timer
@@ -102,7 +119,6 @@ namespace dovaky::fxp
 
     private:
         using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
-        using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
         using ComboAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
         struct Row
@@ -119,6 +135,8 @@ namespace dovaky::fxp
             juce::Slider pitch, volume;
             juce::Label pitchLabel, volumeLabel;
             juce::Label timing;
+            juce::ComboBox fit;
+            std::unique_ptr<ComboAttachment> fitAttachment;
             std::unique_ptr<FxTimeline> timeline;
             std::unique_ptr<SliderAttachment> pitchAttachment, volumeAttachment;
             bool shownPreviewing = false;
@@ -140,13 +158,11 @@ namespace dovaky::fxp
         juce::TooltipWindow tooltips { this, 600 };
 
         IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
-        IconButton libraryButton { IconButton::Icon::folder, "Sample library (folders, Splice)" };
+        IconButton settingsButton { IconButton::Icon::gear, "Settings" };
         juce::ComboBox recentBox;
         std::array<juce::TextButton, numLoopChoices> loopButtons;
         std::array<juce::TextButton, numGridChoices> gridButtons;
-        juce::TextButton normalizeButton { "Normalize" };
         std::unique_ptr<ComboAttachment> recentAttachment;
-        std::unique_ptr<ButtonAttachment> normalizeAttachment;
         StyleBox allStyle;
         TimeRange allTime;
         juce::Label status;

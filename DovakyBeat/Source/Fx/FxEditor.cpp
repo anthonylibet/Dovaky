@@ -12,10 +12,10 @@ namespace dovaky::fxp
 
     namespace
     {
-        // La meme trame que Dovaky Sampler : deux lignes en haut, les blocs, puis les choix en un clic en bas
-        constexpr int width = 1120, margin = 12, row1 = 30, row2 = 28, gap = 8, rowHeight = 86, rowGap = 6, bottom = 48,
-                      controlsWidth = 510, knobWidth = 54;
-        constexpr int height = margin + 3 + row1 + 6 + row2 + gap + numTracks * rowHeight + (numTracks - 1) * rowGap + gap + bottom + margin;
+        // Une ligne en haut, les six pistes, puis les choix en un clic en bas
+        constexpr int width = 960, margin = 12, header = 28, gap = 8, rowHeight = 88, rowGap = 6, bottom = 44,
+                      controlsWidth = 468, knobWidth = 52;
+        constexpr int height = margin + 3 + header + gap + numTracks * rowHeight + (numTracks - 1) * rowGap + gap + bottom + margin;
 
         juce::String numberText (double v, int decimals)
         {
@@ -357,6 +357,70 @@ namespace dovaky::fxp
         g.drawRoundedRectangle (a, 5.0f, 1.0f);
     }
 
+    //== Reglages =================================================================
+    FxSettingsPanel::FxSettingsPanel (FxProcessor& p)
+        : processor (p), normalizeAttachment (p.apvts, "normalize", normalize)
+    {
+        asHeard.onClick = [this] { processor.setDraggingOriginal (false); refresh(); };
+        original.onClick = [this] { processor.setDraggingOriginal (true); refresh(); };
+        asHeard.setConnectedEdges (juce::Button::ConnectedOnRight);
+        original.setConnectedEdges (juce::Button::ConnectedOnLeft);
+        normalize.setClickingTogglesState (true);
+        library.onClick = [this]
+        {
+            if (onLibrary)
+                onLibrary();
+            if (auto* box = findParentComponentOfClass<juce::CallOutBox>())
+                box->dismiss();
+        };
+        for (auto* b : { &asHeard, &original, &normalize, &library })
+        {
+            b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
+            b->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+            addAndMakeVisible (b);
+        }
+        setSize (300, 192);
+        refresh();
+    }
+
+    void FxSettingsPanel::refresh()
+    {
+        asHeard.setToggleState (! processor.isDraggingOriginal(), juce::dontSendNotification);
+        original.setToggleState (processor.isDraggingOriginal(), juce::dontSendNotification);
+        repaint();
+    }
+
+    void FxSettingsPanel::resized()
+    {
+        auto r = getLocalBounds().reduced (14, 12);
+        dragTitle = r.removeFromTop (18);
+        r.removeFromTop (6);
+        auto choice = r.removeFromTop (26);
+        asHeard.setBounds (choice.removeFromLeft (choice.getWidth() / 2));
+        original.setBounds (choice);
+        r.removeFromTop (6);
+        dragNote = r.removeFromTop (32);
+        r.removeFromTop (10);
+        auto line = r.removeFromTop (26);
+        normalize.setBounds (line.removeFromLeft (90));
+        normalizeNote = line.withTrimmedLeft (10);
+        r.removeFromTop (12);
+        library.setBounds (r.removeFromTop (26));
+    }
+
+    void FxSettingsPanel::paint (juce::Graphics& g)
+    {
+        g.setColour (colours::text);
+        g.setFont (juce::Font (juce::FontOptions (13.5f, juce::Font::bold)));
+        g.drawText ("Dragging a sound into Ableton", dragTitle, juce::Justification::centredLeft);
+        g.setColour (colours::textDim);
+        g.setFont (juce::Font (juce::FontOptions (11.5f)));
+        g.drawFittedText (processor.isDraggingOriginal() ? "The file of your library, untouched."
+                                                         : "A new file as long as the timeline, with the position, pitch, length and volume.",
+                          dragNote, juce::Justification::topLeft, 2, 1.0f);
+        g.drawFittedText ("Every sound at the same loudness", normalizeNote, juce::Justification::centredLeft, 1, 1.0f);
+    }
+
     //== Fenetre ==================================================================
     FxEditor::FxEditor (FxProcessor& p) : juce::AudioProcessorEditor (p), processor (p)
     {
@@ -365,21 +429,19 @@ namespace dovaky::fxp
 
         undoButton.onClick = [this] { processor.undo(); };
         redoButton.onClick = [this] { processor.redo(); };
-        libraryButton.onClick = [this] { openLibrary(); };
-        for (auto* b : { &undoButton, &redoButton, &libraryButton })
+        settingsButton.onClick = [this]
+        {
+            auto panel = std::make_unique<FxSettingsPanel> (processor);
+            panel->onLibrary = [safe = juce::Component::SafePointer<FxEditor> (this)] { if (safe != nullptr) safe->openLibrary(); };
+            juce::CallOutBox::launchAsynchronously (std::move (panel), settingsButton.getScreenBounds(), nullptr);
+        };
+        for (auto* b : { &undoButton, &redoButton, &settingsButton })
             addAndMakeVisible (b);
 
         recentBox.addItemList ({ "All sounds", "Last 7 days", "Last 30 days", "Last 6 months" }, 1);
         recentBox.setTooltip ("Recent sounds: the arrows and the dice only pick sounds downloaded in this period");
         recentAttachment = std::make_unique<ComboAttachment> (processor.apvts, "recent", recentBox);
         addAndMakeVisible (recentBox);
-
-        normalizeButton.setClickingTogglesState (true);
-        normalizeButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
-        normalizeButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        normalizeButton.setTooltip ("Every sound at the same loudness");
-        normalizeAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "normalize", normalizeButton);
-        addAndMakeVisible (normalizeButton);
 
         allStyle.setTooltip ("Style of every track");
         allStyle.onOpen = [this] { openStylePicker (-1); };
@@ -393,8 +455,8 @@ namespace dovaky::fxp
         for (int c = 0; c < numLoopChoices; ++c)
         {
             auto& b = loopButtons[(size_t) c];
-            b.setButtonText (juce::String (barsForLoopChoice (c)) + (c == 0 ? " bar" : " bars"));
-            b.setTooltip ("How often the FX come back (a longer sound doubles it for its track)");
+            b.setButtonText (juce::String (barsForLoopChoice (c)));
+            b.setTooltip ("How often, in bars, the FX come back (a longer sound doubles it for its track)");
             b.onClick = [this, c] { setParam ("loop", (float) c); refresh(); };
         }
         static const char* gridNames[numGridChoices] = { "Off", "1/16", "1/8", "1/4", "1 bar" };
@@ -455,7 +517,7 @@ namespace dovaky::fxp
             r.name.setFont (juce::Font (juce::FontOptions (13.5f)));
             r.name.setColour (juce::Label::textColourId, colours::text);
             r.name.setMinimumHorizontalScale (0.7f);
-            r.name.getFile = [this, i] { return processor.getFile (i); };
+            r.name.getFile = [this, i] { return processor.fileToDrag (i); };
             addAndMakeVisible (r.name);
 
             r.previous.onClick = [this, i] { processor.stepSound (i, -1); processor.preview (i); };
@@ -503,6 +565,18 @@ namespace dovaky::fxp
             r.timing.setColour (juce::Label::textColourId, colours::textDim);
             r.timing.setInterceptsMouseClicks (false, false);
             addAndMakeVisible (r.timing);
+
+            for (int c = 0; c < numFitChoices; ++c)
+            {
+                r.fit.addItem (fitName (c), c + 1);
+                if (c == fitNearest)
+                    r.fit.addSeparator();
+            }
+            r.fit.setTooltip ("Length on the tempo: the sound is stretched to these bars, its pitch does not change");
+            r.fit.setColour (juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+            r.fitAttachment = std::make_unique<ComboAttachment> (processor.apvts, FxProcessor::paramId (i, "fit"), r.fit);
+            r.fit.onChange = [this] { refresh(); };
+            addAndMakeVisible (r.fit);
 
             r.timeline = std::make_unique<FxTimeline> (processor, i);
             r.timeline->onDragged = [this, i] { updateTiming (i); };
@@ -620,7 +694,7 @@ namespace dovaky::fxp
 
         auto message = processor.getStatus();
         if (message.isEmpty() && processor.getDatabase().getFolders().isEmpty())
-            message = "No sample folder yet: click the folder icon.";
+            message = "No sample folder yet: open the settings.";
         status.setText (message, juce::dontSendNotification);
 
         for (int i = 0; i < numTracks; ++i)
@@ -630,10 +704,12 @@ namespace dovaky::fxp
             const auto colour = typeColour (type);
             const bool on = processor.isEnabled (i);
             r.power.setLed (on, true, colour);
-            for (auto* c : { (juce::Component*) &r.name, (juce::Component*) &r.time, (juce::Component*) &r.style, (juce::Component*) &r.pitch, (juce::Component*) &r.volume })
+            for (auto* c : { (juce::Component*) &r.name, (juce::Component*) &r.time, (juce::Component*) &r.style, (juce::Component*) &r.pitch, (juce::Component*) &r.volume,
+                             (juce::Component*) &r.fit })
                 c->setAlpha (on ? 1.0f : 0.45f);
             r.type.setSelectedId (type + 2, juce::dontSendNotification);
             r.type.setColour (juce::ComboBox::textColourId, type >= 0 ? colour : colours::text);
+            r.fit.setColour (juce::ComboBox::textColourId, processor.getFit (i) > 0 ? colour : colours::textDim);
             setBoxText (r.style, styleFilterLabel (processor.getStyle (i)));
             r.time.setColour (colour);
             r.time.setRange (processor.getMinSeconds (i), processor.getMaxSeconds (i));
@@ -650,9 +726,9 @@ namespace dovaky::fxp
             juce::String tip;
             if (loaded)
             {
-                tip = file.getFullPathName() + "\nDrag the name into Ableton to drop the sample.";
-                if (const int st = processor.getPitch (i); st != 0)
-                    tip << " It arrives at its own pitch: set Transpose to " << (st > 0 ? "+" : "") << st << " st on the clip.";
+                tip = file.getFullPathName() + "\nDrag the name into Ableton: ";
+                tip << (processor.isDraggingOriginal() ? "the original sample (see Settings)."
+                                                       : "it arrives as you hear it, in a file as long as the timeline (see Settings).");
             }
             r.name.setTooltip (tip);
             updateTiming (i);
@@ -723,7 +799,7 @@ namespace dovaky::fxp
 
     juce::Rectangle<int> FxEditor::rowBounds (int track) const
     {
-        constexpr int top = margin + 3 + row1 + 6 + row2 + gap;
+        constexpr int top = margin + 3 + header + gap;
         return { margin, top + track * (rowHeight + rowGap), getWidth() - 2 * margin, rowHeight };
     }
 
@@ -733,13 +809,6 @@ namespace dovaky::fxp
         g.setColour (colours::accent);
         g.fillRect (0, 0, getWidth(), 3);
 
-        const juce::Font logo (juce::FontOptions (17.0f, juce::Font::bold));
-        const int logoWidth = juce::GlyphArrangement::getStringWidthInt (logo, "DOVAKY ") + 1;
-        g.setFont (logo);
-        g.setColour (colours::text);
-        g.drawText ("DOVAKY", margin, margin + 3, logoWidth, row1, juce::Justification::centredLeft);
-        g.setColour (colours::accent);
-        g.drawText ("FX", margin + logoWidth, margin + 3, 40, row1, juce::Justification::centredLeft);
         g.setFont (juce::Font (juce::FontOptions (12.5f)));
         g.drawText ("All tracks", margin + 4, allStyle.getY(), 80, allStyle.getHeight(), juce::Justification::centredLeft);
 
@@ -758,6 +827,8 @@ namespace dovaky::fxp
         g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
         for (auto [text, track] : { std::pair<const char*, juce::Rectangle<int>> { "REPEAT", loopTrack }, { "GRID", gridTrack } })
             g.drawText (text, track.withX (track.getX() - 70).withWidth (60), juce::Justification::centredRight);
+        g.setFont (juce::Font (juce::FontOptions (12.5f)));
+        g.drawText ("bars", loopTrack.withX (loopTrack.getRight() + 8).withWidth (40), juce::Justification::centredLeft);
     }
 
     void FxEditor::resized()
@@ -765,26 +836,21 @@ namespace dovaky::fxp
         auto r = getLocalBounds().reduced (margin);
         r.removeFromTop (3);
 
-        // Ligne 1 : nom, message, annuler / retablir, bibliotheque (a la place des reglages du sampler)
-        auto top = r.removeFromTop (row1);
-        libraryButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
+        // En haut : le choix des sons de toutes les pistes, un message, annuler / retablir, reglages
+        auto top = r.removeFromTop (header);
+        settingsButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         top.removeFromRight (4);
         redoButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         undoButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         top.removeFromRight (6);
-        status.setBounds (top.withTrimmedLeft (160));
-        r.removeFromTop (6);
-
-        // Ligne 2 : le choix des sons de toutes les pistes
-        auto browse = r.removeFromTop (row2);
-        browse.removeFromLeft (96 + 6);
-        normalizeButton.setBounds (browse.removeFromRight (80).reduced (0, 1));
-        browse.removeFromRight (6);
-        recentBox.setBounds (browse.removeFromRight (110));
-        browse.removeFromRight (8);
-        allTime.setBounds (browse.removeFromRight (180));
-        browse.removeFromRight (8);
-        allStyle.setBounds (browse);
+        top.removeFromLeft (76);
+        allStyle.setBounds (top.removeFromLeft (180));
+        top.removeFromLeft (6);
+        allTime.setBounds (top.removeFromLeft (134));
+        top.removeFromLeft (6);
+        recentBox.setBounds (top.removeFromLeft (118));
+        top.removeFromLeft (10);
+        status.setBounds (top);
 
         for (int i = 0; i < numTracks; ++i)
         {
@@ -805,7 +871,7 @@ namespace dovaky::fxp
             auto line1 = left.removeFromTop (28);
             row.power.setBounds (line1.removeFromLeft (18).withSizeKeepingCentre (18, 18));
             line1.removeFromLeft (4);
-            row.type.setBounds (line1.removeFromLeft (108));
+            row.type.setBounds (line1.removeFromLeft (102));
             line1.removeFromLeft (6);
             for (auto* button : { &row.play, &row.dice, &row.next, &row.previous })
                 button->setBounds (line1.removeFromRight (27).withSizeKeepingCentre (26, 26));
@@ -814,19 +880,21 @@ namespace dovaky::fxp
 
             left.removeFromTop (8);
             left.removeFromLeft (24);
-            row.time.setBounds (left.removeFromRight (108 + 26));
+            row.time.setBounds (left.removeFromRight (108));
             left.removeFromRight (8);
             row.name.setBounds (left);
 
-            row.timing.setBounds (b.removeFromBottom (15));
+            auto under = b.removeFromBottom (18);
+            row.fit.setBounds (under.removeFromRight (112));
+            row.timing.setBounds (under);
             row.timeline->setBounds (b);
         }
 
         playBlock = getLocalBounds().reduced (margin).removeFromBottom (bottom);
         auto play = playBlock.reduced (12, 0).withSizeKeepingCentre (playBlock.getWidth() - 24, 28);
-        play.removeFromLeft (70);
-        loopTrack = play.removeFromLeft (480);
-        gridTrack = play.removeFromRight (400);
+        play.removeFromLeft (62);
+        loopTrack = play.removeFromLeft (6 * 38 + 4);
+        gridTrack = play.removeFromRight (5 * 48 + 4);
         auto place = [] (auto& buttons, juce::Rectangle<int> track)
         {
             track = track.reduced (2);

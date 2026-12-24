@@ -6,6 +6,7 @@
 #include "ShapePanel.h"
 #include "StylePicker.h"
 #include "Fx/FxEditor.h"
+#include "Fx/FxRender.h"
 #include "TypeColours.h"
 #include "SampleClassifier.h"
 #include "BeatExporter.h"
@@ -2682,6 +2683,196 @@ public:
             copy.redo();
             expect (copy.getFile (free) == whoosh);
             expectEquals (copy.getPosition (free), 9.0);
+        }
+
+        // Un vrai son : un accord de deux notes (220 Hz a gauche, 330 Hz a droite), 1,7 s, qui monte
+        const auto toneFile = dir.getChildFile ("Tone_Riser.wav");
+        const int toneLength = (int) (1.7 * 48000);
+        juce::AudioBuffer<float> tone (2, toneLength);
+        for (int i = 0; i < toneLength; ++i)
+            for (int ch = 0; ch < 2; ++ch)
+                tone.setSample (ch, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * (ch == 0 ? 220.0 : 330.0) * i / 48000.0));
+        writeWav (toneFile, tone, 48000.0);
+        auto frequency = [] (const juce::AudioBuffer<float>& b, int ch, int from, int count)
+        {
+            int crossings = 0, first = -1, last = 0;
+            const float* d = b.getReadPointer (ch);
+            for (int i = from + 1; i < from + count; ++i)
+                if (d[i - 1] < 0.0f && d[i] >= 0.0f)
+                {
+                    if (first < 0)
+                        first = i;
+                    last = i;
+                    ++crossings;
+                }
+            return crossings > 1 ? (crossings - 1) * 48000.0 / (last - first) : 0.0;
+        };
+        auto waitFor = [] (fxp::FxProcessor& p, int track)
+        {
+            for (int k = 0; k < 2000 && p.isStretching (track); ++k)
+                juce::Thread::sleep (5);
+            return ! p.isStretching (track);
+        };
+
+        beginTest ("allongement : la longueur change, pas la hauteur ni le niveau ; les attaques restent en place");
+        {
+            for (const double factor : { 0.6, 1.0, 1.37, 2.5 })
+            {
+                const int length = (int) (toneLength * factor);
+                const auto b = fxp::stretchToLength (tone, 1.0, length);
+                expectEquals (b.getNumSamples(), length);
+                expectWithinAbsoluteError (frequency (b, 0, 6000, length - 12000), 220.0, 0.6);
+                expectWithinAbsoluteError (frequency (b, 1, 6000, length - 12000), 330.0, 0.9);
+                expectWithinAbsoluteError (b.getRMSLevel (0, 6000, length - 12000), 0.3536f, 0.02f);
+            }
+            const auto up = fxp::stretchToLength (tone, 2.0, 96000);
+            expectWithinAbsoluteError (frequency (up, 0, 6000, 84000), 440.0, 1.2, "une octave plus haut, meme longueur");
+            const auto same = fxp::stretchToLength (tone, 1.0, toneLength);
+            float worst = 0.0f;
+            for (int i = 4096; i < toneLength - 4096; ++i)
+                worst = juce::jmax (worst, std::abs (same.getSample (0, i) - tone.getSample (0, i)));
+            expect (worst < 0.001f, "sans allongement : le son d'origine");
+            std::atomic<bool> cancel { true };
+            expectEquals (fxp::stretchToLength (tone, 1.0, 96000, &cancel).getNumSamples(), 0);
+        }
+
+        beginTest ("longueur calee : libre, la plus proche, choisie");
+        expectEquals (fxp::fitBeats (0, 7.0), 0.0);
+        expectEquals (fxp::fitBeats (fxp::fitNearest, 7.0), 8.0);
+        expectEquals (fxp::fitBeats (fxp::fitNearest, 5.0), 4.0);
+        expectEquals (fxp::fitBeats (fxp::fitNearest, 0.3), 2.0);
+        expectEquals (fxp::fitBeats (fxp::fitNearest, 500.0), 64.0);
+        expectEquals (fxp::fitBeats (5, 7.0), 16.0);
+
+        beginTest ("riser cale au tempo : exactement les mesures choisies, a la bonne hauteur, et il suit le tempo");
+        {
+            fxp::FxProcessor p;
+            p.setDatabase (&db);
+            p.setRenderFolder (dir.getChildFile ("Renders"));
+            setParam (p, "normalize", 0.0f);
+            setParam (p, "loop", 1.0f);                            // toutes les 2 mesures
+            setParam (p, "f1_fit", 3.0f);                          // 1 mesure = 2 s a 120
+            FakeHead h;
+            p.setPlayHead (&h);
+            p.prepareToPlay (48000.0, 512);
+            auto play = [&] (double ppq, int samples)
+            {
+                juce::AudioBuffer<float> out (2, samples), block (2, 512);
+                juce::MidiBuffer midi;
+                for (int pos = 0; pos < samples; pos += 512)
+                {
+                    const int n = juce::jmin (512, samples - pos);
+                    block.setSize (2, n, false, false, true);
+                    h.ppq = ppq + pos * h.bpm / (48000.0 * 60.0);
+                    p.processBlock (block, midi);
+                    for (int ch = 0; ch < 2; ++ch)
+                        out.copyFrom (ch, pos, block, ch, 0, n);
+                }
+                return out;
+            };
+            expect (p.loadSound (riser, toneFile));
+            expectEquals (p.getTiming (riser).length, 4.0);
+            expectEquals (p.getTiming (riser).start, 4.0);
+            expect (waitFor (p, riser), "calcul termine");
+            auto out = play (0.0, 192000);
+            expectWithinAbsoluteError (out.getMagnitude (0, 0, 95900), 0.0f, 1.0e-6f);
+            expect (out.getMagnitude (0, 96000, 1200) > 0.3f && out.getMagnitude (0, 190800, 1200) > 0.3f, "de la mesure 2 a sa fin");
+            expectWithinAbsoluteError (frequency (out, 0, 100000, 85000), 220.0, 0.6);
+            expectWithinAbsoluteError (frequency (out, 1, 100000, 85000), 330.0, 0.9);
+
+            // Le tempo change : la longueur suit tout de suite, la hauteur revient une fois le nouveau calcul fait
+            h.bpm = 100.0;                                         // 1 mesure = 2,4 s = 115200 echantillons
+            play (0.0, 512);
+            expectEquals (p.getTiming (riser).length, 4.0);
+            auto tick = [&] { for (int k = 0; k < 2; ++k) p.pollStretch(); expect (waitFor (p, riser)); };
+            tick();
+            out = play (0.0, 230400);
+            expectWithinAbsoluteError (out.getMagnitude (0, 0, 115100), 0.0f, 1.0e-6f);
+            expect (out.getMagnitude (0, 229200, 1200) > 0.3f);
+            expectWithinAbsoluteError (frequency (out, 0, 120000, 100000), 220.0, 0.6);
+
+            // Pitch : la hauteur change, pas la longueur
+            setParam (p, "f1_pitch", 12.0f);
+            tick();
+            expectEquals (p.getTiming (riser).length, 4.0);
+            out = play (0.0, 230400);
+            expectWithinAbsoluteError (frequency (out, 0, 120000, 100000), 440.0, 1.2);
+
+            // L'ecoute attend le calcul : jamais a une mauvaise hauteur
+            h.playing = false;
+            play (0.0, 1024);
+            expect (p.loadSound (riser, toneFile));
+            p.preview (riser);
+            expect (waitFor (p, riser));
+            expectWithinAbsoluteError (frequency (play (0.0, 48000), 0, 8000, 38000), 440.0, 1.5);
+
+            // Libre a nouveau
+            setParam (p, "f1_fit", 0.0f);
+            setParam (p, "f1_pitch", 0.0f);
+            tick();
+            expectWithinAbsoluteError (p.getTiming (riser).length, 1.7 * 100.0 / 60.0, 1.0e-6);
+            p.setPlayHead (nullptr);
+        }
+
+        beginTest ("glisser : un fichier tel qu'on l'entend, ou le sample d'origine");
+        {
+            const auto renders = dir.getChildFile ("Renders");
+            fxp::FxProcessor p;
+            p.setDatabase (&db);
+            p.setRenderFolder (renders);
+            setParam (p, "normalize", 0.0f);
+            setParam (p, "loop", 1.0f);                            // 2 mesures = 4 s a 120
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            auto read = [&] (const juce::File& f)
+            {
+                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+                juce::AudioBuffer<float> b (reader != nullptr ? (int) reader->numChannels : 1, reader != nullptr ? (int) reader->lengthInSamples : 1);
+                b.clear();
+                if (reader != nullptr)
+                    reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+                return b;
+            };
+            expect (p.fileToDrag (impact) == juce::File(), "piste vide");
+            p.loadSound (impact, fxFile);
+            p.setPosition (impact, 1.1);
+            const auto first = p.fileToDrag (impact);
+            expect (first.isAChildOf (renders) && first != fxFile);
+            auto b = read (first);
+            expectEquals (b.getNumSamples(), 192000, "toute la frise");
+            expectWithinAbsoluteError (b.getMagnitude (0, 0, 26400), 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (b.getSample (0, 26400), 0.1f, 0.01f);
+            expectWithinAbsoluteError (b.getSample (0, 26400 + 47000), 0.8f, 0.01f);
+            expectWithinAbsoluteError (b.getMagnitude (0, 26400 + 48000, 192000 - 74400), 0.0f, 1.0e-6f);
+            expect (p.fileToDrag (impact) == first, "rien n'a change : le meme fichier");
+
+            setParam (p, "f3_vol", 6.0f);
+            const auto louder = p.fileToDrag (impact);
+            expect (louder != first && first.existsAsFile(), "un ancien rendu n'est jamais remplace");
+            expectWithinAbsoluteError (read (louder).getMagnitude (0, 192000), 0.8f * 1.9953f, 0.01f);   // pas d'ecretage
+
+            p.loadSound (riser, fxFile);                           // il finit pile au bout du fichier
+            setParam (p, "f1_pitch", 12.0f);
+            b = read (p.fileToDrag (riser));
+            expectWithinAbsoluteError (b.getMagnitude (0, 0, 168000), 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (b.getSample (0, 168010), 0.1f, 0.01f);
+            expectWithinAbsoluteError (b.getSample (0, 191990), 0.8f, 0.01f);
+            p.setPosition (riser, 0.5);                            // a cheval sur la boucle : la fin revient au debut
+            b = read (p.fileToDrag (riser));
+            expectWithinAbsoluteError (b.getSample (0, 11990), 0.8f, 0.01f);
+            expectWithinAbsoluteError (b.getSample (0, 180010), 0.1f, 0.01f);
+
+            setParam (p, "f1_fit", 3.0f);                          // cale : le rendu n'attend pas le calcul du moteur
+            p.loadSound (riser, toneFile);
+            p.setPosition (riser, 0.0);
+            b = read (p.fileToDrag (riser));
+            expectEquals (b.getNumSamples(), 192000);
+            expectWithinAbsoluteError (b.getMagnitude (0, 0, 95900), 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (frequency (b, 0, 100000, 85000), 440.0, 1.2);
+
+            p.setDraggingOriginal (true);
+            expect (p.fileToDrag (riser) == toneFile);
+            p.setDraggingOriginal (false);
         }
 
         proc.setPlayHead (nullptr);
@@ -6800,7 +6991,7 @@ static int snapshotSampler (const juce::File& png, bool pitchView = false, bool 
 }
 
 /** Capture de Dovaky FX : six pistes garnies de sons synthetiques. */
-static int snapshotFx (const juce::File& png)
+static int snapshotFx (const juce::File& png, bool settings, bool library)
 {
     const auto dir = juce::File::createTempFile ("dovaky-snap");
     dir.createDirectory();
@@ -6844,13 +7035,28 @@ static int snapshotFx (const juce::File& png)
     proc.setSecondsRange (0, 4.0, 12.0);
     proc.setSecondsRange (2, 0.0, 3.0);
     proc.apvts.getParameter ("f4_on")->setValueNotifyingHost (0.0f);
+    auto* fit = proc.apvts.getParameter ("f2_fit");
+    fit->setValueNotifyingHost (fit->convertTo0to1 (1.0f));
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    fxp::FxSettingsPanel panel (proc);
+    std::unique_ptr<juce::CallOutBox> box;
+    std::unique_ptr<LibraryPanel> libraryPanel;
+    if (settings)
+        box = std::make_unique<juce::CallOutBox> (panel, juce::Rectangle<int> (921, 16, 26, 26), editor.get());
+    if (library)
+    {
+        libraryPanel = std::make_unique<LibraryPanel> (db);
+        editor->addAndMakeVisible (*libraryPanel);
+        libraryPanel->setBounds (editor->getLocalBounds());
+    }
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     juce::PNGImageFormat format;
     png.deleteFile();
     juce::FileOutputStream out (png);
     const bool ok = format.writeImageToStream (image, out);
+    box.reset();
+    libraryPanel.reset();
     editor.reset();
     dir.deleteRecursively();
     return ok ? 0 : 1;
@@ -6939,8 +7145,8 @@ int main (int argc, char** argv)
         juce::String mode (argv[1]);
         const bool classic = mode.endsWith ("-classic");
         mode = mode.upToLastOccurrenceOf ("-classic", false, false);
-        if (mode == "--snapshot-fx")
-            return snapshotFx (juce::File (juce::String (argv[2])));
+        if (mode == "--snapshot-fx" || mode == "--snapshot-fx-settings" || mode == "--snapshot-fx-library")
+            return snapshotFx (juce::File (juce::String (argv[2])), mode == "--snapshot-fx-settings", mode == "--snapshot-fx-library");
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-large" || mode.startsWith ("--snapshot-sampler-pitch") || mode == "--snapshot-sampler-wave"

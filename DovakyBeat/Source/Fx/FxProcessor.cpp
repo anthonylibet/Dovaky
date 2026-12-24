@@ -1,5 +1,6 @@
 #include "FxProcessor.h"
 #include "FxEditor.h"
+#include "FxRender.h"
 #include "../SampleClassifier.h"
 #include "../SoundBrowser.h"
 
@@ -22,15 +23,24 @@ namespace dovaky::fxp
             t.on = apvts.getRawParameterValue (paramId (i, "on"));
             t.volume = apvts.getRawParameterValue (paramId (i, "vol"));
             t.pitch = apvts.getRawParameterValue (paramId (i, "pitch"));
+            t.fit = apvts.getRawParameterValue (paramId (i, "fit"));
             t.type = defaultType (i);
         }
         normalizeParam = apvts.getRawParameterValue ("normalize");
         recentParam = apvts.getRawParameterValue ("recent");
         loopParam = apvts.getRawParameterValue ("loop");
+        renderFolder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Dovaky Beat").getChildFile ("FX");
         startTimer (250);
     }
 
-    FxProcessor::~FxProcessor() { stopTimer(); }
+    FxProcessor::~FxProcessor()
+    {
+        stopTimer();
+        for (auto& t : tracks)
+            if (t.cancel != nullptr)
+                *t.cancel = true;
+        jobs.removeAllJobs (true, -1);
+    }
 
     juce::AudioProcessorValueTreeState::ParameterLayout FxProcessor::createLayout()
     {
@@ -47,6 +57,12 @@ namespace dovaky::fxp
                 juce::ParameterID { paramId (i, "pitch"), 1 }, name + " Pitch", -24, 24, 0,
                 juce::AudioParameterIntAttributes().withLabel ("st")));
         }
+        juce::StringArray fits;
+        for (int c = 0; c < numFitChoices; ++c)
+            fits.add (fitName (c));
+        for (int i = 0; i < numTracks; ++i)
+            layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { paramId (i, "fit"), 1 },
+                                                                      "FX " + juce::String (i + 1) + " Length", fits, 0));
         juce::StringArray loops;
         for (int c = 0; c < numLoopChoices; ++c)
             loops.add (juce::String (barsForLoopChoice (c)) + (c == 0 ? " bar" : " bars"));
@@ -118,21 +134,32 @@ namespace dovaky::fxp
 
         for (auto& t : tracks)
         {
-            SampleData::Ptr sample;
+            SampleData::Ptr original, sample;   // sample : ce qu'on lit, l'original ou sa version calee sur le tempo
             {
                 const juce::SpinLock::ScopedLockType sl (t.lock);
-                sample = t.current;
+                original = t.current;
+                sample = t.stretched;
             }
+            const double beatSeconds = 60.0 / juce::jmax (1.0, bpm);
+            const double fit = original != nullptr ? fitBeats (juce::roundToInt (t.fit->load()), original->lengthSeconds() / beatSeconds) : 0.0;
+            if (fit <= 0.0 || sample == nullptr)
+                sample = original;
             const int semitones = juce::roundToInt (t.pitch->load());
             const double ratio = pitchRatio (semitones);
             const float db = t.volume->load();
             float gain = db <= -47.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
-            if (normalize && sample != nullptr)
-                gain *= std::pow (10.0f, sample->normalizeGainDb() / 20.0f);
-            const double increment = sample != nullptr ? sample->sampleRate / currentSampleRate * ratio : 1.0;
+            if (normalize && original != nullptr)
+                gain *= std::pow (10.0f, original->normalizeGainDb() / 20.0f);
+            // Un son cale dure toujours exactement ce qu'il faut, meme pendant que sa version allongee se calcule
+            const double seconds = fit > 0.0 ? fit * beatSeconds : original != nullptr ? original->lengthSeconds() / ratio : 0.0;
+            const double increment = sample != nullptr && seconds > 0.0 ? sample->buffer.getNumSamples() / (seconds * currentSampleRate) : 1.0;
             for (auto& v : t.engine.voices)      // volume : tout de suite, meme au milieu d'un long riser
                 if (v.isActive() && v.sample == sample)
+                {
                     v.gain = gain;
+                    if (fit > 0.0)
+                        v.increment = juce::jmax (0.01, increment);   // il suit le tempo
+                }
 
             int cursor = 0;
             if (t.stopRequest.exchange (false))
@@ -140,22 +167,24 @@ namespace dovaky::fxp
                 t.engine.release (currentSampleRate);   // bouton stop de l'ecoute
                 t.previewing = false;
             }
-            if (t.previewRequest.exchange (false) && sample != nullptr)
+            if (! t.pending.load() && t.previewRequest.exchange (false) && sample != nullptr)
             {
                 t.engine.trigger (sample, increment, gain, currentSampleRate);
                 t.previewing = true;
             }
-            bool resync = t.resync.exchange (false) || loopChanged;
+            bool resync = t.resync.exchange (false) || loopChanged || std::abs (fit - t.lastFit) > 1.0e-9;
+            t.lastFit = fit;
             if (semitones != t.lastPitch)
             {
                 t.lastPitch = semitones;
-                if (t.previewing.load())
+                // Un son cale ne change pas de vitesse : sa version au nouveau pitch arrive des qu'elle est calculee
+                if (fit <= 0.0 && t.previewing.load())
                 {
                     for (auto& v : t.engine.voices)
                         if (v.isActive())
                             v.increment = juce::jmax (0.01, increment);
                 }
-                else
+                else if (fit <= 0.0)
                     resync = true;
             }
 
@@ -168,8 +197,7 @@ namespace dovaky::fxp
             }
             else
             {
-                const auto time = makeTiming (alignsOnEnd (t.type.load()), t.position.load(),
-                                              sample->lengthSeconds() / ratio * bpm / 60.0, loopBeats);
+                const auto time = makeTiming (alignsOnEnd (t.type.load()), t.position.load(), seconds / beatSeconds, loopBeats);
                 const long long first = (long long) std::floor ((ppq - time.start) / time.cycle);
                 const double phase = ppq - ((double) first * time.cycle + time.start);   // [0, cycle)
                 const bool inside = phase > 1.0e-6 && phase < time.length;
@@ -182,7 +210,7 @@ namespace dovaky::fxp
                     if (inside)
                     {
                         VoiceShape shape;
-                        shape.start = (int) (phase * 60.0 / bpm * ratio * sample->sampleRate);
+                        shape.start = (int) (phase / time.length * sample->buffer.getNumSamples());
                         t.engine.trigger (sample, increment, gain, currentSampleRate, shape);
                         t.lastCycle = first;
                         t.previewing = false;
@@ -216,6 +244,20 @@ namespace dovaky::fxp
         return t.current;
     }
 
+    void FxProcessor::setCurrentSample (int track, SampleData::Ptr sample)
+    {
+        auto& t = tracks[(size_t) track];
+        if (t.cancel != nullptr)
+            *t.cancel = true;
+        t.cancel = nullptr;
+        t.wanted = t.seen = {};
+        const juce::SpinLock::ScopedLockType sl (t.lock);
+        t.current = sample;
+        t.stretched = nullptr;
+        ++t.wantedId;
+        t.pending = false;
+    }
+
     bool FxProcessor::loadSound (int track, const juce::File& file)
     {
         auto data = SampleData::load (file, formats, maxLoadSeconds);
@@ -223,12 +265,10 @@ namespace dovaky::fxp
             return false;
         pool.add (data);
         auto& t = tracks[(size_t) track];
-        {
-            const juce::SpinLock::ScopedLockType sl (t.lock);
-            t.current = data;
-        }
+        setCurrentSample (track, data);
         t.file = file;
         t.resync = true;
+        updateStretch (track, true);
         status.clear();
         sendChangeMessage();
         return true;
@@ -237,8 +277,170 @@ namespace dovaky::fxp
     Timing FxProcessor::timingAt (int track, double position) const
     {
         const auto sample = getSample (track);
-        const double seconds = sample != nullptr ? sample->lengthSeconds() / pitchRatio (getPitch (track)) : 0.0;
-        return makeTiming (alignsOnEnd (getType (track)), position, seconds * juce::jmax (1.0, hostBpm.load()) / 60.0, getLoopBeats());
+        const double natural = sample != nullptr ? sample->lengthSeconds() * juce::jmax (1.0, hostBpm.load()) / 60.0 : 0.0;
+        const double fit = natural > 0.0 ? fitBeats (getFit (track), natural) : 0.0;
+        return makeTiming (alignsOnEnd (getType (track)), position, fit > 0.0 ? fit : natural / pitchRatio (getPitch (track)), getLoopBeats());
+    }
+
+    //== Son cale sur le tempo ====================================================
+    FxProcessor::Stretch FxProcessor::wantedStretch (int track) const
+    {
+        const auto sample = getSample (track);
+        if (sample == nullptr)
+            return {};
+        const double beatSeconds = 60.0 / juce::jmax (1.0, hostBpm.load());
+        const double fit = fitBeats (getFit (track), sample->lengthSeconds() / beatSeconds);
+        const int semitones = getPitch (track), length = juce::roundToInt (fit * beatSeconds * sample->sampleRate);
+        const int natural = sample->buffer.getNumSamples();
+        if (length <= 0 || (semitones == 0 && std::abs (length - natural) <= natural / 1000))
+            return {};   // libre, ou deja a la bonne longueur
+        return { sample.get(), semitones, length };
+    }
+
+    void FxProcessor::updateStretch (int track, bool now)
+    {
+        auto& t = tracks[(size_t) track];
+        const auto wanted = wantedStretch (track);
+        if (wanted.sameAs (t.wanted))
+            return;
+        if (! now && ! wanted.sameAs (t.seen))
+        {
+            t.seen = wanted;   // tempo ou pitch en train de bouger : on attend qu'il se pose
+            return;
+        }
+        t.seen = t.wanted = wanted;
+        if (t.cancel != nullptr)
+            *t.cancel = true;
+        t.cancel = nullptr;
+        const auto source = getSample (track);
+        int id = 0;
+        {
+            const juce::SpinLock::ScopedLockType sl (t.lock);
+            id = ++t.wantedId;
+            if (wanted.length <= 0)
+                t.stretched = nullptr;
+            t.pending = wanted.length > 0;
+        }
+        if (wanted.length <= 0)
+        {
+            t.resync = true;
+            return;
+        }
+        t.cancel = std::make_shared<std::atomic<bool>> (false);
+        jobs.addJob ([this, &t, source, wanted, id, cancel = t.cancel]
+        {
+            auto audio = stretchToLength (source->buffer, pitchRatio (wanted.semitones), wanted.length, cancel.get());
+            if (cancel->load() || audio.getNumSamples() == 0)
+                return;
+            SampleData::Ptr data = new SampleData();
+            data->file = source->file;
+            data->sampleRate = source->sampleRate;
+            data->buffer = std::move (audio);
+            pool.add (data);
+            {
+                const juce::SpinLock::ScopedLockType sl (t.lock);
+                if (id != t.wantedId)
+                    return;
+                t.stretched = data;
+                t.pending = false;
+            }
+            t.resync = true;
+        });
+    }
+
+    //== Glisser vers Ableton =====================================================
+    void FxProcessor::setDraggingOriginal (bool original)
+    {
+        auto& settings = getDatabase().getSettings();
+        settings.setValue ("fxDragOriginal", original);
+        settings.saveIfNeeded();
+        sendChangeMessage();
+    }
+
+    juce::AudioBuffer<float> FxProcessor::renderAsHeard (int track, double& sampleRate)
+    {
+        const auto& t = tracks[(size_t) track];
+        const auto original = getSample (track);
+        auto sample = original;
+        if (const auto wanted = wantedStretch (track); wanted.length > 0)
+        {
+            sample = nullptr;
+            if (wanted.sameAs (t.wanted))
+            {
+                const juce::SpinLock::ScopedLockType sl (t.lock);
+                if (! t.pending.load())
+                    sample = t.stretched;
+            }
+            if (sample == nullptr)
+            {
+                sample = new SampleData();
+                sample->sampleRate = original->sampleRate;
+                sample->buffer = stretchToLength (original->buffer, pitchRatio (wanted.semitones), wanted.length);
+            }
+        }
+        sampleRate = sample->sampleRate;
+        const auto time = getTiming (track);
+        const double samplesPerBeat = sampleRate * 60.0 / juce::jmax (1.0, hostBpm.load());
+        const int cycle = juce::jmax (1, juce::roundToInt (time.cycle * samplesPerBeat));
+        const int length = juce::jlimit (1, cycle, juce::roundToInt (time.length * samplesPerBeat));
+        // Un riser se cale par sa fin, a l'echantillon pres : rien ne deborde au debut du fichier
+        const int start = alignsOnEnd (getType (track)) ? juce::roundToInt ((time.start + time.length) * samplesPerBeat) - length
+                                                        : juce::roundToInt (time.start * samplesPerBeat);
+
+        const float db = t.volume->load();
+        float gain = db <= -47.9f ? 0.0f : juce::Decibels::decibelsToGain (db);
+        if (isNormalizing())
+            gain *= std::pow (10.0f, original->normalizeGainDb() / 20.0f);
+        juce::AudioBuffer<float> sound (sample->buffer.getNumChannels(), length), out (sound.getNumChannels(), cycle);
+        sound.clear();
+        out.clear();
+        DrumVoice voice;
+        voice.start (sample, sample->buffer.getNumSamples() / (time.length * samplesPerBeat), gain);
+        voice.render (sound, 0, length);
+        // A cheval sur la fin du cycle : la suite revient au debut, comme sur la frise
+        const int from = ((start % cycle) + cycle) % cycle, head = juce::jmin (length, cycle - from);
+        for (int ch = 0; ch < out.getNumChannels(); ++ch)
+        {
+            out.addFrom (ch, from, sound, ch, 0, head);
+            if (length > head)
+                out.addFrom (ch, 0, sound, ch, head, length - head);
+        }
+        return out;
+    }
+
+    juce::File FxProcessor::fileToDrag (int track)
+    {
+        auto& t = tracks[(size_t) track];
+        const auto sample = getSample (track);
+        if (sample == nullptr || isDraggingOriginal())
+            return t.file;
+
+        const auto time = getTiming (track);
+        const double bpm = hostBpm.load();
+        juce::String key;
+        key << t.file.getFullPathName() << "|" << bpm << "|" << time.start << "|" << time.length << "|" << time.cycle << "|" << getPitch (track)
+            << "|" << t.volume->load() << "|" << (int) isNormalizing();
+        if (key == t.renderKey && t.renderFile.existsAsFile())
+            return t.renderFile;   // rien n'a change depuis le dernier glisser
+
+        double rate = 0.0;
+        const auto audio = renderAsHeard (track, rate);
+        juce::String name = t.file.getFileNameWithoutExtension();
+        if (const int st = getPitch (track); st != 0)
+            name << (st > 0 ? " +" : " ") << st << "st";
+        const int bars = juce::roundToInt (time.cycle / 4.0);
+        name << " " << juce::String (bpm, std::abs (bpm - std::round (bpm)) < 0.01 ? 0 : 1) << "bpm " << bars << (bars == 1 ? "bar" : "bars");
+        // Jamais par-dessus un ancien rendu : il sert peut-etre deja dans un morceau
+        const auto file = renderFolder.getNonexistentChildFile (juce::File::createLegalFileName (name), ".wav");
+        if (! renderFolder.createDirectory() || ! writeFloatWav (file, audio, rate))
+        {
+            file.deleteFile();
+            setStatus ("Can't write in " + renderFolder.getFullPathName());
+            return {};
+        }
+        t.renderKey = key;
+        t.renderFile = file;
+        return file;
     }
 
     void FxProcessor::setPosition (int track, double beats)
@@ -317,7 +519,7 @@ namespace dovaky::fxp
     juce::Array<juce::File> FxProcessor::filesFor (int track, bool recentOnly) const
     {
         const auto& t = tracks[(size_t) track];
-        const double ratio = pitchRatio (getPitch (track));   // durees entendues -> durees des fichiers
+        const double ratio = getFit (track) > 0 ? 1.0 : pitchRatio (getPitch (track));   // durees entendues -> durees des fichiers
         const auto cutoff = recentOnly ? recentCutoffFor (juce::roundToInt (recentParam->load())) : 0;
         return getDatabase().getFxFiles (getType (track), t.style, t.minSeconds * ratio,
                                          t.maxSeconds * ratio, {}, cutoff);
@@ -382,9 +584,13 @@ namespace dovaky::fxp
 
     void FxProcessor::timerCallback()
     {
-        for (int i = pool.size(); --i >= 0;)
-            if (pool.getObjectPointerUnchecked (i)->getReferenceCount() == 1)
-                pool.remove (i);
+        pollStretch();
+        {
+            const juce::ScopedLock sl (pool.getLock());
+            for (int i = pool.size(); --i >= 0;)
+                if (pool.getObjectPointerUnchecked (i)->getReferenceCount() == 1)
+                    pool.remove (i);
+        }
         pollHistory (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown());
     }
 
@@ -458,8 +664,7 @@ namespace dovaky::fxp
                 if (file == juce::File() || ! loadSound (i, file))
                 {
                     // Pas de son, ou fichier absent : son chemin reste dans le projet (il peut revenir)
-                    const juce::SpinLock::ScopedLockType sl (t.lock);
-                    t.current = nullptr;
+                    setCurrentSample (i, nullptr);
                     t.file = file;
                 }
             }

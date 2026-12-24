@@ -163,6 +163,7 @@ juce_add_plugin(DovakyFX
 
 set(FX_SOURCES
     Source/Fx/FxProcessor.cpp
+    Source/Fx/FxRender.cpp
     Source/Fx/FxEditor.cpp)
 
 target_sources(DovakyFX PRIVATE

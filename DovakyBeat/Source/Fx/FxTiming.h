@@ -26,6 +26,29 @@ namespace dovaky::fxp
         return beats[juce::jlimit (0, numGridChoices - 1, choice)];
     }
 
+    /** Longueur calee sur le tempo (parametre "fit") : libre, la plus proche en mesures, ou une longueur choisie. */
+    constexpr int numFitChoices = 8;
+    constexpr int fitNearest = 1;
+    inline const char* fitName (int choice)
+    {
+        static const char* names[numFitChoices] = { "Free length", "Nearest bars", "1/2 bar", "1 bar", "2 bars", "4 bars", "8 bars", "16 bars" };
+        return names[juce::jlimit (0, numFitChoices - 1, choice)];
+    }
+    /** Longueur voulue en temps (0 = libre). naturalBeats : le son d'origine, sans pitch. */
+    inline double fitBeats (int choice, double naturalBeats)
+    {
+        static const double beats[numFitChoices] = { 0.0, 0.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0 };
+        if (choice != fitNearest)
+            return beats[juce::jlimit (0, numFitChoices - 1, choice)];
+        if (naturalBeats <= 0.0)
+            return 0.0;
+        double best = beats[2];
+        for (int c = 3; c < numFitChoices; ++c)
+            if (std::abs (std::log (beats[c] / naturalBeats)) < std::abs (std::log (best / naturalBeats)))
+                best = beats[c];
+        return best;
+    }
+
     /** Reste de la division, toujours dans [0, cycle). */
     inline double wrapBeat (double beat, double cycle)
     {

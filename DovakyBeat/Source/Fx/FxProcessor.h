@@ -76,6 +76,23 @@ namespace dovaky::fxp
         Timing timingAt (int track, double position) const;
 
         bool isEnabled (int track) const { return tracks[(size_t) track].on->load() > 0.5f; }
+        /** Longueur calee sur le tempo (voir fitBeats) ; le son est allonge ou raccourci sans changer de hauteur. */
+        int getFit (int track) const { return juce::roundToInt (tracks[(size_t) track].fit->load()); }
+        /** Le son cale est en cours de calcul (l'ecoute attend qu'il soit pret). */
+        bool isStretching (int track) const { return tracks[(size_t) track].pending.load(); }
+
+        //== Glisser vers Ableton =================================================
+        /** false : un nouveau fichier, tel qu'on l'entend (position, pitch, longueur, volume) ; true : le sample d'origine.
+            Commun a tous les Dovaky FX. */
+        bool isDraggingOriginal() const { return getDatabase().getSettings().getBoolValue ("fxDragOriginal", false); }
+        void setDraggingOriginal (bool);
+        bool isNormalizing() const { return normalizeParam->load() > 0.5f; }
+        /** Le fichier a deposer dans Ableton, selon ce reglage (il est fabrique si besoin). */
+        juce::File fileToDrag (int track);
+        /** Recalcule les sons cales dont le tempo, le pitch ou la longueur a change (appele par le timer). */
+        void pollStretch() { for (int i = 0; i < numTracks; ++i) updateStretch (i, false); }
+        void setRenderFolder (const juce::File& folder) { renderFolder = folder; }
+
         int getPitch (int track) const { return juce::roundToInt (tracks[(size_t) track].pitch->load()); }
         double getLoopBeats() const { return barsForLoopChoice (juce::roundToInt (loopParam->load())) * 4.0; }
 
@@ -109,6 +126,23 @@ namespace dovaky::fxp
         void setStatus (const juce::String&);
         juce::Array<juce::File> filesFor (int track, bool recentOnly) const;
 
+        /** Un son cale sur le tempo : quelle source, quel pitch, combien d'echantillons (0 = la source suffit). */
+        struct Stretch
+        {
+            const SampleData* source = nullptr;
+            int semitones = 0, length = 0;
+            bool sameAs (const Stretch& o) const
+            {
+                return source == o.source && semitones == o.semitones && std::abs (length - o.length) <= o.length / 1000;
+            }
+        };
+        Stretch wantedStretch (int track) const;
+        /** Lance le calcul du son cale s'il a change ; now : tout de suite, sinon une fois le reglage pose. */
+        void updateStretch (int track, bool now);
+        /** Un autre son arrive sur la piste (ou plus aucun) : sa version calee est oubliee. */
+        void setCurrentSample (int track, SampleData::Ptr);
+        juce::AudioBuffer<float> renderAsHeard (int track, double& sampleRate);
+
         std::unique_ptr<juce::XmlElement> createStateXml (bool withUi);
         void applyStateXml (const juce::XmlElement&, bool undoing);
         juce::String captureSnapshot();
@@ -118,11 +152,15 @@ namespace dovaky::fxp
         {
             mutable juce::SpinLock lock;          // protege "current"
             SampleData::Ptr current;
+            SampleData::Ptr stretched;            // "current" cale sur le tempo (pitch compris), nullptr si inutile ou pas pret
+            int wantedId = 0;                     // le dernier calcul demande : les autres sont ignores
             std::atomic<int> type { fxAnyType };
             std::atomic<double> position { 0.0 };
             std::atomic<float>* on = nullptr;
             std::atomic<float>* volume = nullptr;
             std::atomic<float>* pitch = nullptr;
+            std::atomic<float>* fit = nullptr;
+            std::atomic<bool> pending { false };  // son cale en cours de calcul
             std::atomic<bool> previewRequest { false }, stopRequest { false }, previewing { false };
             std::atomic<bool> resync { false };   // deplace, repitche... : le son repart au bon endroit
 
@@ -130,12 +168,17 @@ namespace dovaky::fxp
             juce::File file;
             juce::String style;
             double minSeconds = 0.0, maxSeconds = 0.0;
+            Stretch wanted, seen;
+            std::shared_ptr<std::atomic<bool>> cancel;
+            juce::String renderKey;
+            juce::File renderFile;
 
             // thread audio
             LaneEngine engine;
             long long lastCycle = std::numeric_limits<long long>::min();
             bool wasActive = false;
             int lastPitch = 0;
+            double lastFit = 0.0;
         };
         std::array<Track, numTracks> tracks;
 
@@ -146,7 +189,8 @@ namespace dovaky::fxp
         mutable std::unique_ptr<juce::SharedResourcePointer<SampleDatabase>> library;
         mutable SampleDatabase* database = nullptr;
         juce::AudioFormatManager formats;
-        juce::ReferenceCountedArray<SampleData> pool;   // garde les sons tant que le thread audio s'en sert
+        juce::ReferenceCountedArray<SampleData, juce::CriticalSection> pool;   // garde les sons tant que le thread audio s'en sert
+        juce::File renderFolder;
         juce::Random random;
         juce::String status;
         int gridChoice = defaultGridChoice;
@@ -157,6 +201,7 @@ namespace dovaky::fxp
         double lastLoopBeats = 0.0;               // thread audio
         std::atomic<double> hostBpm { 120.0 }, playPpq { 0.0 };
         std::atomic<bool> hostPlaying { false };
+        juce::ThreadPool jobs { 2 };              // en dernier : arrete avant que le reste ne disparaisse
 
         JUCE_DECLARE_WEAK_REFERENCEABLE (FxProcessor)
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxProcessor)
