@@ -444,7 +444,7 @@ namespace dovaky
             safe->processor.randomKit();   // nouveaux sons dans ce style (le kit d'avant reste accessible)
             safe->refreshAll();
         };
-        juce::CallOutBox::launchAsynchronously (std::move (picker), allStyleBox.getBounds(), this);
+        StylePicker::open (std::move (picker), allStyleBox);
     }
 
     void DovakyBeatEditor::updateExportChips()

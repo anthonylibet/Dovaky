@@ -382,4 +382,60 @@ namespace dovaky
         }
         juce::Label::paint (g);
     }
+
+    //== Dovaky Sampler et Dovaky FX ==============================================
+    juce::Font SamplerLook::getTextButtonFont (juce::TextButton&, int buttonHeight)
+    {
+        return juce::Font (juce::FontOptions (juce::jmin (12.5f, (float) buttonHeight * 0.5f), juce::Font::bold));
+    }
+
+    juce::Font SamplerLook::getComboBoxFont (juce::ComboBox&) { return juce::Font (juce::FontOptions (12.5f)); }
+
+    juce::Label* SamplerLook::createSliderTextBox (juce::Slider& slider)
+    {
+        auto* label = DovakyLook::createSliderTextBox (slider);
+        label->setFont (juce::Font (juce::FontOptions (11.0f)));
+        return label;
+    }
+
+    int SamplerLook::getSliderThumbRadius (juce::Slider& slider)
+    {
+        // Faders d'EQ : la poignee est une barre fine, la course prend toute la hauteur
+        return slider.getName() == "eq" ? 3 : DovakyLook::getSliderThumbRadius (slider);
+    }
+
+    void SamplerLook::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos, float minSliderPos,
+                                        float maxSliderPos, juce::Slider::SliderStyle style, juce::Slider& slider)
+    {
+        if (slider.getName() != "eq")
+        {
+            DovakyLook::drawLinearSlider (g, x, y, width, height, sliderPos, minSliderPos, maxSliderPos, style, slider);
+            return;
+        }
+        // Petit fader d'EQ : la barre part de 0 dB (le milieu) vers le haut ou le bas
+        const auto track = juce::Rectangle<float> ((float) x + (float) width * 0.5f - 3.5f, (float) y - 3.0f, 7.0f, (float) height + 6.0f);
+        g.setColour (colours::cellOff);
+        g.fillRoundedRectangle (track, 4.0f);
+        const float zero = (float) slider.getPositionOfValue (0.0);
+        auto fill = juce::Rectangle<float>::leftTopRightBottom (track.getX(), juce::jmin (zero, sliderPos), track.getRight(), juce::jmax (zero, sliderPos));
+        g.setColour (slider.findColour (juce::Slider::rotarySliderFillColourId).withMultipliedAlpha (slider.isEnabled() ? 1.0f : 0.5f));
+        g.fillRoundedRectangle (fill.withHeight (juce::jmax (2.0f, fill.getHeight())), 3.0f);
+        g.setColour (colours::textDim.withAlpha (0.7f));
+        g.fillRect (track.getX() - 3.0f, zero - 0.5f, track.getWidth() + 6.0f, 1.0f);
+        g.setColour (colours::text);
+        g.fillRoundedRectangle (track.getX() - 5.0f, sliderPos - 2.5f, track.getWidth() + 10.0f, 5.0f, 2.5f);
+    }
+
+    void LedButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+    {
+        const auto dot = getLocalBounds().toFloat().withSizeKeepingCentre (9.0f, 9.0f);
+        if (highlighted || down)
+        {
+            g.setColour (juce::Colours::white.withAlpha (down ? 0.2f : 0.1f));
+            g.fillEllipse (dot.expanded (3.0f));
+        }
+        // Toujours un rond plein : couleur de la piste si la section est allumee, gris sinon
+        g.setColour (on ? colour : colours::cellOffAlt);
+        g.fillEllipse (dot.expanded (1.0f));
+    }
 }

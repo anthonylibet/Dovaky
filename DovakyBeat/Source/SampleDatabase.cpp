@@ -22,7 +22,7 @@ namespace dovaky
                 return 10.0;
             switch (category)
             {
-                case cat808: case catBass: case catFx: case catVocal: case catCymbal: return 8.0;
+                case cat808: case catBass: case catFx: case catVocal: case catCymbal: case catCrash: case catRide: return 8.0;
                 default:                                                return 4.0;
             }
         }
@@ -442,6 +442,7 @@ namespace dovaky
                 e.category = fromName;
             if (e.category == catHat && fromName == catOpenHat)
                 e.category = catOpenHat;
+            e.category = refineCymbal (e.category, path, info->tags);
         }
         else
         {
@@ -940,6 +941,8 @@ namespace dovaky
                 c.entry.pack = f.getProperty ("pk", "").toString();
                 c.entry.styles = fromVar (f.getProperty ("st", {}));
                 c.entry.tags = fromVar (f.getProperty ("tg", {}));
+                // Bibliotheque d'avant les types Crash et Ride : precises tout de suite, sans nouvelle analyse
+                c.entry.category = refineCymbal (c.entry.category, c.entry.file.getFullPathName(), c.entry.tags);
                 c.entry.source = f.getProperty ("src", "nom").toString();
                 c.entry.seconds = (float) (double) f.getProperty ("d", 0.0);
                 c.entry.key = f.getProperty ("k", "").toString();

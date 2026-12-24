@@ -81,6 +81,14 @@ namespace dovaky
                 break;
             }
 
+            case catRide:                                             // a la noire ou a la croche
+            {
+                const int grid = chance (0.5f) ? 4 : 2;
+                for (int s = 0; s < stepsPerBar; s += grid)
+                    bar[(size_t) s] = stepOn;
+                break;
+            }
+
             case catOpenHat:
                 for (int s = 2; s < stepsPerBar; s += 4)
                     if (chance (0.6f)) bar[(size_t) s] = stepOn;
@@ -91,7 +99,7 @@ namespace dovaky
                     if (chance (s % 2 == 0 ? 0.7f : 0.45f)) bar[(size_t) s] = s % 4 == 2 ? stepOn : stepOn;
                 break;
 
-            case catCymbal: case catFx:
+            case catCymbal: case catCrash: case catFx:
                 bar[0] = stepOn;
                 break;
 
@@ -139,7 +147,7 @@ namespace dovaky
         if (category == catHat && chance (0.6f))
             for (int s = 12; s < stepsPerBar; ++s)
                 lane[(size_t) ((numBars - 1) * stepsPerBar + s)] = s == 15 ? stepOn : stepOn;
-        if (category == catCymbal || category == catFx)
+        if (category == catCymbal || category == catCrash || category == catFx)
             for (int b = 1; b < numBars; ++b)
                 lane[(size_t) (b * stepsPerBar)] = stepOff;      // une seule fois, au debut des 4 mesures
 

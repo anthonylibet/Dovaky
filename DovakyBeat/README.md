@@ -230,12 +230,12 @@ que Dovaky Beat, qui jouent quand Ableton joue. Un dossier ajouté dans l'un des
 | | |
 |---|---|
 | **Types** | Au départ : un **Riser**, un **Downlifter**, un **Impact**, et trois pistes sans type (**Any FX**). Les autres types : **Sub**, **Transition**, **Synth FX**, **Voice FX**, **Noise**. Un son peut avoir **plusieurs types** (*Riser White Noise* est un riser et un noise). Le type se lit dans le nom, les tags Splice et le dossier. Changer de type garde le son s'il est aussi de ce type, sinon en tire un autre. |
-| **Placer un son** | **Attrape la forme d'onde** et glisse-la. Un simple clic ne déplace rien. **GRID** (en haut à droite) : Off, 1/16, 1/8, 1/4 ou 1 bar ; **Maj** pendant le geste fait l'inverse (libre si la grille est allumée). Le triangle marque le repère : la **fin** d'un riser, le **début** des autres. |
-| **REPEAT EVERY** | Tous les combien de mesures les FX reviennent (1 à 32, 8 par défaut). Un son plus long double cette durée pour sa piste. |
-| **Style** | Un par piste (le même panneau de styles que Dovaky Beat), et **ALL TRACKS** en haut pour toutes les pistes d'un coup. |
+| **Placer un son** | **Attrape la forme d'onde** et glisse-la. Un simple clic ne déplace rien. **GRID** (en bas à droite) : Off, 1/16, 1/8, 1/4 ou 1 bar ; **Maj** pendant le geste fait l'inverse (libre si la grille est allumée). Le triangle marque le repère : la **fin** d'un riser, le **début** des autres. |
+| **REPEAT** | En bas à gauche : tous les combien de mesures les FX reviennent (1 à 32, 8 par défaut). Un son plus long double cette durée pour sa piste. |
+| **Style** | Un par piste (le même panneau de styles que Dovaky Beat), et **All tracks** en haut pour toutes les pistes d'un coup. |
 | **Durée mini / maxi** | Tire les deux ronds de la plage : *Any time*, *4 – 12 s*, *< 3 s*… par piste ou pour toutes. C'est la durée **entendue**, pitch compris. Double-clic : toutes les durées. |
 | **PITCH** | −24 à +24 demi-tons. Plus grave = plus long, plus aigu = plus court ; un riser arrive toujours au même endroit. |
-| **Le reste** | ◀ ▶ 🎲, ▶ écouter, **VOL**, ON / OFF, sons récents, **Normalize**, ↶ ↷. |
+| **Le reste** | ◀ ▶ 🎲, ▶ écouter, **Volume**, la diode à gauche (piste allumée / coupée), sons récents, **Normalize**, ↶ ↷. |
 
 **Glisser le nom** d'un son dans Ableton y dépose le sample d'origine, à sa hauteur d'origine : si la piste est transposée,
 l'infobulle du nom indique la valeur de Transpose à mettre sur le clip.
@@ -258,7 +258,7 @@ Dovaky Beat (c'est Dovaky Beat qui l'analyse et la tient à jour ; le sampler la
 
 | | |
 |---|---|
-| **Type** | Kick, Snare, Bass… Changer de type tire un son de ce type (le style est gardé s'il a des sons de ce type) ; la couleur, elle, ne suit pas le type : elle se choisit dans les **réglages** du sampler. |
+| **Type** | Kick, Snare, Crash, Ride, Bass… (**Cymbal** : toutes les cymbales, crash et ride compris). Changer de type tire un son de ce type (le style est gardé s'il a des sons de ce type) ; la couleur, elle, ne suit pas le type : elle se choisit dans les **réglages** du sampler. |
 | **Style** | Le même grand panneau des styles que dans Dovaky Beat (plusieurs choix possibles). |
 | **◀ ▶ 🎲 ▶** | Son précédent / suivant, son au hasard (les plus récents sortent plus souvent), écouter. |
 | **Pack · Similaires · Filtre · ★ · Favoris** | Rester dans le pack du son, sons qui sonnent le plus pareil, filtre par mots (*punchy 909*), garder le son en favori, ne parcourir que les favoris : exactement comme sur une piste. |

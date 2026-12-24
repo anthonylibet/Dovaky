@@ -94,7 +94,9 @@ namespace dovaky
             if (hat)                                                                        return open ? catOpenHat : catHat;
             if (has (t, { "shaker", "shakers", "shake", "tamb", "tambourine", "tambo" }))     return catShaker;
             if (has (t, { "tom", "toms", "floortom" }))                                      return catTom;
-            if (has (t, { "crash", "ride", "rides", "cymbal", "cymbals", "splash", "china", "cym" })) return catCymbal;
+            if (has (t, { "crash", "crashes" }))                                             return catCrash;
+            if (has (t, { "ride", "rides" }))                                                return catRide;
+            if (has (t, { "cymbal", "cymbals", "splash", "china", "cym" }))                  return catCymbal;
             if (has (t, { "perc", "percs", "percussion", "conga", "congas", "bongo", "bongos", "cowbell", "clave",
                           "claves", "woodblock", "block", "timbale", "timbales", "tabla", "guiro", "cabasa", "triangle",
                           "snap", "snaps", "fingersnap", "click", "tick", "knock", "zap" }))      return catPerc;
@@ -481,6 +483,17 @@ namespace dovaky
     int classifySample (const juce::File& file)
     {
         return isAudioFile (file) ? classifySamplePath (file.getFullPathName()) : -1;
+    }
+
+    int refineCymbal (int category, const juce::String& path, const juce::StringArray& tags)
+    {
+        if (category != catCymbal)
+            return category;
+        // Le nom d'abord, puis les tags
+        for (const int c : { classifySamplePath (path), categoryFromTags (tags) })
+            if (c == catCrash || c == catRide)
+                return c;
+        return category;
     }
 
     int categoryFromTags (const juce::StringArray& tags)

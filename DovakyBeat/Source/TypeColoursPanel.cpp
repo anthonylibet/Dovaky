@@ -33,7 +33,7 @@ namespace dovaky
         };
         addAndMakeVisible (resetButton);
 
-        setSize (540, 46 + (int) types.size() * 24 + 14);
+        setSize (540, 46 + (int) types.size() * 22 + 14);
         select (isLaneCategory (selectedCategory) ? selectedCategory : catKick);
     }
 
@@ -44,7 +44,7 @@ namespace dovaky
 
     juce::Rectangle<int> TypeColoursPanel::rowBounds (int index) const
     {
-        return { 12, 46 + index * 24, 190, 22 };
+        return { 12, 46 + index * 22, 190, 21 };
     }
 
     void TypeColoursPanel::select (int category)

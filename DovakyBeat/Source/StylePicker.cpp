@@ -165,11 +165,27 @@ namespace dovaky
         viewport.setScrollBarsShown (true, false);
         addAndMakeVisible (viewport);
 
-        const int contentWidth = panelWidth - 32 - viewport.getScrollBarThickness();
-        const int contentHeight = families.empty() ? 40 : cards->layout (contentWidth);
-        cards->setSize (contentWidth, contentHeight);
-        setSize (panelWidth, juce::jmin (maxPanelHeight, 16 + 40 + 10 + contentHeight + 16));
+        anyFamily = ! families.empty();
+        fit (panelWidth, maxPanelHeight);
         setFilter (currentFilter);
+    }
+
+    void StylePicker::fit (int width, int maxHeight)
+    {
+        const int contentWidth = width - 32 - viewport.getScrollBarThickness();
+        const int contentHeight = anyFamily ? cards->layout (contentWidth) : 40;
+        cards->setSize (contentWidth, contentHeight);
+        setSize (width, juce::jmin (maxHeight, 16 + 40 + 10 + contentHeight + 16));
+    }
+
+    void StylePicker::open (std::unique_ptr<StylePicker> picker, const juce::Component& anchor)
+    {
+        const auto target = anchor.getScreenBounds();
+        constexpr int border = 60;   // bord et fleche du CallOutBox
+        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (target))
+            if (const auto room = display->userArea.reduced (border / 2); ! room.isEmpty())
+                picker->fit (juce::jmin (panelWidth, room.getWidth()), juce::jmin (maxPanelHeight, room.getHeight()));
+        juce::CallOutBox::launchAsynchronously (std::move (picker), target, nullptr);
     }
 
     StylePicker::~StylePicker()

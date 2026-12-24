@@ -25,6 +25,9 @@ namespace dovaky
         void paint (juce::Graphics&) override;
         void resized() override;
 
+        /** Ouvre le panneau sous "anchor", sur l'ecran : il peut etre plus large que le plugin sans etre rogne. */
+        static void open (std::unique_ptr<StylePicker>, const juce::Component& anchor);
+
         static constexpr int panelWidth = 1120;
         static constexpr int maxPanelHeight = 600;
 
@@ -33,12 +36,14 @@ namespace dovaky
         void toggle (const juce::String& part);
         void setFilter (const juce::String& newFilter);
         void close();
+        void fit (int width, int maxHeight);
 
         juce::Colour colour;
         juce::String titleText, filter, initialFilter;
         juce::TextButton allButton, doneButton;
         juce::Viewport viewport;
         std::unique_ptr<Cards> cards;
+        bool anyFamily = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StylePicker)
     };

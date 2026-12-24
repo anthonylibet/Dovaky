@@ -325,42 +325,6 @@ namespace dovaky::sampler
         bool snapsToGrid (const juce::MouseEvent& e) const { return gridButton.getToggleState() != e.mods.isShiftDown(); }
     };
 
-    /** Le look de Dovaky, en un peu plus petit (le sampler a beaucoup de reglages).
-        Les curseurs nommes "eq" sont de petits faders verticaux qui partent du milieu (0 dB). */
-    class SamplerLook : public DovakyLook
-    {
-    public:
-        juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
-        juce::Font getComboBoxFont (juce::ComboBox&) override;
-        juce::Label* createSliderTextBox (juce::Slider&) override;
-        int getSliderThumbRadius (juce::Slider&) override;
-        void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height, float sliderPos, float minSliderPos,
-                               float maxSliderPos, juce::Slider::SliderStyle, juce::Slider&) override;
-    };
-
-    /** Petite diode : allume / coupe une section. Toujours un rond plein : gris = coupee, couleur de la piste = allumee. */
-    class LedButton : public juce::Button
-    {
-    public:
-        LedButton() : juce::Button ("power") { setWantsKeyboardFocus (false); }
-        void setLed (bool nowOn, bool nowUsed, juce::Colour newColour)
-        {
-            if (nowOn != on || nowUsed != used || newColour != colour)
-            {
-                on = nowOn;
-                used = nowUsed;
-                colour = newColour;
-                repaint();
-            }
-        }
-        bool isLit() const { return on; }
-        void paintButton (juce::Graphics&, bool highlighted, bool down) override;
-
-    private:
-        bool on = false, used = false;
-        juce::Colour colour;
-    };
-
     /** Petit potard : nom au-dessus, valeur en dessous, relie a un parametre. */
     struct Knob
     {

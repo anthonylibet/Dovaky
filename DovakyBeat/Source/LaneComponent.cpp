@@ -380,8 +380,7 @@ namespace dovaky
             safe->processor.randomSample (safe->lane);       // un son du (des) style(s) choisi(s)
             safe->refresh();
         };
-        auto* top = getTopLevelComponent();
-        juce::CallOutBox::launchAsynchronously (std::move (picker), top->getLocalArea (anchor->getParentComponent(), anchor->getBounds()), top);
+        StylePicker::open (std::move (picker), *anchor);
     }
 
     LaneComponent::LaneComponent (DovakyBeatProcessor& p, int laneIndex)

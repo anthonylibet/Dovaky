@@ -10,6 +10,8 @@ namespace dovaky
 
     /** Categorie d'apres les tags Splice ("drums, kicks, techno") ; -1 si aucun tag de batterie. */
     int categoryFromTags (const juce::StringArray& tags);
+    /** Une cymbale dont le nom ou les tags disent crash ou ride : ce type-la. */
+    int refineCymbal (int category, const juce::String& path, const juce::StringArray& tags);
 
     /** Vrai si le nom ou les dossiers designent une boucle (loop, bpm, groove, fill...). */
     bool looksLikeLoop (const juce::String& path);

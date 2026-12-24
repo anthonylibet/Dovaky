@@ -35,6 +35,8 @@ namespace dovaky
             0xffff7eb6,   // perc
             0xffff9a4d,   // tom
             0xffd8e86a,   // cymbal
+            0xfff2e24d,   // crash
+            0xffb4d455,   // ride
             0xffff3d6e,   // 808
             0xff9b87ff,   // fx
             0xfff59bff,   // vocal

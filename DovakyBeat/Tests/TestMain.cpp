@@ -115,7 +115,15 @@ public:
         expectEquals (classifySamplePath ("/x/p/Z/shaker_tick.wav"), (int) catShaker);
         expectEquals (classifySamplePath ("/x/p/Z/Conga_Hi.wav"), (int) catPerc);
         expectEquals (classifySamplePath ("/x/p/Z/Tom_Low.wav"), (int) catTom);
-        expectEquals (classifySamplePath ("/x/p/Z/Crash_Big.wav"), (int) catCymbal);
+        expectEquals (classifySamplePath ("/x/p/Z/Crash_Big.wav"), (int) catCrash);
+        expectEquals (classifySamplePath ("/x/p/Z/Ride_Bell_02.wav"), (int) catRide);
+        expectEquals (classifySamplePath ("/x/p/Z/Splash_02.wav"), (int) catCymbal);
+        expectEquals (categoryFromTags ({ "drums", "cymbals", "crashes" }), (int) catCrash);
+        expectEquals (refineCymbal (catCymbal, "/x/p/Z/ABC_Ride_02.wav", { "cymbals" }), (int) catRide, "bibliotheque d'avant : le nom precise");
+        expectEquals (refineCymbal (catCymbal, "/x/p/Z/ABC_02.wav", { "cymbals", "crash" }), (int) catCrash);
+        expectEquals (refineCymbal (catKick, "/x/p/Z/ABC_Ride_02.wav", {}), (int) catKick);
+        expect (categoryMatches (catCymbal, catCrash) && categoryMatches (catCymbal, catRide) && ! categoryMatches (catCrash, catRide));
+        expect (! categoryMatches (catCrash, catCymbal));
         expectEquals (classifySamplePath ("/x/p/Z/808_Long_C.wav"), (int) cat808);
         expectEquals (classifySamplePath ("/x/p/Z/808_Kick.wav"), (int) catKick);
         expectEquals (classifySamplePath ("/x/p/Z/Riser_Noise.wav"), (int) catFx);
@@ -6848,20 +6856,30 @@ static int snapshotFx (const juce::File& png)
     return ok ? 0 : 1;
 }
 
-/** Un vrai clic (appui, 100 ms, relache) sur le menu Style du sampler, puis Done : une seule fenetre s'ouvre, et se
-    ferme. Demande un ecran (xvfb-run), donc hors des tests habituels : --ui-style-click. */
-static int uiStyleClick()
+/** Un vrai clic (appui, 100 ms, relache) sur le menu Style, puis Done : une seule fenetre s'ouvre, tient en entier sur
+    l'ecran (jamais rognee par le plugin), et se ferme. Demande un ecran (xvfb-run), donc hors des tests habituels :
+    --ui-style-click. */
+static bool uiStyleClick (juce::AudioProcessor& proc)
 {
-    sampler::SamplerProcessor proc;
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     editor->addToDesktop (0);
     editor->setVisible (true);
-    juce::Component* style = nullptr;
-    for (auto* c : editor->getChildren())
-        if (dynamic_cast<StyleBox*> (c) != nullptr)
-            style = c;
+    std::function<juce::Component* (juce::Component&)> find = [&] (juce::Component& parent) -> juce::Component*
+    {
+        for (auto* c : parent.getChildren())
+        {
+            if (! c->isVisible())
+                continue;
+            if (dynamic_cast<StyleBox*> (c) != nullptr)
+                return c;
+            if (auto* inside = find (*c))
+                return inside;
+        }
+        return nullptr;
+    };
+    auto* style = find (*editor);
     if (style == nullptr)
-        return 1;
+        return false;
     const auto at = editor->getLocalArea (style, style->getLocalBounds()).getCentre().toFloat();
     auto mouse = [&] (bool down)
     {
@@ -6871,28 +6889,51 @@ static int uiStyleClick()
     };
     auto* modals = juce::ModalComponentManager::getInstance();
     int opened = -1, left = -1;
+    bool whole = false;
     juce::Timer::callAfterDelay (300, [&] { mouse (false); mouse (true); });
     juce::Timer::callAfterDelay (400, [&] { mouse (false); });
     juce::Timer::callAfterDelay (460, [&]
     {
         opened = modals->getNumModalComponents();
         if (opened > 0)
-            for (auto* c : modals->getModalComponent (0)->getChildComponent (0)->getChildren())
+        {
+            auto* box = modals->getModalComponent (0);
+            whole = box->getParentComponent() == nullptr
+                    && juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.contains (box->getScreenBounds());
+            for (auto* c : box->getChildComponent (0)->getChildren())
                 if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Done")
                     b->onClick();
+        }
     });
     juce::Timer::callAfterDelay (490, [&] { left = modals->getNumModalComponents(); });
     juce::Timer::callAfterDelay (1200, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
     juce::MessageManager::getInstance()->runDispatchLoop();
-    std::cout << "Fenetres de style : " << opened << " ouverte(s), " << left << " apres Done" << std::endl;
-    return opened == 1 && left == 0 ? 0 : 1;
+    std::cout << "Fenetres de style, " << proc.getName() << " : " << opened << " ouverte(s), " << (whole ? "entiere" : "ROGNEE")
+              << ", " << left << " apres Done" << std::endl;
+    return opened == 1 && left == 0 && whole;
+}
+
+static int uiStyleClick (const juce::String& which)
+{
+    if (which == "fx")
+    {
+        fxp::FxProcessor proc;
+        return uiStyleClick (proc) ? 0 : 1;
+    }
+    if (which == "beat")
+    {
+        DovakyBeatProcessor proc;
+        return uiStyleClick (proc) ? 0 : 1;
+    }
+    sampler::SamplerProcessor proc;
+    return uiStyleClick (proc) ? 0 : 1;
 }
 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
-    if (argc == 2 && juce::String (argv[1]) == "--ui-style-click")
-        return uiStyleClick();
+    if (argc == 3 && juce::String (argv[1]) == "--ui-style-click")
+        return uiStyleClick (juce::String (argv[2]));   // fx, beat ou sampler
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
     {
         juce::String mode (argv[1]);

@@ -107,7 +107,7 @@ namespace dovaky::fxp
 
         struct Row
         {
-            juce::TextButton power;
+            LedButton power;
             juce::ComboBox type;
             StyleBox style;
             TimeRange time;
@@ -117,9 +117,9 @@ namespace dovaky::fxp
                        dice { IconButton::Icon::dice, "Random sound (type, style and time of this track)" },
                        play { IconButton::Icon::play, "Listen" };
             juce::Slider pitch, volume;
+            juce::Label pitchLabel, volumeLabel;
             juce::Label timing;
             std::unique_ptr<FxTimeline> timeline;
-            std::unique_ptr<ButtonAttachment> powerAttachment;
             std::unique_ptr<SliderAttachment> pitchAttachment, volumeAttachment;
             bool shownPreviewing = false;
         };
@@ -133,22 +133,26 @@ namespace dovaky::fxp
         /** Un autre son si celui de la piste ne correspond plus a ce qu'on demande. */
         void replaceIfNeeded (int track);
         juce::Rectangle<int> rowBounds (int track) const;
+        void setParam (const juce::String& id, float value);
 
         FxProcessor& processor;
-        DovakyLook look;
+        SamplerLook look;
         juce::TooltipWindow tooltips { this, 600 };
 
         IconButton undoButton { IconButton::Icon::undo, "Undo" }, redoButton { IconButton::Icon::redo, "Redo" };
         IconButton libraryButton { IconButton::Icon::folder, "Sample library (folders, Splice)" };
-        juce::ComboBox recentBox, loopBox, gridBox;
+        juce::ComboBox recentBox;
+        std::array<juce::TextButton, numLoopChoices> loopButtons;
+        std::array<juce::TextButton, numGridChoices> gridButtons;
         juce::TextButton normalizeButton { "Normalize" };
-        std::unique_ptr<ComboAttachment> recentAttachment, loopAttachment;
+        std::unique_ptr<ComboAttachment> recentAttachment;
         std::unique_ptr<ButtonAttachment> normalizeAttachment;
         StyleBox allStyle;
         TimeRange allTime;
         juce::Label status;
         std::array<Row, numTracks> rows;
         std::unique_ptr<LibraryPanel> libraryPanel;
+        juce::Rectangle<int> playBlock, loopTrack, gridTrack;   // bas de la fenetre : Repeat et Grid
         double lastBpm = 0.0, lastLoop = 0.0;
         bool wasPlaying = false;
 
