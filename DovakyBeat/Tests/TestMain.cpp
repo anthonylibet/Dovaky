@@ -5104,7 +5104,7 @@ struct SamplerTests : public juce::UnitTest
                         float lo = 1.0f, hi = -1.0f;
                         for (double t = at - 2.0 * slope; t <= at + 2.0 * slope + 1.0; t += juce::jmax (0.25, slope * 0.1))
                         {
-                            const float v = (float) std::sin (juce::MathConstants<double>::twoPi * 100.0 * t / 48000.0);
+                            const float v = 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * 100.0 * t / 48000.0);   // vrai niveau
                             lo = juce::jmin (lo, v);
                             hi = juce::jmax (hi, v);
                         }
@@ -5125,6 +5125,65 @@ struct SamplerTests : public juce::UnitTest
                 }
             }
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull(), "dessin du sidechain");
+            {
+                // L'hote joue, plus aucune note : le sidechain est repris a chaque mesure, la ou tombait la note, et un
+                // changement (volume, son) sur l'autre piste se voit
+                SamplerProcessor q;
+                FakeHead head;
+                q.setPlayHead (&head);
+                expect (q.loadLibrarySample (wav));
+                expect (q.enableAllBuses());
+                q.setRateAndBufferSizeDetails (48000.0, 512);
+                q.prepareToPlay (48000.0, 512);
+                q.setWaveSource (Wave::sidechain);
+                EnvelopeView shown (q);
+                shown.setSize (800, 300);
+                juce::int64 clock = 0;
+                auto play = [&] (double beats, float level, juce::int64 noteAt = -1)
+                {
+                    const auto until = (juce::int64) (beats * 24000.0);
+                    for (; clock < until; clock += 512)
+                    {
+                        juce::AudioBuffer<float> in (2, 512);
+                        for (int i = 0; i < 512; ++i)
+                            for (int c = 0; c < 2; ++c)   // un coup au 2e temps de chaque mesure (24000 echantillons par temps)
+                                in.setSample (c, i, (clock + i) % 96000 >= 24000 && (clock + i) % 96000 < 36000 ? level : 0.0f);
+                        juce::MidiBuffer notes;
+                        if (noteAt >= clock && noteAt < clock + 512)
+                            notes.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), (int) (noteAt - clock));
+                        head.ppq = (double) clock / 24000.0;
+                        q.processBlock (in, notes);
+                    }
+                };
+                SamplerProcessor::SidechainTake t;
+                play (1.6, 0.5f);
+                expect (q.followSidechain (t) && ! t.played, "sans aucune note : depuis le debut de la mesure");
+                expectWithinAbsoluteError (t.samples[(size_t) t.preRoll + 24001], 0.5f, 1.0e-6f);
+                play (7.0, 0.5f, 120000);                              // une note au 2e temps de la mesure 2
+                expect (q.followSidechain (t) && t.played);
+                expectWithinAbsoluteError (t.samples[(size_t) t.preRoll], 0.5f, 1.0e-6f);
+                expectWithinAbsoluteError (t.samples[(size_t) t.preRoll - 1], 0.0f, 1.0e-6f);
+                const int note = t.note;
+                const auto loud = shown.createComponentSnapshot (shown.getLocalBounds());
+                play (9.6, 0.2f);                                      // l'autre piste baisse ; la reprise est au temps 9
+                expect (q.followSidechain (t) && ! t.played);
+                expectEquals (t.note, note + 1, "une seule reprise par mesure");
+                expectWithinAbsoluteError (t.samples[(size_t) t.preRoll], 0.2f, 1.0e-6f);
+                expectWithinAbsoluteError (t.samples[(size_t) t.preRoll - 1], 0.0f, 1.0e-6f, "a l'echantillon pres");
+                const auto soft = shown.createComponentSnapshot (shown.getLocalBounds());
+                const auto geo = shown.computeGeometry();
+                const int x = (int) geo.xForHeard (6000.0), y = (int) (geo.area.getCentreY() - geo.area.getHeight() * 0.5f * 0.92f * 0.35f);
+                expect (loud.getPixelAt (x, y) != soft.getPixelAt (x, y), "moins fort : dessine moins haut");
+                play (25.6, 0.3f);
+                expect (q.followSidechain (t));
+                expectEquals (t.note, note + 5);
+                expectWithinAbsoluteError (t.samples[(size_t) t.preRoll], 0.3f, 1.0e-6f);
+                head.playing = false;
+                play (32.0, 0.3f);
+                expect (q.followSidechain (t));
+                expectEquals (t.note, note + 5, "hote arrete : plus de reprise");
+                q.setPlayHead (nullptr);
+            }
             p.releaseResources();
 
             // L'autre son : joue par le moteur (tel qu'on l'entend), a la place de la forme d'onde de A

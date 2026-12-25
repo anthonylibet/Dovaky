@@ -271,12 +271,13 @@ namespace dovaky::sampler
             int preRoll = 0;
             double rate = 0.0;
             int note = -1;
+            bool played = true;   // false : pas de note, repris au meme endroit de la mesure (voir processBlock)
         };
         bool readSidechainTake (SidechainTake& take) const;
         /** Pareil pour l'affichage, en entier : take garde ce qu'il a deja de la meme note, seule la suite est lue.
             false aussi si rien n'a ete enregistre depuis prepareToPlay. */
         bool followSidechain (SidechainTake& take) const;
-        /** Numero de la derniere note vue par le sidechain (-1 : aucune). */
+        /** Numero du dernier enregistrement du sidechain (une note ou une reprise ; -1 : aucun). */
         int sidechainNoteCount() const { return sidechainNotes.load (std::memory_order_acquire); }
         static constexpr int sidechainPreRollSamples = 1 << 14;   // jusqu'a 50 ms avant la note, meme a 192 kHz
         static constexpr int sidechainRawSamples = 1 << 20;    // 21 s a 48 kHz : ce qu'on peut afficher
@@ -396,7 +397,10 @@ namespace dovaky::sampler
         std::array<float, numLayers> layerGain { -1.0f, -1.0f };   // Mute / Solo, avec un court fondu (< 0 : au debut)
         juce::AudioBuffer<float> layerMix;                         // un son seul, le temps de le baisser
         std::atomic<bool> sidechainConnected { false };
-        std::atomic<bool> sidechainRecording { false };   // une note est arrivee depuis prepareToPlay
+        std::atomic<bool> sidechainRecording { false };   // une note (ou une mesure) est arrivee depuis prepareToPlay
+        std::atomic<bool> sidechainPlayed { true };       // l'enregistrement en cours part d'une note jouee
+        double sidechainAnchor = 0.0;                     // fil audio : ou tombait la derniere note, en temps de l'hote
+        bool soundIdle = true;                            // fil audio : aucun son en cours a la fin du bloc precedent
         bool readSidechain (SidechainTake& take, int from, int limit) const;
         std::atomic<double> sidechainRate { 44100.0 };
         juce::AudioBuffer<float> sidechainCopy;     // l'entree du bloc (le buffer est ensuite efface pour la sortie)

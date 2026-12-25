@@ -500,6 +500,8 @@ namespace dovaky::sampler
         sidechainRecording = false;
         sidechainRawWritten = 0;
         sidechainPre = 0;
+        sidechainAnchor = 0.0;
+        soundIdle = true;
         std::fill (preRollRing.get(), preRollRing.get() + sidechainPreRollSamples, 0.0f);
         preRollPos = 0;
         for (auto& layer : layers)
@@ -751,11 +753,19 @@ namespace dovaky::sampler
         }
         sidechainConnected = sidechainChannels > 0;
         int sidechainNoteAt = -1;   // derniere note du bloc : l'enregistrement repart de la
+        bool sidechainAgain = false;   // ... ou elle repart sans note, au meme endroit de la mesure
         buffer.clear();
+        double hostBeat = -1.0, barBeats = 4.0;   // position de l'hote s'il joue (< 0 : non), longueur de la mesure
         if (auto* head = getPlayHead())
             if (auto pos = head->getPosition())
+            {
                 if (auto b = pos->getBpm())
                     bpm = *b;
+                if (pos->getIsPlaying())
+                    hostBeat = pos->getPpqPosition().orFallback (-1.0);
+                if (const auto signature = pos->getTimeSignature(); signature.hasValue() && signature->numerator > 0 && signature->denominator > 0)
+                    barBeats = signature->numerator * 4.0 / signature->denominator;
+            }
 
         const bool layerOn = isLayerOn();
         if (layerWasOn && ! layerOn)
@@ -831,6 +841,25 @@ namespace dovaky::sampler
                 schedule (2, 0, 0.0f, at);
         }
 
+        // Le sidechain affiche doit suivre ce qu'on change sur l'autre piste, meme sans nouvelle note : une fois le
+        // son termine, il est repris a chaque mesure, la ou tombait la derniere note
+        if (hostBeat >= 0.0 && tempo > 0.0)
+        {
+            const double samplesPerBeat = rate * 60.0 / tempo;
+            if (sidechainNoteAt >= 0)
+                sidechainAnchor = hostBeat + sidechainNoteAt / samplesPerBeat;
+            else if (soundIdle)
+            {
+                const double bars = std::ceil ((hostBeat - sidechainAnchor) / barBeats - 0.5 / (samplesPerBeat * barBeats));   // (a un demi-echantillon pres)
+                const double at = (sidechainAnchor + bars * barBeats - hostBeat) * samplesPerBeat;
+                if (at < numSamples - 0.5)
+                {
+                    sidechainNoteAt = juce::jlimit (0, numSamples - 1, (int) std::round (at));
+                    sidechainAgain = true;
+                }
+            }
+        }
+
         // Chaque son joue ses notes arrivees a echeance dans ce bloc
         for (int i = 0; i < numLayers; ++i)
         {
@@ -900,6 +929,7 @@ namespace dovaky::sampler
                                                                           % sidechainPreRollSamples)], std::memory_order_relaxed);
                 sidechainPre.store (pre, std::memory_order_relaxed);
                 sidechainRawWritten.store (pre, std::memory_order_release);
+                sidechainPlayed.store (! sidechainAgain, std::memory_order_relaxed);
                 sidechainRecording = true;
                 captureSidechain (sidechainCopy, sidechainNoteAt, n - sidechainNoteAt);
                 pushPreRoll (mono + sidechainNoteAt, n - sidechainNoteAt);
@@ -920,9 +950,11 @@ namespace dovaky::sampler
         sampleClock += numSamples;
 
         std::vector<double> positionsNow;
+        soundIdle = true;
         for (auto& layer : layers)
         {
             layer.engine.playPositions (positionsNow);
+            soundIdle = soundIdle && positionsNow.empty() && layer.pendingCount == 0;
             for (size_t i = 0; i < layer.positions.size(); ++i)
                 layer.positions[i] = i < positionsNow.size() ? positionsNow[i] : -1.0;
         }
@@ -945,6 +977,7 @@ namespace dovaky::sampler
             return false;
         const int written = juce::jmin (limit, sidechainRawWritten.load (std::memory_order_acquire));
         const int pre = sidechainPre.load (std::memory_order_relaxed);
+        const bool played = sidechainPlayed.load (std::memory_order_relaxed);
         if (written > from)
         {
             take.samples.resize ((size_t) written);
@@ -956,6 +989,7 @@ namespace dovaky::sampler
         take.preRoll = pre;
         take.rate = sidechainRate.load();
         take.note = note;
+        take.played = played;
         return true;
     }
 

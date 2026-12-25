@@ -259,8 +259,8 @@ namespace dovaky::sampler
         };
         mutable Filtered filtered;
         mutable SamplerProcessor::SidechainTake shownTake;   // le sidechain affiche, depuis la derniere note
-        mutable float shownTakePeak = 0.0f;
-        mutable size_t shownTakeSeen = 0;                    // echantillons deja comptes dans shownTakePeak
+        mutable std::vector<float> shownSidechain;           // ce qu'on dessine : shownTake, puis la suite du precedent
+        mutable size_t shownTakeSeen = 0;                    // echantillons de shownTake deja copies dans shownSidechain
         // Align
         struct AlignInput
         {

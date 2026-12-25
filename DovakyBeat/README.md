@@ -372,8 +372,9 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
   - **B** (ou **A** si tu édites B) : l'autre son, **tel qu'on l'entend** (joué par le sampler sur la note
     racine : ses enveloppes, sa durée, son filtre…) ; pratique pour caler l'enveloppe de A sur l'attaque ou la
     fin de B.
-  - **SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, enregistré à partir de la
-    dernière note jouée (par exemple le kick d'une autre piste, pour sculpter une basse autour). L'entrée
+  - **SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, à son **vrai niveau** (toute la
+    hauteur = 0 dB), à partir de la dernière note jouée, puis repris **à chaque mesure** au même endroit tant que
+    l'hôte joue, même sans nouvelle note : ce qu'on change sur l'autre piste se voit (par exemple le kick d'une autre piste, pour sculpter une basse autour). L'entrée
     sidechain est coupée tant que l'hôte n'y envoie rien : route une piste vers le sidechain du plugin (si ton
     logiciel le permet), puis joue une note. Le sidechain sert seulement à l'affichage et à Align : il ne
     s'entend pas.

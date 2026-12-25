@@ -1561,7 +1561,7 @@ namespace dovaky::sampler
         }
         // Chaque note du sidechain : garder sa prise la plus longue (une nouvelle note remplace l'enregistrement)
         SamplerProcessor::SidechainTake take;
-        if (processor.readSidechainTake (take) && take.note >= listenFirstNote)
+        if (processor.readSidechainTake (take) && take.note >= listenFirstNote && take.played)
         {
             if (take.note != listenPending.note && listenPending.note >= 0)
                 keepTake (listenPending);
@@ -1628,24 +1628,34 @@ namespace dovaky::sampler
         double perHeard = 1.0;   // valeurs par echantillon entendu
         // Le son edite joue a son Offset apres la note : son temps h correspond au temps h + Offset de la reference
         double shift = processor.heardOffsetMs (processor.getEditLayer()) * 0.001 * geo.rate;
-        float peak = 0.0f;
+        float peak = 0.0f, fullScale = 0.0f;
         Colour colour;
         if (sidechain)
         {
-            const int before = shownTake.note;
+            // Un nouvel enregistrement remplace le precedent au fur et a mesure : la suite de l'ancien reste affichee
+            const int before = shownTake.note, preBefore = shownTake.preRoll;
             if (! processor.followSidechain (shownTake))
-                return;
-            const auto pre = (size_t) shownTake.preRoll;
-            if (shownTake.note != before || shownTakeSeen < pre || shownTakeSeen > shownTake.samples.size())
             {
-                shownTakePeak = 0.0f;
-                shownTakeSeen = pre;
+                shownSidechain.clear();
+                shownTakeSeen = 0;
+                return;
             }
-            for (; shownTakeSeen < shownTake.samples.size(); ++shownTakeSeen)
-                shownTakePeak = jmax (shownTakePeak, std::abs (shownTake.samples[shownTakeSeen]));
-            wave = shownTake.samples.data() + pre;
-            count = shownTake.samples.size() - pre;
-            peak = shownTakePeak;
+            if (shownTake.note != before || shownTakeSeen > shownTake.samples.size())
+            {
+                shownSidechain.resize (shownTake.preRoll == preBefore ? jmin (shownSidechain.size(), shownTakeSeen) : 0);
+                shownTakeSeen = 0;
+            }
+            if (shownSidechain.size() < shownTake.samples.size())
+                shownSidechain.resize (shownTake.samples.size());
+            std::copy (shownTake.samples.begin() + (std::ptrdiff_t) shownTakeSeen, shownTake.samples.end(),
+                       shownSidechain.begin() + (std::ptrdiff_t) shownTakeSeen);
+            shownTakeSeen = shownTake.samples.size();
+            const auto pre = (size_t) shownTake.preRoll;
+            wave = shownSidechain.data() + pre;
+            count = shownSidechain.size() - pre;
+            const auto range = FloatVectorOperations::findMinAndMax (wave, (int) count);
+            peak = count > 0 ? jmax (range.getEnd(), -range.getStart()) : 0.0f;
+            fullScale = 1.0f;   // a son vrai niveau : un changement de volume se voit
             perHeard = shownTake.rate / jmax (1.0, geo.rate);
             colour = colours::text;
         }
@@ -1664,7 +1674,7 @@ namespace dovaky::sampler
 
         // Dessinee comme la forme d'onde du son edite : on voit les cycles, donc la phase. Un peu transparente, pour
         // laisser voir le son edite derriere
-        const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f * 0.92f / peak;
+        const float midY = area.getCentreY(), halfH = area.getHeight() * 0.5f * 0.92f / jmax (peak, fullScale);
         const int columns = jmax (1, roundToInt (area.getWidth() * scale));
         const float w = 1.0f / scale;
         const auto fill = colour.withAlpha (0.2f), stroke = colour.withAlpha (0.8f);
@@ -2594,7 +2604,8 @@ namespace dovaky::sampler
         };
         setupWave (waveLayer, fr ("Shows the other sound (A or B) as you hear it, outlined over the waveform (click again: off)"),
                    SamplerProcessor::WaveSource::otherLayer);
-        setupWave (waveSidechain, fr ("Shows the sidechain input, outlined over the waveform, from the start of the last note "
+        setupWave (waveSidechain, fr ("Shows the sidechain input, outlined over the waveform at its real level, from the start of the last note, "
+                                      "then again every bar "
                                       "(to shape this sound around another track, a kick…; click again: off). "
                                       "Send a track to the sidechain input of Dovaky Sampler, then play a note"),
                    SamplerProcessor::WaveSource::sidechain);
