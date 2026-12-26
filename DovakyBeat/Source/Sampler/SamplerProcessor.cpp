@@ -899,10 +899,11 @@ namespace dovaky::sampler
                 l.pending[(size_t) k] = e;
             }
         };
-        auto noteOn = [&] (int note, float velocity, int at)
+        auto noteOn = [&] (int note, float velocity, int at, bool counts = true)
         {
             sidechainNoteAt = at;
-            lastNote = note;
+            if (counts)
+                lastNote = note;
             if (isLayerHeard (0) || (layerOn && isLayerHeard (1)))
                 port->push (song == LinkPort::noSong ? song : song + at, wallNow + at / rate * 1000.0);
             schedule (0, note, velocity, at);
@@ -914,7 +915,7 @@ namespace dovaky::sampler
         {
             if (previewNoteOn >= 0)
                 noteOff (previewNoteOn, 0);
-            noteOn (note, 1.0f, 0);
+            noteOn (note, 1.0f, 0, previewCounts.load());
             previewNoteOn = note;
             previewLeft = (int) (rate * 0.4);
         }
@@ -1500,6 +1501,7 @@ namespace dovaky::sampler
         state.setProperty ("uiSection", shownSection, nullptr);
         state.setProperty ("uiLarge", largeCurve, nullptr);
         state.setProperty ("uid", uid, nullptr);
+        state.setProperty ("lastNote", lastNote.load(), nullptr);   // ce qu'un lien montre avant la premiere note
         if (isLinked())
         {
             // Le dernier son connu : le lien marche encore si l'autre piste a disparu (ou est gelee)
@@ -1625,6 +1627,7 @@ namespace dovaky::sampler
         if (const auto saved = state.getProperty ("uid", "").toString(); saved.isNotEmpty() && ! LinkHub::get().isTarget (this))
             uid = LinkHub::get().find (saved, this) != nullptr ? juce::Uuid().toString() : saved;
         const auto link = state.getChildWithName ("Link");
+        lastNote = (int) state.getProperty ("lastNote", -1);
         const auto linkedTo = link.getProperty ("uid", "").toString();
         setLinkId (linkedTo == uid ? juce::String() : linkedTo, link.getProperty ("name", "").toString());
         if (const auto* block = link.getProperty ("audio").getBinaryData(); block != nullptr && isLinked())
@@ -1905,7 +1908,7 @@ namespace dovaky::sampler
             key != ownKey && (now || key == ownPendingKey || ownKey.isEmpty()))
         {
             ownKey = key;
-            const float degrees = linkDegrees (juce::roundToInt (apvts.getRawParameterValue (ids::root)->load()));
+            const float degrees = linkDegrees (shownNote());
             if (shownBase != played || std::abs (degrees - shownDegrees) > 0.2f || shownSample == nullptr)
             {
                 shownBase = played;

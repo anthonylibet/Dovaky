@@ -295,16 +295,17 @@ namespace dovaky::sampler
         }
         auto s = processor.currentSettings();
         // Le temps entendu est compte a la frequence du sample : 1 echantillon entendu = 1 / rate seconde.
-        Engine::configure (voice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
+        const int note = drawnNote();
+        Engine::configure (voice, note, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
         s.ampMix = s.pitchMix = 1.0f;
         s.link = {};   // la ligne des points, sans ce que le lien y ajoute
-        Engine::configure (drawnVoice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
+        Engine::configure (drawnVoice, note, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
     }
 
     double EnvelopeView::pointTimeScale() const
     {
         const auto s = processor.currentSettings();
-        return jlimit (Settings::minTime, Settings::maxTime, pitchView ? s.pitchTime : s.ampTime) * s.followScale (s.rootNote);
+        return jlimit (Settings::minTime, Settings::maxTime, pitchView ? s.pitchTime : s.ampTime) * s.followScale (drawnNote());
     }
 
     EnvelopeView::Geometry EnvelopeView::computeGeometry() const
@@ -394,7 +395,8 @@ namespace dovaky::sampler
             std::nth_element (heardNotes.begin(), middle, heardNotes.end());
             base = *middle;
         }
-        g.basePitch = base >= 0.0f ? base + s.transpose : g.rootNote;
+        const float up = s.transpose + (float) (drawnNote() - s.rootNote);   // de la hauteur du sample a celle qu'on entend
+        g.basePitch = base >= 0.0f ? base + up : (float) drawnNote();
 
         // L'enveloppe (et la ligne de base), qui doit rester visible
         float lo = g.basePitch, hi = g.basePitch;
@@ -410,7 +412,7 @@ namespace dovaky::sampler
             for (auto& p : points)
                 if (p.note >= 0.0f)
                 {
-                    const float heard = p.note + s.transpose + (p.position >= g.start ? voice.pitchSemitones (g.heardForSource (p.position), p.position) : 0.0f);
+                    const float heard = p.note + up + (p.position >= g.start ? voice.pitchSemitones (g.heardForSource (p.position), p.position) : 0.0f);
                     low = jmin (low, p.note, heard);
                     high = jmax (high, p.note, heard);
                 }
@@ -441,7 +443,7 @@ namespace dovaky::sampler
     {
         const int layer = processor.getEditLayer();
         const auto s = processor.currentSettings();
-        const double follow = s.followPitch ? s.followScale (s.rootNote) : 0.0;
+        const double follow = s.followPitch ? s.followScale (drawnNote()) : 0.0;
         if (frame.sample != &sample || frame.layer != layer)
         {
             frame.sample = &sample;
@@ -463,6 +465,8 @@ namespace dovaky::sampler
         }
         frame.soundStart = g.start;
         frame.follow = follow;
+        if (const int note = drawnNote(); std::exchange (framedNote, note) != note)
+            notes.valid = notes.valid && notes.scrolled;   // une autre note : ses hauteurs a l'ecran
         if (std::exchange (followedPitch, voice.link.followsPitch()) != voice.link.followsPitch() && ! notes.scrolled)
             notes.valid = false;   // la descente de l'autre s'ajoute (ou part) : toute la courbe a l'ecran
     }
@@ -542,6 +546,12 @@ namespace dovaky::sampler
         if (owner != nullptr)
             return owner->getOwnSound (true);
         return processor.isLinked() && processor.getEditLayer() == 0 ? processor.getLinkSound() : nullptr;
+    }
+
+    int EnvelopeView::drawnNote() const
+    {
+        const bool linkedView = owner != nullptr || (processor.isLinked() && processor.getEditLayer() == 0);
+        return linkedView ? processor.shownNote() : processor.currentSettings().rootNote;
     }
 
     bool EnvelopeView::hasOtherWave() const
@@ -736,7 +746,7 @@ namespace dovaky::sampler
             return;
         const double heard = g.heardAt (p.x);
         const auto settings = processor.currentSettings();
-        const double follow = settings.followScale (settings.rootNote);   // les courbes suivent la hauteur : leurs temps aussi
+        const double follow = settings.followScale (drawnNote());   // les courbes suivent la hauteur : leurs temps aussi
         const double lengthScale = settings.lengthScale() * follow;
         auto toMs = [&] (double samples) { return (float) (samples / g.rate * 1000.0); };
         switch (h.kind)
@@ -1438,7 +1448,7 @@ namespace dovaky::sampler
         // Rejoue seulement si un reglage de ce son a change (ou s'il faut aller plus loin)
         const auto s = processor.settingsFor (layer);
         String key;
-        key << String::toHexString ((pointer_sized_int) sample.get()) << " " << g.rate << " " << processor.getBpm()
+        key << String::toHexString ((pointer_sized_int) sample.get()) << " " << g.rate << " " << processor.getBpm() << " " << drawnNote()
             << " " << s.amp.toString() << " " << s.pitch.toString() << (s.followPitch ? " follow" : "");
         for (auto* p : processor.getParameters())
             if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (p))
@@ -1455,7 +1465,7 @@ namespace dovaky::sampler
         cache.key = key;
         Engine engine;
         engine.setSampleRate (g.rate);
-        engine.noteOn (s.rootNote, 1.0f, sample, s, processor.getBpm());
+        engine.noteOn (drawnNote(), 1.0f, sample, s, processor.getBpm());
         constexpr int block = 1024;
         AudioBuffer<float> buffer (2, block);
         const double target = jmin (maxSeconds * g.rate, needed * 2.0);   // un peu d'avance pour le dezoom
@@ -2070,7 +2080,7 @@ namespace dovaky::sampler
                 heardOpen = false;
                 continue;
             }
-            const float yHeard = geo.yForNote (p.note + s.transpose + voice.pitchSemitones (h, p.position));
+            const float yHeard = geo.yForNote (p.note + s.transpose + (float) (drawnNote() - s.rootNote) + voice.pitchSemitones (h, p.position));
             if (heardOpen) heard.lineTo (x, yHeard); else heard.startNewSubPath (x, yHeard);
             heardOpen = true;
         }
@@ -2158,7 +2168,7 @@ namespace dovaky::sampler
             return std::nullopt;
         const auto middle = last.begin() + (std::ptrdiff_t) (last.size() / 2);
         std::nth_element (last.begin(), middle, last.end());
-        return EndNote { *middle + (heard ? s.transpose + voice.pitchSemitones (geo.heardForSource (position), position) : 0.0f), position };
+        return EndNote { *middle + (heard ? s.transpose + (float) (drawnNote() - s.rootNote) + voice.pitchSemitones (geo.heardForSource (position), position) : 0.0f), position };
     }
 
     String EnvelopeView::noteText (float note)
@@ -2632,7 +2642,7 @@ namespace dovaky::sampler
             }
             else
             {
-                processor.previewNote (processor.currentSettings().rootNote);
+                processor.previewNote (processor.currentSettings().rootNote, false);
             }
         };
         samePack.setClickingTogglesState (true);

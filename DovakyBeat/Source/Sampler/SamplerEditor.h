@@ -168,6 +168,8 @@ namespace dovaky::sampler
         SamplerProcessor& linkHost() const { return owner != nullptr ? *owner : processor; }
         /** Le son de l'autre cote du lien (nullptr : pas de lien ici). */
         LinkSound::Ptr linkedWave() const;
+        /** La note dessinee : la racine ; relie a un autre sampler, la derniere jouee (les deux sons comme on les entend). */
+        int drawnNote() const;
         bool hasOtherWave() const;
         /** La part de volume que le relais laisse a ce moment (1 : pas de relais). */
         float relayGain (const Geometry&, double heard) const;
@@ -269,6 +271,7 @@ namespace dovaky::sampler
             std::vector<float> samples;
         };
         mutable Filtered filtered;
+        mutable int framedNote = -1;                          // la note dessinee au dernier calcul
         mutable bool followedPitch = false;                   // la hauteur suivait celle de l'autre sampler (lien)
         mutable std::vector<float> cutWave;                   // l'autre son, sa queue coupee par le relais
         mutable SamplerProcessor::SidechainTake shownTake;   // le sidechain affiche, depuis la derniere note

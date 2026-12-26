@@ -6961,6 +6961,72 @@ struct SamplerLinkTests : public juce::UnitTest
             expect (! bass.isLinked());
         }
 
+        beginTest ("Lien : les deux formes d'onde a la note jouee, a la meme echelle");
+        {
+            SamplerProcessor kick, bass;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            setParam (kick, ids::mode, 0.0f);
+            setParam (bass, ids::mode, 1.0f);
+            EnvelopeView alone (bass);
+            alone.setSize (800, 300);
+            const double rootSpeed = alone.computeGeometry().increment;
+            bass.linkTo (&kick);
+            setParam (bass, ids::linkPhase, 0.0f);
+            for (const auto notes : { std::pair<int, int> { 60, 60 }, { 36, 60 }, { 43, 48 }, { 67, 55 } })
+            {
+                const auto out = play (bass, kick, { { 3000, notes.second, true, 20000 }, { 3000, notes.first, false, 40000 } }, 24000, true);
+                bass.updateLink (true);
+                const auto name = juce::String (notes.first) + " / " + juce::String (notes.second);
+                EnvelopeView a (bass), b (kick);   // la vue de l'808, et celle du kick montree par lui
+                b.setOwner (&bass);
+                for (auto* v : { &a, &b })
+                {
+                    v->setSize (800, 300);
+                    const bool isBass = v == &a;
+                    const auto g = v->computeGeometry();
+                    expectWithinAbsoluteError (g.increment / rootSpeed, std::exp2 (((isBass ? notes.first : notes.second) - 60) / 12.0), 1.0e-6, "la note jouee, " + name);
+                    const auto own = v->renderedLayer (0, g, 14000.0);
+                    const auto other = v->linkedWave();
+                    expect (other != nullptr);
+                    // Ce qui est dessine = ce qui est sorti des deux plugins, avec le meme temps
+                    double worstOwn = 0.0, worstOther = 0.0;
+                    for (int i = 0; i < 12000; ++i)
+                    {
+                        worstOwn = juce::jmax (worstOwn, std::abs ((double) own[(size_t) i] - out[isBass ? 0 : 1][(size_t) (3000 + i)]));
+                        worstOther = juce::jmax (worstOther, std::abs ((double) LinkSound::valueAt (other->wave, i * other->rate / g.rate + other->pre)
+                                                                      - out[isBass ? 1 : 0][(size_t) (3000 + i)]));
+                    }
+                    expect (worstOwn < 1.0e-3, "le son de la vue, " + name + " : " + juce::String (worstOwn));
+                    expect (worstOther < 1.0e-3, "l'autre son, " + name + " : " + juce::String (worstOther));
+                    v->setPitchView (true);
+                    expect (! v->createComponentSnapshot (v->getLocalBounds()).isNull());
+                }
+            }
+            // La rotation dessinee : celle de cette note ; le bouton d ecoute (la racine) n'y change rien ; le projet garde la note
+            setParam (bass, ids::linkPhase, 1.0f);
+            play (bass, kick, { { 3000, 60, true, 20000 }, { 3000, 41, false, 40000 } }, 12000, true);
+            bass.updateLink (true);
+            expectEquals (bass.shownNote(), 41);
+            expectWithinAbsoluteError (bass.shownNoteDegrees(), bass.linkDegrees (41), 0.01f);
+            const auto base = bass.getPlayedSample();
+            const auto wanted = rotatePhase (*base, *hilbert (*base), bass.linkDegrees (41)), shown = bass.getShownSample();
+            float worst = 0.0f;
+            for (int i = 0; i < base->buffer.getNumSamples(); i += 7)
+                worst = juce::jmax (worst, std::abs (wanted->buffer.getSample (0, i) - shown->buffer.getSample (0, i)));
+            expect (worst < 1.0e-2f, "tournee pour la note jouee : " + juce::String (worst));
+            kick.previewNote (72, false);
+            play (bass, kick, {}, 4000, true);
+            expectEquals (kick.shownNote(), 60, "l'ecoute ne compte pas");
+            juce::MemoryBlock state;
+            bass.getStateInformation (state);
+            SamplerProcessor again;
+            again.setStateInformation (state.getData(), (int) state.getSize());
+            expectEquals (again.shownNote(), 41);
+            // Sans lien : la racine, comme avant
+            bass.unlink();
+            expectWithinAbsoluteError (alone.computeGeometry().increment, rootSpeed, 1.0e-9);
+        }
+
         beginTest ("Clear : efface la courbe affichee, Amp ou Pitch, et elle seule");
         {
             using Env = SamplerProcessor::Env;
@@ -7386,7 +7452,7 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
 }
 
 /** --snapshot-link fichier.png : un 808 relie a un kick, onglet LINK ; --snapshot-link-b : B, les reglages du kick ;
-    --snapshot-link-pitch : la vue Pitch. */
+    --snapshot-link-pitch : la vue Pitch ; --snapshot-link-low : un 808 enregistre a 220 Hz, joue deux octaves plus bas. */
 static int snapshotLink (const juce::File& png, const juce::String& mode)
 {
     const auto dir = juce::File::createTempFile ("dovaky-link-snap");
@@ -7400,7 +7466,7 @@ static int snapshotLink (const juce::File& png, const juce::String& mode)
         turn += (50.0 + 170.0 * std::exp (-t / 0.02)) / 48000.0;
     }
     for (int i = 0; i < bass.getNumSamples(); ++i)
-        bass.setSample (0, i, 0.6f * (float) (std::exp (-i / 60000.0) * std::sin (juce::MathConstants<double>::twoPi * 55.0 * i / 48000.0 + 2.0)));
+        bass.setSample (0, i, 0.6f * (float) (std::exp (-i / 60000.0) * std::sin (juce::MathConstants<double>::twoPi * (mode.endsWith ("-low") ? 220.0 : 55.0) * i / 48000.0 + 2.0)));
     writeWav (dir.getChildFile ("Kick_Punch_01.wav"), kick, 48000.0);
     writeWav (dir.getChildFile ("808_Deep_A.wav"), bass, 48000.0);
     sampler::SamplerProcessor kickProc, bassProc;
@@ -7420,6 +7486,15 @@ static int snapshotLink (const juce::File& png, const juce::String& mode)
     std::unique_ptr<juce::AudioProcessorEditor> editor (bassProc.createEditor());
     if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()))
     {
+        if (mode.endsWith ("-low"))
+        {
+            bassProc.previewNote (36);
+            bassProc.setRateAndBufferSizeDetails (48000.0, 512);
+            bassProc.prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> b (2, 512);
+            juce::MidiBuffer none;
+            bassProc.processBlock (b, none);
+        }
         bassProc.updateLink (true);
         ed->getEnvelope().setPitchView (mode.endsWith ("-pitch"));
         if (! mode.endsWith ("-b"))

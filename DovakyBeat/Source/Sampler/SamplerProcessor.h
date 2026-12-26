@@ -309,7 +309,8 @@ namespace dovaky::sampler
         void setLinkTabShown (bool on) { linkTab = on; }
         /** Le sampler qui demande de couper la queue de ce son. */
         void setFollower (LinkPort::Ptr port);
-        void previewNote (int note) { previewRequest = note; }
+        /** counts : devient la note montree (shownNote) ; non pour le bouton d'ecoute, qui joue la racine. */
+        void previewNote (int note, bool counts = true) { previewCounts = counts; previewRequest = note; }
 
         // ---- formes d'onde sous les enveloppes : le son edite seul, ou avec l'autre son, ou avec le sidechain
         enum class WaveSource { own, otherLayer, sidechain };
@@ -489,6 +490,7 @@ namespace dovaky::sampler
         int linkWatchers = 0;
         bool linkTab = false;
         std::atomic<int> lastNote { -1 }, maxBlock { 512 };
+        std::atomic<bool> previewCounts { true };
         void setLinkId (const juce::String& id, const juce::String& name);
         /** Tout ce qui change le son (reglages, courbes, samples). */
         juce::String soundKey (double rate, bool withLinkSettings) const;

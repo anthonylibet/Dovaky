@@ -453,6 +453,7 @@ fois). Les notes continuent en silence : le son reprend en route, sans clic.
 sont en premier (« IN THIS SET » : nom du son et de sa piste). Un clic : B **devient** ce sampler. Ses courbes,
 potards et onglets s'affichent ici, et ce qu'on y change est changé là-bas ; il continue de jouer sur sa
 propre piste, rien n'est doublé. **Wave B** et **Align** marchent tout de suite avec lui, sans sidechain.
+Les deux formes d'onde sont dessinées aux **dernières notes jouées**, donc à la même échelle de temps.
 Choisir un type normal rend à B son son d'avant. Le lien est gardé dans le projet ; si l'autre piste est supprimée,
 son dernier son connu sert encore. Les deux doivent être au même format (VST3 ou AU).
 
