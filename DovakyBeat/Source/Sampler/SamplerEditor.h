@@ -168,14 +168,15 @@ namespace dovaky::sampler
         SamplerProcessor& linkHost() const { return owner != nullptr ? *owner : processor; }
         /** Le son de l'autre cote du lien (nullptr : pas de lien ici). */
         LinkSound::Ptr linkedWave() const;
-        /** La note dessinee : la racine ; relie a un autre sampler, la derniere jouee (les deux sons comme on les entend). */
+        /** La note dessinee : la racine ; relie a un autre sampler, ou avec le sidechain, la derniere jouee
+            (les deux sons comme on les entend). */
         int drawnNote() const;
         bool hasOtherWave() const;
         /** La part de volume que le relais laisse a ce moment (1 : pas de relais). */
         float relayGain (const Geometry&, double heard) const;
         /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
             que ses reglages ne changent pas). */
-        const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0, bool unrotated = false) const;
+        const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0, bool unrotated = false, int note = -1) const;
         /** Align, comme le module Phase de Neutron. L'autre son affiche : Offset et Phase ou les deux se ressemblent
             le plus (tout de suite : le sampler le joue lui-meme). Le sidechain : commence l'ecoute (listenSeconds),
             chaque note jouee avec lui compte ; listenTick() cale a la fin. Rien a cote : la rotation la plus symetrique.
@@ -285,7 +286,8 @@ namespace dovaky::sampler
             int maxLag = 0, length = 0;
             std::vector<float> own, turned;   // le debut du son edite avant la rotation, et H(son)
         };
-        bool ownWindow (AlignInput&, bool alone) const;
+        /** note : celle ou le son edite est joue (-1 : celle qui est dessinee). */
+        bool ownWindow (AlignInput&, bool alone, int note = -1) const;
         /** offsetMs vide : Offset ne bouge pas. */
         void applyAlignment (std::optional<float> offsetMs, float degrees);
         /** Le decalage actuel du son edite, en echantillons a ce rate : Align le garde sauf recalage evident. */

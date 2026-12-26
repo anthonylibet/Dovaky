@@ -431,15 +431,33 @@ namespace dovaky::sampler
     Alignment findAlignment (const std::vector<float>& own, const std::vector<float>& ownTurned,
                              const std::vector<std::vector<float>>& references, int maxLag, double sampleRate, int keepLag)
     {
+        return findAlignment (std::vector<AlignSound> { { own, ownTurned } }, std::vector<int> (references.size(), 0), references, maxLag, sampleRate, keepLag);
+    }
+
+    Alignment findAlignment (const std::vector<AlignSound>& sounds, const std::vector<int>& soundOf,
+                             const std::vector<std::vector<float>>& references, int maxLag, double sampleRate, int keepLag)
+    {
         Alignment result;
-        const int length = (int) juce::jmin (own.size(), ownTurned.size());
-        if (length == 0 || maxLag < 0 || references.empty())
+        int length = sounds.empty() ? 0 : std::numeric_limits<int>::max();
+        for (const auto& s : sounds)
+            length = juce::jmin (length, (int) s.own.size(), (int) s.turned.size());
+        if (length == 0 || maxLag < 0 || references.empty() || soundOf.size() != references.size())
             return result;
         for (const auto& reference : references)
             if ((int) reference.size() < length + 2 * maxLag)
                 return result;
         const int lags = 2 * maxLag + 1;
-        const RotationModel model (own, ownTurned, (size_t) length, sampleRate);
+        std::vector<RotationModel> models;
+        for (const auto& s : sounds)
+            models.emplace_back (s.own, s.turned, (size_t) length, sampleRate);
+        // Le son edite, une fois par reference (a la note de celle-ci)
+        auto energyOf = [&] (double c, double sn)
+        {
+            double sum = 0.0;
+            for (const int k : soundOf)
+                sum += models[(size_t) k].energy (c, sn);
+            return sum;
+        };
 
         // Correlations et energies de chaque reference, additionnees : le son edite compare a toutes a la fois
         size_t n = 1;
@@ -447,8 +465,10 @@ namespace dovaky::sampler
             n <<= 1;
         std::vector<double> cp ((size_t) lags, 0.0), cq ((size_t) lags, 0.0), cs ((size_t) lags, 0.0);
         std::vector<double> prefix ((size_t) (length + 2 * maxLag + 1), 0.0);
-        for (const auto& reference : references)
+        for (size_t which = 0; which < references.size(); ++which)
         {
+            const auto& reference = references[which];
+            const auto& model = models[(size_t) soundOf[which]];
             std::vector<Complex> r (n);
             for (int i = 0; i < length + 2 * maxLag; ++i)
                 r[(size_t) i] = reference[(size_t) i];
@@ -467,7 +487,6 @@ namespace dovaky::sampler
                 prefix[i + 1] += sum;
             }
         }
-        const double copies = (double) references.size();   // le son edite, une fois par reference
 
         // Toutes les rotations (par degre) a chaque decalage, puis au dixieme de degre autour de la meilleure
         constexpr int steps = 360;
@@ -477,7 +496,7 @@ namespace dovaky::sampler
             const double a = juce::degreesToRadians ((double) degreesOf (k, steps));
             cosines[(size_t) k] = std::cos (a);
             sines[(size_t) k] = std::sin (a);
-            norms[(size_t) k] = 1.0 / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (cosines[(size_t) k], sines[(size_t) k])));
+            norms[(size_t) k] = 1.0 / std::sqrt (juce::jmax (1.0e-20, energyOf (cosines[(size_t) k], sines[(size_t) k])));
             penalties[(size_t) k] = 0.003 * std::abs (degreesOf (k, steps)) / 180.0;
         }
         struct Spot { double score = 0.0; int e = -1, k = 0; };
@@ -503,7 +522,7 @@ namespace dovaky::sampler
         {
             const double a = juce::degreesToRadians (degrees), c = std::cos (a), sn = std::sin (a);
             const double dot = cp[(size_t) e] + c * cq[(size_t) e] - sn * cs[(size_t) e];
-            return dot / std::sqrt (juce::jmax (1.0e-20, copies * model.energy (c, sn)) * prefix[(size_t) (e + length)]);
+            return dot / std::sqrt (juce::jmax (1.0e-20, energyOf (c, sn)) * prefix[(size_t) (e + length)]);
         };
         Spot best, kept;
         for (int e = 0; e < lags; ++e)

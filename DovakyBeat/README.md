@@ -375,7 +375,7 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
     racine : ses enveloppes, sa durée, son filtre…) ; pratique pour caler l'enveloppe de A sur l'attaque ou la
     fin de B.
   - **SC** : l'audio qui arrive sur l'**entrée sidechain** du Dovaky Sampler, à son **vrai niveau** (toute la
-    hauteur = 0 dB), à partir de la dernière note jouée, puis repris **à chaque mesure** au même endroit tant que
+    hauteur = 0 dB), à partir de la dernière note jouée (le son édité est dessiné à cette note), puis repris **à chaque mesure** au même endroit tant que
     l'hôte joue, même sans nouvelle note : ce qu'on change sur l'autre piste se voit (par exemple le kick d'une autre piste, pour sculpter une basse autour). L'entrée
     sidechain est coupée tant que l'hôte n'y envoie rien : route une piste vers le sidechain du plugin (si ton
     logiciel le permet), puis joue une note. Le sidechain sert seulement à l'affichage et à Align : il ne
@@ -400,7 +400,8 @@ relancer le son, comme les « slides » de 808 ; 0 : coupé), **Mix, Time**. Cha
   - **SC** : comme Neutron, Align **écoute** pendant 4 secondes (le bouton affiche **Listen** et une barre
     avance ; un clic l'arrête) : joue des notes avec le sidechain qui arrive. Chaque note compte, avec ce que le
     sidechain jouait jusqu'à 50 ms **avant** elle (un son qui arrive en avance se cale aussi) ; Align cale sur
-    **toutes les notes à la fois** (un charley, une basse qui passent sur une note ne le trompent pas). Aucune
+    **toutes les notes à la fois**, le son édité à la hauteur où chacune le joue (un charley, une basse qui passent
+    sur une note ne le trompent pas). Aucune
     note après 12 s : rien ne change, l'info-bulle du bouton dit pourquoi.
   - **Rien d'affiché à côté** (ni B ni SC) : Align tourne seulement la phase pour rendre la forme d'onde **la plus
     symétrique** (crêtes plus basses pour la même énergie, plus de marge), et ne touche pas à Offset.

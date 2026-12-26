@@ -550,6 +550,8 @@ namespace dovaky::sampler
 
     int EnvelopeView::drawnNote() const
     {
+        if (owner == nullptr && shownWave() == SamplerProcessor::WaveSource::sidechain && processor.getSidechainMidi() >= 0)
+            return processor.getSidechainMidi();   // la note jouee avec ce qu'on voit du sidechain
         const bool linkedView = owner != nullptr || (processor.isLinked() && processor.getEditLayer() == 0);
         return linkedView ? processor.shownNote() : processor.currentSettings().rootNote;
     }
@@ -1434,8 +1436,10 @@ namespace dovaky::sampler
         return w;
     }
 
-    const std::vector<float>& EnvelopeView::renderedLayer (int layer, const Geometry& g, double atLeast, bool unrotated) const
+    const std::vector<float>& EnvelopeView::renderedLayer (int layer, const Geometry& g, double atLeast, bool unrotated, int note) const
     {
+        if (note < 0)
+            note = drawnNote();
         // A et B tels qu'on les entend ; 2 et 3 : avant la rotation de phase (pour Align)
         layer = jlimit (0, 1, layer);
         auto& cache = layerWaves[(size_t) (layer + (unrotated ? 2 : 0))];
@@ -1448,7 +1452,7 @@ namespace dovaky::sampler
         // Rejoue seulement si un reglage de ce son a change (ou s'il faut aller plus loin)
         const auto s = processor.settingsFor (layer);
         String key;
-        key << String::toHexString ((pointer_sized_int) sample.get()) << " " << g.rate << " " << processor.getBpm() << " " << drawnNote()
+        key << String::toHexString ((pointer_sized_int) sample.get()) << " " << g.rate << " " << processor.getBpm() << " " << note
             << " " << s.amp.toString() << " " << s.pitch.toString() << (s.followPitch ? " follow" : "");
         for (auto* p : processor.getParameters())
             if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (p))
@@ -1465,7 +1469,7 @@ namespace dovaky::sampler
         cache.key = key;
         Engine engine;
         engine.setSampleRate (g.rate);
-        engine.noteOn (drawnNote(), 1.0f, sample, s, processor.getBpm());
+        engine.noteOn (note, 1.0f, sample, s, processor.getBpm());
         constexpr int block = 1024;
         AudioBuffer<float> buffer (2, block);
         const double target = jmin (maxSeconds * g.rate, needed * 2.0);   // un peu d'avance pour le dezoom
@@ -1488,7 +1492,7 @@ namespace dovaky::sampler
         return cache.samples;
     }
 
-    bool EnvelopeView::ownWindow (AlignInput& in, bool alone) const
+    bool EnvelopeView::ownWindow (AlignInput& in, bool alone, int note) const
     {
         in.geometry = computeGeometry();
         if (in.geometry.rate <= 0.0)
@@ -1499,7 +1503,7 @@ namespace dovaky::sampler
         const int window = (int) std::round ((alone ? 0.5 : 0.15) * in.rate);
         processor.updateParts();   // a jour avec les reglages actuels
         // Avant la rotation : la Phase trouvee est absolue (cliquer encore donne le meme reglage)
-        const auto& own = renderedLayer (processor.getEditLayer(), in.geometry, 2.0 * window, true);
+        const auto& own = renderedLayer (processor.getEditLayer(), in.geometry, 2.0 * window, true, note);
         if (own.empty())
             return false;
         in.length = jmin (window, (int) own.size());
@@ -1660,8 +1664,29 @@ namespace dovaky::sampler
         listening = false;
         const auto takes = std::move (listenTakes);
         listenTakes.clear();
+        // Le son edite, a chaque note jouee avec le sidechain
         AlignInput in;
-        if (takes.empty() || ! ownWindow (in, false))
+        std::vector<int> notesPlayed, soundOf;
+        std::vector<AlignSound> sounds;
+        bool heard = ! takes.empty();
+        for (const auto& t : takes)
+        {
+            const auto known = std::find (notesPlayed.begin(), notesPlayed.end(), t.midi);
+            soundOf.push_back ((int) (known - notesPlayed.begin()));
+            if (known != notesPlayed.end())
+                continue;
+            notesPlayed.push_back (t.midi);
+            heard = heard && ownWindow (in, false, t.midi);
+            sounds.push_back ({ in.own, in.turned });
+        }
+        for (auto& s : sounds)
+            in.length = jmax (in.length, (int) s.own.size());
+        for (auto& s : sounds)   // une note aigue finit plus tot : du silence apres
+        {
+            s.own.resize ((size_t) in.length, 0.0f);
+            s.turned.resize ((size_t) in.length, 0.0f);
+        }
+        if (! heard)
         {
             alignMessage = "No note heard on the sidechain: play notes with it, then Align again";
             return false;
@@ -1684,7 +1709,7 @@ namespace dovaky::sampler
             }
             references.push_back (std::move (reference));
         }
-        const auto found = findAlignment (in.own, in.turned, references, in.maxLag, in.rate, currentLag (in.rate));
+        const auto found = findAlignment (sounds, soundOf, references, in.maxLag, in.rate, currentLag (in.rate));
         if (! found.found)
         {
             alignMessage = "Nothing to align with on the sidechain";

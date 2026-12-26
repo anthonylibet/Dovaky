@@ -297,6 +297,8 @@ namespace dovaky
             const double swing = swingParam->load() / 100.0;
             const int patternSteps = stepsForBars (getPatternBars());
             constexpr double tolerance = 1.0e-4;
+            if (jumped)
+                lastTriggeredStep = std::numeric_limits<long long>::min();   // la lecture revient sur le meme pas : il rejoue
 
             for (long long k = floorDiv (ppq, beatsPerStep) - 1; k <= floorDiv (ppqEnd, beatsPerStep) + 1; ++k)
             {

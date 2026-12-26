@@ -373,16 +373,22 @@ namespace dovaky
             const auto& item = items[i];
             const auto path = item.file.getFullPathName();
             auto old = oldCache.find (path);
-            const bool sameFile = old != oldCache.end() && old->second.modified == item.modified;
+            // Un fichier ecrit a l'instant (ou illisible) a pu etre lu trop tot : sa date ne suffit pas, on le relit
+            const bool sameDate = old != oldCache.end() && old->second.modified == item.modified;
+            const bool sameFile = sameDate && ! old->second.again;
             if (sameFile && ! spliceChanged && ! old->second.needsFeatures && ! old->second.staleStyles)
             {
                 newCache[path] = old->second;
             }
             else   // l'empreinte d'un fichier inchange est reprise telle quelle (seuls les tags Splice ont pu changer)
             {
-                changed = true;
-                newCache[path] = { item.modified, analyse (item.file, item.root, splice,
+                const auto now = juce::Time::currentTimeMillis();
+                CacheEntry fresh { item.modified, analyse (item.file, item.root, splice,
                                                            sameFile && ! old->second.needsFeatures ? &old->second.entry : nullptr) };
+                fresh.again = fresh.entry.unreadable || std::abs (now - item.modified) < 2000;
+                // Toujours illisible : rien de neuf
+                changed = changed || ! (sameDate && fresh.entry.unreadable && old->second.again && old->second.entry.category < 0);
+                newCache[path] = std::move (fresh);
             }
 
             progress = (float) (i + 1) / (float) items.size();
@@ -454,9 +460,10 @@ namespace dovaky
 
         // Duree (lecture de l'en-tete seulement)
         std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-        if (reader == nullptr || reader->sampleRate <= 0)
+        if (reader == nullptr || reader->sampleRate <= 0 || reader->lengthInSamples <= 0)
         {
             e.category = -1;
+            e.unreadable = true;
             return e;
         }
         e.seconds = (float) ((double) reader->lengthInSamples / reader->sampleRate);
@@ -873,6 +880,8 @@ namespace dovaky
                 o->setProperty ("p", path);
                 o->setProperty ("m", c.modified);
                 o->setProperty ("c", c.entry.category >= 0 ? juce::String (categoryInfo (c.entry.category).id) : juce::String());
+                if (c.again)
+                    o->setProperty ("again", true);
                 if (c.entry.category >= 0)
                 {
                     o->setProperty ("pk", c.entry.pack);
@@ -955,6 +964,7 @@ namespace dovaky
                 c.needsFeatures = version < 7 && c.entry.category >= 0;
                 // < 10 : tout est reclasse (nouveaux mots FX, FX plus longs acceptes), l'empreinte est reprise
                 c.staleStyles = version < 10;
+                c.again = (bool) f.getProperty ("again", false);
                 cache[c.entry.file.getFullPathName()] = c;
             }
         }

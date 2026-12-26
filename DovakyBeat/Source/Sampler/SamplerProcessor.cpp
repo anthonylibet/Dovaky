@@ -538,6 +538,7 @@ namespace dovaky::sampler
         preRollPos = 0;
         for (auto& layer : layers)
             layer.pendingCount = 0;
+        positionsNow.reserve (64);
         updateLatency();
         for (auto& layer : layers)
         {
@@ -797,6 +798,7 @@ namespace dovaky::sampler
         }
         sidechainConnected = sidechainChannels > 0;
         int sidechainNoteAt = -1;   // derniere note du bloc : l'enregistrement repart de la
+        int sidechainMidiNow = -1;
         bool sidechainAgain = false;   // ... ou elle repart sans note, au meme endroit de la mesure
         buffer.clear();
         juce::int64 song = LinkPort::noSong;   // place dans le morceau (echantillons), si l'hote joue
@@ -830,10 +832,9 @@ namespace dovaky::sampler
         std::array<Settings, numLayers> s;
         std::array<SampleData::Ptr, numLayers> current;
         {
-            const juce::SpinLock::ScopedTryLockType sl (sampleLock);
+            const juce::SpinLock::ScopedLockType sl (sampleLock);   // (tenu le temps d'une copie de pointeur ; sinon une note serait perdue)
             for (int i = 0; i < numLayers; ++i)
-                if (sl.isLocked())
-                    current[(size_t) i] = layers[(size_t) i].played != nullptr ? layers[(size_t) i].played : layers[(size_t) i].sample;
+                current[(size_t) i] = layers[(size_t) i].played != nullptr ? layers[(size_t) i].played : layers[(size_t) i].sample;
         }
         for (int i = 0; i < numLayers; ++i)
         {
@@ -844,6 +845,7 @@ namespace dovaky::sampler
         const double tempo = bpm.load();
         const int numSamples = buffer.getNumSamples();
 
+        const double wallNow = juce::Time::getMillisecondCounterHiRes();
         // Le lien : le son de l'autre et ses notes ; ici, la queue a couper si un autre prend le relais
         LinkSound::Ptr otherSound;
         LinkPort::Ptr hits, tailPort;
@@ -854,9 +856,11 @@ namespace dovaky::sampler
                 otherSound = linkSound;
                 hits = otherPort;
             }
-            tailPort = follower;
+            // Plusieurs peuvent couper cette queue : celui qui joue
+            for (auto* f : followers)
+                if (tailPort == nullptr || (! tailPort->wantsTailCut (wallNow) && f->cutTail.load()))
+                    tailPort = f;
         }
-        const double wallNow = juce::Time::getMillisecondCounterHiRes();
         port->alive = wallNow;
         songParts[(size_t) songPart] = { song, sampleClock, numSamples };
         songPart = (songPart + 1) % (int) songParts.size();
@@ -902,6 +906,8 @@ namespace dovaky::sampler
         auto noteOn = [&] (int note, float velocity, int at, bool counts = true)
         {
             sidechainNoteAt = at;
+            sidechainAgain = false;
+            sidechainMidiNow = note;
             if (counts)
                 lastNote = note;
             if (isLayerHeard (0) || (layerOn && isLayerHeard (1)))
@@ -975,7 +981,16 @@ namespace dovaky::sampler
             int done = 0, used = 0;
             if (tailPort != nullptr)
                 for (auto& v : l.engine.allVoices())
+                {
                     v.tailCutting = tailPort->wantsTailCut (wallNow);
+                    if (v.tailCutting && v.tailStart >= 0.0 && v.tailGone <= 0.0f)
+                    {
+                        const double fade = tailPort->fadeMs.load();   // les reglages de celui qui coupe
+                        v.tailStart = juce::jmax (0.0, (tailPort->atMs.load() - 0.5 * fade) * 0.001 * rate - (delays[(size_t) i] - latency.load()));
+                        v.tailFade = juce::jmax (1.0, fade * 0.001 * rate);
+                        v.tailLowOnly = tailPort->lowOnly.load();
+                    }
+                }
             auto renderTo = [&] (int at)
             {
                 l.engine.render (target, done, at - done);
@@ -1089,6 +1104,8 @@ namespace dovaky::sampler
                 sidechainPre.store (pre, std::memory_order_relaxed);
                 sidechainRawWritten.store (pre, std::memory_order_release);
                 sidechainPlayed.store (! sidechainAgain, std::memory_order_relaxed);
+                if (! sidechainAgain)
+                    sidechainMidi.store (sidechainMidiNow, std::memory_order_relaxed);
                 sidechainRecording = true;
                 captureSidechain (sidechainCopy, sidechainNoteAt, n - sidechainNoteAt);
                 pushPreRoll (mono + sidechainNoteAt, n - sidechainNoteAt);
@@ -1108,7 +1125,6 @@ namespace dovaky::sampler
         }
         sampleClock += numSamples;
 
-        std::vector<double> positionsNow;
         soundIdle = true;
         for (auto& layer : layers)
         {
@@ -1139,6 +1155,7 @@ namespace dovaky::sampler
         const int written = juce::jmin (limit, sidechainRawWritten.load (std::memory_order_acquire));
         const int pre = sidechainPre.load (std::memory_order_relaxed);
         const bool played = sidechainPlayed.load (std::memory_order_relaxed);
+        const int midi = sidechainMidi.load (std::memory_order_relaxed);
         if (written > from)
         {
             take.samples.resize ((size_t) written);
@@ -1151,6 +1168,7 @@ namespace dovaky::sampler
         take.rate = sidechainRate.load();
         take.note = note;
         take.played = played;
+        take.midi = midi;
         return true;
     }
 
@@ -1698,12 +1716,17 @@ namespace dovaky::sampler
         return linkSound;
     }
 
-    void SamplerProcessor::setFollower (LinkPort::Ptr p)
+    void SamplerProcessor::addFollower (LinkPort::Ptr p)
     {
-        if (follower == p)
+        juce::ReferenceCountedArray<LinkPort> kept;   // sans ceux qui ne coupent plus
+        for (auto* f : followers)
+            if (f->cutTail.load() || f == p.get())
+                kept.add (f);
+        kept.addIfNotAlreadyThere (p);
+        if (kept == followers)
             return;
         const juce::SpinLock::ScopedLockType sl (linkLock);
-        follower = p;
+        followers.swapWith (kept);
     }
 
     int SamplerProcessor::shownNote() const
@@ -1864,7 +1887,7 @@ namespace dovaky::sampler
         port->lowOnly = linkParam (ids::linkLow);
         port->cutTail = isRelayOn() && linkParam (ids::linkTail);
         if (other != nullptr && port->cutTail.load())
-            other->setFollower (port);
+            other->addFollower (port);
 
         // De quoi corriger le son A : H du son joue, sa hauteur
         const auto played = getLayerPlayedSample (0);
@@ -1880,10 +1903,11 @@ namespace dovaky::sampler
         {
             tone.hilbert = hilbert (*played);
             tone.hilbertOf = played.get();
+            hilbertBase = played;
         }
-        if (original != nullptr && ownNotesOf != original.get())
+        if (original != nullptr && ownNotesOf != original)
         {
-            ownNotesOf = original.get();
+            ownNotesOf = original;
             tone.own = NoteTable::make (*original, 0.0, 1.2);
             if (tone.own == nullptr && layers[0].detectedPitch >= 0.0f)
             {

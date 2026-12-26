@@ -26,6 +26,7 @@ namespace dovaky
         std::vector<float> features; // empreinte sonore (SoundFeatures.h), vide si illisible
         bool fx = false;             // propose par Dovaky FX ; fxTypes : ses types (masque, 0 = aucun). Deduits, pas enregistres.
         int fxTypes = 0;
+        bool unreadable = false;     // le fichier ne s'ouvrait pas (encore en train d'arriver ?) : a relire au prochain scan
     };
 
     /** Statistiques affichees dans le panneau Bibliotheque. */
@@ -140,7 +141,8 @@ namespace dovaky
         void applyPackStyles (SampleEntry& e) const;
         void setClaudeStatus (const juce::String& s);
 
-        struct CacheEntry { juce::int64 modified; SampleEntry entry; bool needsFeatures = false, staleStyles = false; };
+        struct CacheEntry { juce::int64 modified; SampleEntry entry; bool needsFeatures = false, staleStyles = false;
+                            bool again = false; };   // again : vu pendant qu'il s'ecrivait, ou illisible
 
         juce::File dataDirectory;
         std::unique_ptr<juce::PropertiesFile> settings;

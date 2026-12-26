@@ -308,7 +308,7 @@ namespace dovaky::sampler
         bool isLinkTabShown() const { return linkTab; }
         void setLinkTabShown (bool on) { linkTab = on; }
         /** Le sampler qui demande de couper la queue de ce son. */
-        void setFollower (LinkPort::Ptr port);
+        void addFollower (LinkPort::Ptr port);
         /** counts : devient la note montree (shownNote) ; non pour le bouton d'ecoute, qui joue la racine. */
         void previewNote (int note, bool counts = true) { previewCounts = counts; previewRequest = note; }
 
@@ -329,7 +329,8 @@ namespace dovaky::sampler
             std::vector<float> samples;
             int preRoll = 0;
             double rate = 0.0;
-            int note = -1;
+            int note = -1;            // numero de l'enregistrement
+            int midi = -1;            // la note MIDI jouee (-1 : inconnue)
             bool played = true;   // false : pas de note, repris au meme endroit de la mesure (voir processBlock)
         };
         bool readSidechainTake (SidechainTake& take) const;
@@ -337,6 +338,8 @@ namespace dovaky::sampler
             false aussi si rien n'a ete enregistre depuis prepareToPlay. */
         bool followSidechain (SidechainTake& take) const;
         /** Numero du dernier enregistrement du sidechain (une note ou une reprise ; -1 : aucun). */
+        /** La note MIDI du dernier enregistrement (-1 : aucun). */
+        int getSidechainMidi() const { return sidechainMidi.load (std::memory_order_relaxed); }
         int sidechainNoteCount() const { return sidechainNotes.load (std::memory_order_acquire); }
         static constexpr int sidechainPreRollSamples = 1 << 14;   // jusqu'a 50 ms avant la note, meme a 192 kHz
         static constexpr int sidechainRawSamples = 1 << 20;    // 21 s a 48 kHz : ce qu'on peut afficher
@@ -466,7 +469,7 @@ namespace dovaky::sampler
         juce::AudioBuffer<float> sidechainCopy;     // l'entree du bloc (le buffer est ensuite efface pour la sortie)
         std::unique_ptr<std::atomic<float>[]> sidechainRaw { new std::atomic<float>[(size_t) sidechainRawSamples] };
         std::atomic<int> sidechainRawWritten { 0 };
-        std::atomic<int> sidechainNotes { -1 }, sidechainPre { 0 };
+        std::atomic<int> sidechainNotes { -1 }, sidechainPre { 0 }, sidechainMidi { -1 };
         std::unique_ptr<float[]> preRollRing { new float[(size_t) sidechainPreRollSamples] () };   // fil audio
         int preRollPos = 0;
         void pushPreRoll (const float* data, int count);
@@ -475,14 +478,15 @@ namespace dovaky::sampler
         juce::String uid, linkId, linkName, trackName;
         std::atomic<bool> linked { false };
         LinkPort::Ptr port { new LinkPort() };      // ce que les autres lisent
-        mutable juce::SpinLock linkLock;            // linkSound, linkTone, otherPort, follower
+        mutable juce::SpinLock linkLock;            // linkSound, linkTone, otherPort, followers
         LinkSound::Ptr linkSound;
         LinkTone linkTone;
-        LinkPort::Ptr otherPort, follower;
+        LinkPort::Ptr otherPort;
+        juce::ReferenceCountedArray<LinkPort> followers;   // les samplers relies a celui-ci qui coupent sa queue
         LinkSound::Ptr retiredSound;                // gardes un tour de plus : jamais liberes par le fil audio
         LinkTone retiredTone;
         juce::String linkKey, linkPendingKey, ownKey, ownPendingKey;   // (fil message) ce qui est calcule, ce qui se pose
-        const SampleData* ownNotesOf = nullptr;
+        SampleData::Ptr ownNotesOf, hilbertBase;    // gardes : une autre adresse = un autre son
         SampleData::Ptr shownSample, shownBase;
         float shownDegrees = 0.0f, noteDegrees = 0.0f;
         LinkSound::Ptr ownLinked, ownPlain;
@@ -511,6 +515,7 @@ namespace dovaky::sampler
         static constexpr double relayPreMs = 3.0, sameHitMs = 12.0;
 
         juce::int64 sampleClock = 0;
+        std::vector<double> positionsNow;   // (fil audio)
         std::atomic<int> latency { 0 };   // echantillons (la meme que setLatencySamples)
         std::atomic<int> previewRequest { -1 };
         int previewNoteOn = -1, previewLeft = 0;

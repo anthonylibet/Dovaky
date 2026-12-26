@@ -14,6 +14,7 @@
 #include "SoundFeatures.h"
 #include "Sampler/SamplerProcessor.h"
 #include "Sampler/SamplerEditor.h"
+#include <thread>
 
 using namespace dovaky;
 
@@ -665,6 +666,7 @@ public:
         dir.createDirectory();
         const auto impulse = writeTestSample (dir, "impulse.wav", 64, 1.0f, true);
 
+        beginTest ("chargement");
         DovakyBeatProcessor proc;
         exactLevels (proc);   // niveaux exacts
         FakeHead head;
@@ -785,6 +787,26 @@ public:
         expectEquals (other.getStyle (2), juce::String ("techno"));
         expectEquals (other.getCategory (5), (int) catPerc);
 
+        beginTest ("la lecture revient sur le pas qui vient de jouer : il rejoue");
+        {
+            proc.setPattern (Pattern {});
+            proc.setStep (0, 0, stepOn);
+            head.bpm = 120.0;
+            head.playing = true;
+            juce::MidiBuffer midi;
+            juce::AudioBuffer<float> block (2, 512);
+            for (int turn = 0; turn < 3; ++turn)
+            {
+                float peak = 0.0f;
+                for (int b = 0; b < 4; ++b)   // moins d'un pas, puis retour au debut
+                {
+                    head.ppq = b * 512 / 24000.0;
+                    proc.processBlock (block, midi);
+                    peak = juce::jmax (peak, block.getMagnitude (0, 512));
+                }
+                expectGreaterThan (peak, 0.1f, "tour " + juce::String (turn));
+            }
+        }
         proc.setPlayHead (nullptr);
         dir.deleteRecursively();
     }
@@ -2225,6 +2247,7 @@ public:
         dir.createDirectory();
         beginTest ("couleurs des types : choisies, gardees, remises par defaut");
         {
+            const DovakyBeatProcessor before;   // la bibliotheque partagee lit ses couleurs a l'ouverture : que ce soit fait
             juce::PropertiesFile::Options o;
             o.applicationName = "colours";
             o.filenameSuffix = ".settings";
@@ -5356,7 +5379,7 @@ struct SamplerTests : public juce::UnitTest
                 const int spacing = (int) (0.25 * g.rate), notes = 6;
                 juce::AudioBuffer<float> block (2, 512);
                 juce::Random noise ((juce::int64) seed);
-                std::vector<float> hats ((size_t) (spacing * (notes + 1)));
+                std::vector<float> hats ((size_t) (spacing * (notes + 1) + 512));
                 for (auto& v : hats)
                     v = 0.05f * (noise.nextFloat() * 2.0f - 1.0f);
                 for (int pos = 0; pos < spacing * (notes + 1); pos += 512)
@@ -6746,7 +6769,7 @@ struct SamplerLinkTests : public juce::UnitTest
         struct Hit { int at; int note; bool kick; int length; };
         // Joue les deux plugins cote a cote ; les sorties sont remises a l'heure (latence de chacun)
         auto play = [&] (SamplerProcessor& bass, SamplerProcessor& kick, const std::vector<Hit>& hits, int length, bool kickFirst, int block = 512,
-                         int loopAt = 0, bool playing = true)
+                         int loopAt = 0, bool playing = true, const std::function<void()>& between = {})
         {
             SongHead head;
             head.playing = playing;
@@ -6766,6 +6789,8 @@ struct SamplerLinkTests : public juce::UnitTest
             for (int start = 0; start < length + extra; start += block)
             {
                 head.song = 480000 + (loopAt > 0 ? start % loopAt : start);
+                if (between != nullptr)
+                    between();
                 for (int k = 0; k < 2; ++k)
                 {
                     const bool isKick = (k == 0) == kickFirst;
@@ -7027,6 +7052,97 @@ struct SamplerLinkTests : public juce::UnitTest
             expectWithinAbsoluteError (alone.computeGeometry().increment, rootSpeed, 1.0e-9);
         }
 
+        beginTest ("Sidechain : forme d'onde et Align a la note jouee");
+        {
+            SamplerProcessor p;
+            expect (p.loadSampleFile (bassWav));
+            setParam (p, ids::mode, 1.0f);
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            expect (p.enableAllBuses());
+            p.setRateAndBufferSizeDetails (48000.0, 512);
+            p.prepareToPlay (48000.0, 512);
+            p.setWaveSource (SamplerProcessor::WaveSource::sidechain);
+            {
+                juce::AudioBuffer<float> silence (2, 512);
+                silence.clear();
+                juce::MidiBuffer none;
+                p.processBlock (silence, none);   // l'hote envoie le sidechain
+            }
+            const double rootSpeed = view.computeGeometry().increment;
+            // Le sidechain : le meme son, joue aux memes notes, tourne de 70 degres
+            const auto base = p.getSample();
+            const auto turned = rotatePhase (*base, *hilbert (*base), 70.0f);
+            const int played[] = { 48, 53, 41, 48, 55, 43 };
+            constexpr int spacing = 12000, count = 6;
+            auto listen = [&] (int only)
+            {
+                std::vector<float> side ((size_t) (spacing * (count + 1) + 512), 0.0f);
+                for (int k = 0; k < count; ++k)
+                {
+                    Engine engine;
+                    engine.setSampleRate (48000.0);
+                    engine.noteOn (only > 0 ? only : played[k], 1.0f, turned, p.settingsFor (0), 120.0);
+                    juce::AudioBuffer<float> out (2, spacing);
+                    out.clear();
+                    engine.render (out, 0, spacing);
+                    for (int i = 0; i < spacing; ++i)
+                        side[(size_t) ((k + 1) * spacing + i)] += out.getSample (0, i);
+                }
+                juce::AudioBuffer<float> block (2, 512);
+                for (int start = 0; start < spacing * (count + 1); start += 512)
+                {
+                    juce::MidiBuffer midi;
+                    for (int i = 0; i < 512; ++i)
+                    {
+                        block.setSample (0, i, side[(size_t) (start + i)]);
+                        block.setSample (1, i, side[(size_t) (start + i)]);
+                        if (const int t = start + i; t % spacing == 0 && t > 0 && t / spacing <= count)
+                        {
+                            midi.addEvent (juce::MidiMessage::noteOff (1, 0), i);
+                            midi.addEvent (juce::MidiMessage::noteOn (1, only > 0 ? only : played[t / spacing - 1], 1.0f), i);
+                        }
+                    }
+                    p.processBlock (block, midi);
+                    view.listenTick();
+                }
+            };
+            for (const int only : { 41, 0 })   // toujours la meme note, loin de la racine ; puis une ligne de basse
+            {
+                setParam (p, ids::phase, 0.0f);
+                p.updateParts();
+                expect (view.alignPhase() && view.isListening());
+                listen (only);
+                expect (view.finishListening(), view.getAlignMessage());
+                expect (view.getAlignMessage().contains ("6 notes"), view.getAlignMessage());
+                expectWithinAbsoluteError (p.phaseDegrees (0), 70.0f, 3.0f, only > 0 ? "une note" : "six notes");
+                expectWithinAbsoluteError (p.offsetMs (0), 0.0f, 0.03f);
+                expectWithinAbsoluteError (view.computeGeometry().increment / rootSpeed, std::exp2 (((only > 0 ? only : 43) - 60) / 12.0), 1.0e-6, "dessinee a la note jouee");
+            }
+            p.setWaveSource (SamplerProcessor::WaveSource::own);
+            expectWithinAbsoluteError (view.computeGeometry().increment, rootSpeed, 1.0e-9, "seule : la racine");
+        }
+
+        beginTest ("Lien : deux basses reliees au meme kick, chacune coupe sa queue quand elle joue");
+        {
+            SamplerProcessor kick, bass, idle;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav) && idle.loadSampleFile (bassWav));
+            for (auto* p : { &bass, &idle })
+            {
+                p->linkTo (&kick);
+                setParam (*p, ids::linkCut, 1.0f);
+                setParam (*p, ids::mode, 1.0f);
+            }
+            setParam (idle, ids::linkAt, 300.0f);
+            const std::vector<Hit> hits { { 3000, 60, true, 24000 }, { 3000, 41, false, 24000 } };
+            const auto alone = play (bass, kick, hits, 24000, true)[1];
+            // Leurs fils message passent tour a tour : l'autre basse, muette, ne prend pas la place
+            int turn = 0;
+            const auto both = play (bass, kick, hits, 24000, true, 512, 0, true, [&] { (++turn % 2 == 0 ? bass : idle).updateLink (true); })[1];
+            expectLessThan (levelOf (alone, 3000 + 6200, 24000), 1.0e-3f, "la queue du kick est coupee");
+            expectLessThan (differ (alone, both), 1.0e-4f, "pareil avec l'autre basse reliee");
+        }
+
         beginTest ("Clear : efface la courbe affichee, Amp ou Pitch, et elle seule");
         {
             using Env = SamplerProcessor::Env;
@@ -7283,6 +7399,339 @@ struct SamplerLinkTests : public juce::UnitTest
 
 static SamplerTests samplerTests;
 static SamplerLinkTests samplerLinkTests;
+
+//==============================================================================
+/** Comme dans un vrai logiciel : un fil audio joue pendant que le fil message change tout, au hasard (graine fixe).
+    Rien ne doit planter, ni sortir de son aberrant, ni rester en l'air, ni se perdre dans le projet.
+    A lancer aussi avec -fsanitize=address et -fsanitize=thread. */
+struct StressTests : public juce::UnitTest
+{
+    StressTests() : juce::UnitTest ("Resistance : reglages au hasard pendant la lecture") {}
+
+    /** Fait tourner play sur son propre fil le temps de work. */
+    template <typename Play, typename Work>
+    static void together (Play play, Work work)
+    {
+        std::atomic<bool> stop { false };
+        std::atomic<int> blocks { 0 };
+        std::thread audio ([&]
+        {
+            while (! stop.load())
+            {
+                play();
+                ++blocks;
+                std::this_thread::sleep_for (std::chrono::microseconds (200));
+            }
+        });
+        work();
+        while (blocks.load() < 200)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        stop = true;
+        audio.join();
+    }
+
+    static bool isSane (const juce::AudioBuffer<float>& b)
+    {
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                if (! std::isfinite (b.getSample (ch, i)) || std::abs (b.getSample (ch, i)) > 1.0e4f)
+                    return false;
+        return true;
+    }
+
+    struct SharedHead : public juce::AudioPlayHead
+    {
+        juce::int64 song = 0;
+        double bpm = 120.0;
+        bool playing = true;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo info;
+            info.setBpm (bpm);
+            info.setTimeInSamples (song);
+            info.setPpqPosition ((double) song / 48000.0 * bpm / 60.0);
+            info.setIsPlaying (playing);
+            return info;
+        }
+        /** Avance ; parfois un saut, un arret, un autre tempo. */
+        void move (int numSamples, juce::Random& r)
+        {
+            song += numSamples;
+            if (r.nextInt (40) == 0) song = r.nextInt (400000);
+            if (r.nextInt (60) == 0) playing = ! playing;
+            if (r.nextInt (80) == 0) bpm = 60.0 + r.nextInt (120);
+        }
+    };
+
+    static void anyParameter (juce::AudioProcessor& p, juce::Random& r)
+    {
+        const auto& all = p.getParameters();
+        auto* param = all[r.nextInt (all.size())];
+        const float v = r.nextInt (4) == 0 ? (float) r.nextInt (2) : r.nextFloat();
+        param->setValueNotifyingHost (v);
+    }
+
+    static sampler::Envelope anyEnvelope (juce::Random& r, float low, float high)
+    {
+        auto e = sampler::Envelope::flat (low + r.nextFloat() * (high - low));
+        for (int n = r.nextInt (6); --n >= 0;)
+            e.insert (r.nextFloat() * (r.nextBool() ? 40.0 : 800.0), low + r.nextFloat() * (high - low));
+        e.loop = e.count > 2 && r.nextInt (4) == 0;
+        return e;
+    }
+
+    void runTest() override
+    {
+        using namespace sampler;
+        const auto dir = juce::File::createTempFile ("dovaky-stress");
+        dir.createDirectory();
+        juce::Array<juce::File> sounds;
+        for (const int length : { 1, 7, 700, 9600, 48000, 120000 })
+            for (const double rate : { 44100.0, 96000.0 })
+            {
+                juce::AudioBuffer<float> b (length == 9600 ? 2 : 1, length);
+                for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                    for (int i = 0; i < length; ++i)
+                        b.setSample (ch, i, 0.7f * (float) (std::exp (-i / (0.4 * length + 1.0)) * std::sin (0.012 * i + 9.0 * (1.0 - std::exp (-i / 900.0)) + ch)));
+                sounds.add (dir.getChildFile ("Kick_" + juce::String (length) + "_" + juce::String ((int) rate) + ".wav"));
+                writeWav (sounds.getReference (sounds.size() - 1), b, rate);
+            }
+        auto anySound = [&] (juce::Random& r) { return sounds[r.nextInt (sounds.size())]; };
+
+        beginTest ("Dovaky Sampler : trois samplers relies, avec le sidechain");
+        {
+            std::array<SamplerProcessor, 3> samplers;   // deux basses, un kick
+            SharedHead head;
+            for (auto& p : samplers)
+            {
+                expect (p.enableAllBuses());
+                p.setPlayHead (&head);
+                p.setRateAndBufferSizeDetails (48000.0, 512);
+                p.prepareToPlay (48000.0, 512);
+                expect (p.loadSampleFile (sounds[8]));
+            }
+            samplers[0].linkTo (&samplers[2]);
+            samplers[1].linkTo (&samplers[2]);
+            std::atomic<bool> sane { true };
+            juce::Random notes (11), r (12);
+            juce::AudioBuffer<float> buffer (2, 512);
+            juce::MidiBuffer midi;
+            juce::MemoryBlock state;
+            together ([&]
+            {
+                const int n = 1 + notes.nextInt (512);
+                buffer.setSize (2, n, false, false, true);
+                for (auto& p : samplers)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < n; ++i)
+                            buffer.setSample (ch, i, notes.nextFloat() - 0.5f);
+                    midi.clear();
+                    for (int e = notes.nextInt (4); --e >= 0;)
+                    {
+                        const int note = 24 + notes.nextInt (72);
+                        midi.addEvent (notes.nextBool() ? juce::MidiMessage::noteOn (1, note, notes.nextFloat()) : juce::MidiMessage::noteOff (1, note), notes.nextInt (n));
+                    }
+                    p.processBlock (buffer, midi);
+                    if (! isSane (buffer))
+                        sane = false;
+                }
+                head.move (n, notes);
+            },
+            [&]
+            {
+                EnvelopeView view (samplers[0]);
+                view.setSize (700, 260);
+                for (int step = 0; step < 500; ++step)
+                {
+                    auto& p = samplers[(size_t) r.nextInt (3)];
+                    const int layer = r.nextInt (2);
+                    switch (r.nextInt (14))
+                    {
+                        case 0: expect (p.loadSampleFile (anySound (r))); break;
+                        case 1: p.setEnvelope (SamplerProcessor::Env::amp, anyEnvelope (r, 0.0f, 1.0f)); break;
+                        case 2: p.setEnvelope (SamplerProcessor::Env::pitch, anyEnvelope (r, -48.0f, 48.0f)); break;
+                        case 3: p.linkTo (&samplers[(size_t) r.nextInt (3)]); break;
+                        case 4: p.unlink(); break;
+                        case 5: p.previewNote (30 + r.nextInt (50)); break;
+                        case 6: p.getStateInformation (state); break;
+                        case 7: if (state.getSize() > 0) p.setStateInformation (state.getData(), (int) state.getSize()); break;
+                        case 8: p.undo(); break;
+                        case 9: p.redo(); break;
+                        case 10: if (p.hasLayerSound (layer) || p.isLinked()) p.setEditLayer (layer); break;
+                        case 11: p.tuneLinked(); break;
+                        case 12: samplers[0].setWaveSource ((SamplerProcessor::WaveSource) r.nextInt (3)); view.setPitchView (r.nextBool()); break;
+                        default: for (int k = 0; k < 4; ++k) anyParameter (p, r);
+                    }
+                    for (auto& q : samplers)
+                    {
+                        q.updateParts();
+                        q.updateLink();
+                        q.updateLatency();
+                        q.pollHistory (false);
+                    }
+                    if (step % 8 == 0)
+                        expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
+                    if (step % 50 == 25)
+                        view.alignPhase();
+                    view.listenTick();
+                }
+            });
+            expect (sane.load(), "son aberrant");
+
+            // Tout arreter : le silence, vraiment (aucune note qui reste)
+            for (auto& p : samplers)
+            {
+                float peak = 1.0f;
+                for (int k = 0; k < 200; ++k)
+                {
+                    buffer.setSize (2, 512, false, false, true);
+                    buffer.clear();
+                    midi.clear();
+                    if (k == 0)
+                        midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+                    p.processBlock (buffer, midi);
+                    peak = buffer.getMagnitude (0, 512);
+                }
+                expectEquals (peak, 0.0f, "silence apres All Notes Off");
+                p.setPlayHead (nullptr);
+            }
+        }
+
+        beginTest ("Dovaky Sampler : le projet rouvert sonne pareil, quels que soient les reglages");
+        {
+            juce::Random r (21);
+            for (int round = 0; round < 25; ++round)
+            {
+                SamplerProcessor p, again;
+                expect (p.loadSampleFile (anySound (r)));
+                for (int k = 0; k < 30; ++k)
+                    anyParameter (p, r);
+                p.setEnvelope (SamplerProcessor::Env::amp, anyEnvelope (r, 0.0f, 1.0f));
+                p.setEnvelope (SamplerProcessor::Env::pitch, anyEnvelope (r, -48.0f, 48.0f));
+                p.setFollowingPitch (r.nextBool());
+                p.setZeroSnap (r.nextBool());
+                juce::MemoryBlock state;
+                p.getStateInformation (state);
+                again.setStateInformation (state.getData(), (int) state.getSize());
+                for (int k = 0; k < p.getParameters().size(); ++k)
+                    {
+                    // Un bouton garde la valeur recue (0.7) mais vaut 0 ou 1 : on compare ce qu'il vaut
+                    auto value = [k] (SamplerProcessor& q) { return dynamic_cast<juce::RangedAudioParameter*> (q.getParameters()[k])->convertFrom0to1 (q.getParameters()[k]->getValue()); };
+                    const float expected = value (p);
+                    expectWithinAbsoluteError (value (again), expected, 1.0e-4f * juce::jmax (1.0f, std::abs (expected)), p.getParameters()[k]->getName (60));
+                }
+                std::array<juce::AudioBuffer<float>, 2> out;
+                for (int k = 0; k < 2; ++k)
+                {
+                    auto& q = k == 0 ? p : again;
+                    auto& o = out[(size_t) k];
+                    q.updateParts();
+                    q.setRateAndBufferSizeDetails (48000.0, 9600);
+                    q.prepareToPlay (48000.0, 9600);
+                    o.setSize (2, 9600);
+                    juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 57, 0.8f), 100);
+                    midi.addEvent (juce::MidiMessage::noteOff (1, 57), 6000);
+                    q.processBlock (o, midi);
+                }
+                float worst = 0.0f;
+                for (int i = 0; i < 9600; ++i)
+                    worst = juce::jmax (worst, std::abs (out[0].getSample (0, i) - out[1].getSample (0, i)));
+                expect (worst < 2.0e-3f * juce::jmax (1.0f, out[0].getMagnitude (0, 9600)), "tour " + juce::String (round) + " : " + juce::String (worst));
+            }
+        }
+
+        beginTest ("Dovaky Sampler : un preset d'avant certains reglages ne garde pas ceux d'ici");
+        {
+            SamplerProcessor old, here;
+            expect (old.loadSampleFile (sounds[8]) && here.loadSampleFile (sounds[8]));
+            juce::MemoryBlock state;
+            old.getStateInformation (state);
+            auto tree = juce::ValueTree::readFromData (state.getData(), state.getSize());
+            auto params = tree.getChildWithName (old.apvts.state.getType());
+            const auto lost = paramId (ids::phase, 0);
+            params.removeChild (params.getChildWithProperty ("id", lost), nullptr);
+            juce::MemoryOutputStream out;
+            tree.writeToStream (out);
+            auto* param = here.apvts.getParameter (lost);
+            param->setValueNotifyingHost (param->convertTo0to1 (90.0f));
+            here.setStateInformation (out.getData(), (int) out.getDataSize());
+            expectWithinAbsoluteError (here.phaseDegrees (0), 0.0f, 1.0e-3f);
+        }
+
+        beginTest ("Dovaky Beat et Dovaky FX");
+        {
+            DovakyBeatProcessor beat;
+            fxp::FxProcessor fx;
+            SharedHead head;
+            for (auto* p : { (juce::AudioProcessor*) &beat, (juce::AudioProcessor*) &fx })
+            {
+                p->setPlayHead (&head);
+                p->setRateAndBufferSizeDetails (48000.0, 512);
+                p->prepareToPlay (48000.0, 512);
+            }
+            std::atomic<bool> sane { true };
+            juce::Random blocks (31), r (32);
+            juce::AudioBuffer<float> buffer (2, 512);
+            juce::MidiBuffer midi;
+            juce::MemoryBlock beatState, fxState;
+            together ([&]
+            {
+                const int n = 1 + blocks.nextInt (512);
+                buffer.setSize (2, n, false, false, true);
+                midi.clear();
+                if (blocks.nextInt (5) == 0)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 36 + blocks.nextInt (8), 0.9f), blocks.nextInt (n));
+                beat.processBlock (buffer, midi);
+                sane = sane && isSane (buffer);
+                fx.processBlock (buffer, midi);
+                sane = sane && isSane (buffer);
+                head.move (n, blocks);
+            },
+            [&]
+            {
+                for (int step = 0; step < 400; ++step)
+                {
+                    const int lane = r.nextInt (numLanes), track = r.nextInt (fxp::numTracks);
+                    switch (r.nextInt (14))
+                    {
+                        case 0: expect (beat.loadSample (lane, anySound (r))); break;
+                        case 1: expect (fx.loadSound (track, anySound (r))); break;
+                        case 2: beat.setLaneMode (lane, r.nextInt (numLaneModes)); break;
+                        case 3: beat.randomizePattern(); break;
+                        case 4: beat.getStateInformation (beatState); fx.getStateInformation (fxState); break;
+                        case 5: if (beatState.getSize() > 0) beat.setStateInformation (beatState.getData(), (int) beatState.getSize()); break;
+                        case 6: if (fxState.getSize() > 0) fx.setStateInformation (fxState.getData(), (int) fxState.getSize()); break;
+                        case 7: beat.undo(); fx.redo(); break;
+                        case 8: beat.redo(); fx.undo(); break;
+                        case 9: beat.preview (lane); fx.preview (track); beat.previewNote (lane, 40 + r.nextInt (40)); break;
+                        case 10: fx.setPosition (track, r.nextInt (64) * 0.25); fx.stopPreview (track); break;
+                        case 11:
+                        {
+                            MidiClip::Ptr clip = new MidiClip();
+                            clip->lengthBeats = 4.0 * (1 + r.nextInt (3));
+                            for (int k = r.nextInt (12); --k >= 0;)
+                                clip->notes.push_back ({ r.nextFloat() * 4.0, 0.05 + r.nextFloat(), 36 + r.nextInt (40), 1 + r.nextInt (127) });
+                            beat.setMidiClip (lane, clip);
+                            break;
+                        }
+                        default: anyParameter (beat, r); anyParameter (fx, r);
+                    }
+                    beat.pollHistory (false);
+                    fx.pollHistory (false);
+                    fx.pollStretch();
+                }
+            });
+            expect (sane.load(), "son aberrant");
+            beat.setPlayHead (nullptr);
+            fx.setPlayHead (nullptr);
+        }
+        dir.deleteRecursively();
+    }
+};
+
+static StressTests stressTests;
 
 enum class SnapshotView { main, library, shape, styles, colours, settings, midi, sound, soundLoop };
 
