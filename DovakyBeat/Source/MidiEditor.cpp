@@ -40,7 +40,9 @@ namespace dovaky
 
     void PianoRoll::setNotes (std::vector<MidiNote> newNotes, double beats, bool resetView)
     {
-        notes = std::move (newNotes);
+        drag = Drag::none;
+        dragNote = -1;
+        notes = before = std::move (newNotes);
         lengthBeats = beats;
         selection.clear();
         undoStack.clear();
@@ -82,10 +84,12 @@ namespace dovaky
 
     void PianoRoll::clear()
     {
+        dropDrag();
         if (notes.empty())
             return;
         undoStack.push_back (notes);
         notes.clear();
+        before.clear();
         selection.clear();
         repaint();
         if (onEdited)
@@ -94,9 +98,10 @@ namespace dovaky
 
     bool PianoRoll::undo()
     {
+        dropDrag();
         if (undoStack.empty())
             return false;
-        notes = undoStack.back();
+        notes = before = undoStack.back();
         undoStack.pop_back();
         selection.clear();
         repaint();
@@ -511,6 +516,15 @@ namespace dovaky
         repaint();
     }
 
+    void PianoRoll::dropDrag()
+    {
+        if (drag == Drag::none)
+            return;
+        drag = Drag::none;
+        dragNote = -1;
+        finishGesture();
+    }
+
     void PianoRoll::finishGesture()
     {
         if (sameNotes (before, notes))
@@ -619,6 +633,7 @@ namespace dovaky
         if (selection.isEmpty())
             return false;
 
+        dropDrag();
         before = notes;
         if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
         {
@@ -758,7 +773,7 @@ namespace dovaky
     void MidiEditorPanel::reloadFromProcessor (bool resetView)
     {
         const auto clip = processor.getMidiClip (lane);
-        shownClip = clip.get();
+        shownClip = clip;
         clipName = clip != nullptr && clip->name.isNotEmpty() ? clip->name : processor.getLaneName (lane);
         roll.setNotes (clip != nullptr ? clip->notes : std::vector<MidiNote>(), clip != nullptr ? clip->lengthBeats : patternBeats, resetView);
         updateTexts();
@@ -767,7 +782,7 @@ namespace dovaky
     void MidiEditorPanel::commit()
     {
         auto clip = MidiClip::fromNotes (roll.getNotes(), clipName, roll.getLength());
-        shownClip = clip.get();
+        shownClip = clip;
         if (processor.isMidiMode (lane))
             processor.setMidiClip (lane, clip, processor.getMidiFile (lane));
         else
@@ -807,7 +822,7 @@ namespace dovaky
     void MidiEditorPanel::timerCallback()
     {
         // Le clip a change ailleurs (fichier charge, clip importe d'Ableton, projet recharge) : on le reprend
-        if (processor.getMidiClip (lane).get() != shownClip)
+        if (processor.getMidiClip (lane) != shownClip)
             reloadFromProcessor (true);
         updateTexts();
         if (processor.getPlayStep() >= 0 || processor.isHostPlaying())

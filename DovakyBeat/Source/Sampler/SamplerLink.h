@@ -11,6 +11,7 @@ namespace dovaky::sampler
     struct LinkSound : public juce::ReferenceCountedObject
     {
         using Ptr = juce::ReferenceCountedObjectPtr<LinkSound>;
+        const juce::int64 serial = SampleData::nextSerial();   // jamais redonne (voir SampleData)
         double rate = 44100.0;
         int pre = 0;
         int note = 60;

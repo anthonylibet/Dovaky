@@ -14,6 +14,15 @@ namespace dovaky
         juce::AudioBuffer<float> buffer;   // 1 ou 2 canaux
         double sampleRate = 44100.0;
 
+        /** Numero du son, jamais redonne : pour savoir si ce qu'on a calcule (dessin...) est bien de ce son.
+            Son adresse ne suffit pas : un nouveau son prend souvent celle d'un son qui vient d'etre libere. */
+        const juce::int64 serial = nextSerial();
+        static juce::int64 nextSerial()
+        {
+            static std::atomic<juce::int64> last { 0 };
+            return ++last;
+        }
+
         double lengthSeconds() const { return sampleRate > 0 ? buffer.getNumSamples() / sampleRate : 0.0; }
 
         /** Hauteur detectee (note MIDI, -1 = rien trouve), calculee a la premiere demande (thread message). */

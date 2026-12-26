@@ -309,6 +309,7 @@ namespace dovaky::sampler
         void setLinkTabShown (bool on) { linkTab = on; }
         /** Le sampler qui demande de couper la queue de ce son. */
         void addFollower (LinkPort::Ptr port);
+        void removeFollower (LinkPort* port);
         /** counts : devient la note montree (shownNote) ; non pour le bouton d'ecoute, qui joue la racine. */
         void previewNote (int note, bool counts = true) { previewCounts = counts; previewRequest = note; }
 
@@ -337,9 +338,9 @@ namespace dovaky::sampler
         /** Pareil pour l'affichage, en entier : take garde ce qu'il a deja de la meme note, seule la suite est lue.
             false aussi si rien n'a ete enregistre depuis prepareToPlay. */
         bool followSidechain (SidechainTake& take) const;
-        /** Numero du dernier enregistrement du sidechain (une note ou une reprise ; -1 : aucun). */
         /** La note MIDI du dernier enregistrement (-1 : aucun). */
         int getSidechainMidi() const { return sidechainMidi.load (std::memory_order_relaxed); }
+        /** Numero du dernier enregistrement du sidechain (une note ou une reprise ; -1 : aucun). */
         int sidechainNoteCount() const { return sidechainNotes.load (std::memory_order_acquire); }
         static constexpr int sidechainPreRollSamples = 1 << 14;   // jusqu'a 50 ms avant la note, meme a 192 kHz
         static constexpr int sidechainRawSamples = 1 << 20;    // 21 s a 48 kHz : ce qu'on peut afficher

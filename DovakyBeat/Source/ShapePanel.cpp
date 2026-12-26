@@ -101,7 +101,7 @@ namespace dovaky
     void WaveThumbnail::refreshIfChanged()
     {
         const auto g = computeShapeGeometry (processor, lane);
-        const auto key = juce::String::toHexString ((juce::pointer_sized_int) g.sample.get()) + ":"
+        const auto key = juce::String (g.sample != nullptr ? g.sample->serial : 0) + ":"
                        + juce::String (juce::roundToInt (g.startS)) + ":" + juce::String (juce::roundToInt (g.endS)) + ":"
                        + juce::String (juce::roundToInt (g.fadeS)) + ":" + juce::String (g.curve) + ":"
                        + juce::String (juce::roundToInt (g.attackS))
@@ -164,10 +164,10 @@ namespace dovaky
         }
 
         const int width = juce::jmax (1, (int) a.getWidth());
-        if (peaksFor != g.sample.get() || peaksWidth != width)
+        if (peaksFor != g.sample->serial || peaksWidth != width)
         {
             peaks = computePeaks (g.sample->buffer, width);
-            peaksFor = g.sample.get();
+            peaksFor = g.sample->serial;
             peaksWidth = width;
         }
 
@@ -231,7 +231,7 @@ namespace dovaky
 
     void ShapeWaveView::rebuildPeaks (const Geometry& g, int width)
     {
-        peaksFor = g.sample.get();
+        peaksFor = g.sample->serial;
         peaksWidth = width;
         peaks.assign ((size_t) juce::jmax (1, width), { 0.0f, 0.0f });
         const auto& b = g.sample->buffer;
@@ -294,7 +294,7 @@ namespace dovaky
         }
 
         const int width = juce::jmax (1, (int) a.getWidth());
-        if (peaksFor != g.sample.get() || peaksWidth != width)
+        if (peaksFor != g.sample->serial || peaksWidth != width)
             rebuildPeaks (g, width);
 
         const double sr = g.sample->sampleRate;

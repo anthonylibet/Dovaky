@@ -59,6 +59,7 @@ namespace dovaky
         void scrollBarMoved (juce::ScrollBar*, double) override;
         void setVelocityAt (juce::Point<float>);
         void finishGesture();
+        void dropDrag();   // les notes vont changer autrement qu'a la souris : elle lache ce qu'elle tenait
         void deleteNote (int index);
         void preview (int note);
 
@@ -117,7 +118,7 @@ namespace dovaky
         IconButton close { IconButton::Icon::close, "Close" };
         PianoRoll roll;
 
-        const MidiClip* shownClip = nullptr;   // clip affiche : s'il change ailleurs (fichier, Ableton), on recharge
+        MidiClip::Ptr shownClip;   // clip affiche : s'il change ailleurs (fichier, Ableton), on recharge
         juce::String clipName;
         std::unique_ptr<juce::FileChooser> chooser;
 

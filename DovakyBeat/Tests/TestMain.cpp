@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "ShapePanel.h"
+#include "MidiEditor.h"
 #include "StylePicker.h"
 #include "Fx/FxEditor.h"
 #include "Fx/FxRender.h"
@@ -3232,6 +3233,67 @@ public:
             proc.processBlock (heard, none2);
             expect (heard.getMagnitude (0, 0, 512) > 0.01f, "la note s'entend");
             head.playing = true;
+        }
+
+        beginTest ("editeur MIDI : supprimer, annuler ou recevoir un autre clip pendant qu'on tient une note");
+        {
+            for (const int what : { 0, 1, 2, 3 })
+            {
+                PianoRoll roll (juce::Colours::orange);
+                roll.setSize (800, 400);
+                roll.setSnap (0.25);
+                roll.setNotes ({ { 0.0, 1.0, 60, 100 }, { 4.0, 1.0, 64, 100 }, { 8.0, 1.0, 67, 100 } }, 16.0, true);
+                int edits = 0;
+                roll.onEdited = [&] { ++edits; };
+                const auto now = juce::Time::getCurrentTime();
+                auto event = [&] (juce::Point<float> at, juce::Point<float> from, bool moved)
+                {
+                    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                             1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &roll, &roll, now, from, now, 1, moved);
+                };
+                // La derniere note : a 8,5 temps sur 16 (un clic a cote ajoute une note, qu'on annule)
+                const float width = (float) (roll.getWidth() - PianoRoll::keysWidth - PianoRoll::barSize);
+                juce::Point<float> at { (float) PianoRoll::keysWidth + width * 8.5f / 16.0f, 0.0f };
+                for (float y = (float) PianoRoll::rulerHeight + 2.0f; y < 300.0f && roll.getSelectionSize() == 0; y += 4.0f)
+                {
+                    at.y = y;
+                    const auto before = roll.getNotes().size();
+                    roll.mouseDown (event (at, at, false));
+                    if (roll.getNotes().size() != before)
+                    {
+                        roll.mouseUp (event (at, at, false));
+                        roll.undo();
+                    }
+                }
+                if (what == 1)
+                {
+                    // Une note ajoutee, puis tenue : annuler l'enleve sous la souris
+                    roll.mouseUp (event (at, at, false));
+                    at = at.translated (width * 0.25f, 0.0f);
+                    roll.mouseDown (event (at, at, false));
+                    roll.mouseUp (event (at, at, false));
+                    expectEquals ((int) roll.getNotes().size(), 4);
+                    roll.mouseDown (event (at, at, false));
+                }
+                expectEquals (roll.getSelectionSize(), 1, "une note tenue");
+                edits = 0;
+                if (what == 0)
+                    roll.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                else if (what == 1)
+                    roll.undo();
+                else if (what == 2)
+                    roll.setNotes ({ { 0.0, 1.0, 62, 100 } }, 16.0, false);
+                else
+                    roll.clear();
+                const auto after = roll.getNotes().size();
+                expectEquals ((int) after, what == 0 ? 2 : what == 1 ? 3 : what == 2 ? 1 : 0);
+                const auto to = at.translated (60.0f, 12.0f);
+                const int editsBefore = edits;
+                roll.mouseDrag (event (to, at, true));
+                roll.mouseUp (event (to, at, true));
+                expectEquals ((int) roll.getNotes().size(), (int) after, "la souris ne tient plus rien");
+                expectEquals (edits, editsBefore, "rien de plus a annuler");
+            }
         }
 
         beginTest ("favoris : etoile, liste par type et par mode, propres a l'instance");
@@ -7163,6 +7225,135 @@ struct SamplerLinkTests : public juce::UnitTest
             const auto both = play (bass, kick, hits, 24000, true, 512, 0, true, [&] { (++turn % 2 == 0 ? bass : idle).updateLink (true); })[1];
             expectLessThan (levelOf (alone, 3000 + 6200, 24000), 1.0e-3f, "la queue du kick est coupee");
             expectLessThan (differ (alone, both), 1.0e-4f, "pareil avec l'autre basse reliee");
+        }
+
+        beginTest ("Lien : relie a un autre kick, il ne coupe plus la queue du premier");
+        {
+            SamplerProcessor first, second, bass;
+            expect (first.loadSampleFile (kickWav) && second.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            const std::vector<Hit> hits { { 3000, 60, true, 24000 }, { 3000, 41, false, 24000 } };
+            const auto whole = play (bass, first, hits, 24000, true)[1];
+            bass.linkTo (&first);
+            setParam (bass, ids::linkCut, 1.0f);
+            const auto cut = play (bass, first, hits, 24000, true)[1];
+            expectLessThan (levelOf (cut, 3000 + 6200, 24000), 1.0e-3f, "relie : la queue du premier est coupee");
+            bass.linkTo (&second);
+            expectLessThan (differ (play (bass, first, hits, 24000, true)[1], whole), 1.0e-5f, "relie ailleurs : le premier joue en entier");
+            expectLessThan (levelOf (play (bass, second, hits, 24000, true)[1], 3000 + 6200, 24000), 1.0e-3f, "et le second est coupe");
+            bass.unlink();
+            expectLessThan (differ (play (bass, second, hits, 24000, true)[1], whole), 1.0e-5f, "delie : le second en entier");
+        }
+
+        beginTest ("Les notes jouees ne font bouger ni la vue Pitch avec le sidechain, ni un point qu'on tire");
+        {
+            SamplerProcessor p;
+            expect (p.loadSampleFile (bassWav) && p.enableAllBuses());
+            p.prepareToPlay (48000.0, 512);
+            auto note = [] (SamplerProcessor& s, int n)
+            {
+                juce::AudioBuffer<float> b (juce::jmax (s.getTotalNumInputChannels(), s.getTotalNumOutputChannels()), 512);
+                b.clear();
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, n, 1.0f), 0);
+                s.processBlock (b, midi);
+            };
+            p.setWaveSource (SamplerProcessor::WaveSource::sidechain);
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            view.setPitchView (true);
+            note (p, 60);
+            const auto before = view.computeGeometry();
+            note (p, 72);
+            const auto after = view.computeGeometry();
+            expectEquals (p.getSidechainMidi(), 72);
+            expectWithinAbsoluteError (after.pitchLow, before.pitchLow, 1.0e-4f, "les notes affichees restent en place");
+            expectWithinAbsoluteError (after.basePitch, before.basePitch, 1.0e-4f);
+            expectWithinAbsoluteError (after.increment, before.increment, 1.0e-9);
+
+            // Relie, vue Pitch : un point tenu pendant que les notes changent reste ou la souris l'a mis
+            SamplerProcessor kick, bass;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            bass.linkTo (&kick);
+            bass.prepareToPlay (48000.0, 512);
+            auto env = Envelope::flat (0.0f);
+            env.count = 2;
+            env[1] = { 200.0, 5.0f, 0.0f, Envelope::Type::sharp };
+            bass.setEnvelope (SamplerProcessor::Env::pitch, env);
+            EnvelopeView linked (bass);
+            linked.setSize (800, 300);
+            linked.setPitchView (true);
+            note (bass, 60);
+            linked.zoomNotesBy (1.5, 150.0f);
+            const auto now = juce::Time::getCurrentTime();
+            const auto at = linked.handlePosition (linked.computeGeometry(), EnvelopeView::Handle::point (1));
+            auto event = [&] (juce::Point<float> where)
+            {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), where, juce::ModifierKeys::leftButtonModifier,
+                                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &linked, &linked, now, at, now, 1, true);
+            };
+            linked.mouseDown (event (at));
+            linked.mouseDrag (event (at));
+            expectWithinAbsoluteError (bass.getEnvelope (SamplerProcessor::Env::pitch)[1].value, 5.0f, 0.05f);
+            note (bass, 55);
+            linked.mouseDrag (event (at));
+            expectWithinAbsoluteError (bass.getEnvelope (SamplerProcessor::Env::pitch)[1].value, 5.0f, 0.05f, "une note jouee ne deplace pas le point");
+            linked.mouseUp (event (at));
+            expectEquals (linked.drawnNote(), 55, "lache : la vue suit de nouveau la note jouee");
+        }
+
+        beginTest ("Align : changer de son pendant l'ecoute l'arrete");
+        {
+            SamplerProcessor p;
+            expect (p.loadSampleFile (bassWav) && p.enableAllBuses());
+            p.setEditLayer (1);
+            expect (p.loadSampleFile (kickWav));
+            p.setEditLayer (0);
+            p.prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> b (juce::jmax (p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()), 512);
+            b.clear();
+            juce::MidiBuffer none;
+            p.processBlock (b, none);
+            p.setWaveSource (SamplerProcessor::WaveSource::sidechain);
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            expect (view.alignPhase() && view.isListening());
+            view.listenTick();
+            expect (view.isListening());
+            p.setEditLayer (1);
+            view.listenTick();
+            expect (! view.isListening(), "les notes entendues etaient pour A : B n'est pas regle avec");
+        }
+
+        beginTest ("Forme d'onde : toujours celle du son, meme change deux fois entre deux dessins");
+        {
+            SamplerProcessor p;
+            expect (p.loadSampleFile (kickWav));
+            EnvelopeView view (p);
+            view.setSize (600, 240);
+            auto picture = [] (EnvelopeView& v) { return v.createComponentSnapshot (v.getLocalBounds()); };
+            auto turn = [&] (float degrees)
+            {
+                setParam (p, ids::phase, degrees);
+                p.updateParts();
+            };
+            int wrong = 0;
+            for (int i = 0; i < 12; ++i)
+            {
+                turn (20.0f + (float) i);
+                picture (view);
+                turn (100.0f);
+                turn (-90.0f - (float) i);
+                const auto shown = picture (view);
+                EnvelopeView fresh (p);
+                fresh.setSize (600, 240);
+                const auto right = picture (fresh);
+                bool same = true;
+                for (int y = 60; y < 230 && same; ++y)
+                    for (int x = 20; x < 580 && same; ++x)
+                        same = shown.getPixelAt (x, y) == right.getPixelAt (x, y);
+                wrong += same ? 0 : 1;
+            }
+            expectEquals (wrong, 0, "dessins perimes sur 12");
         }
 
         beginTest ("Clear : efface la courbe affichee, Amp ou Pitch, et elle seule");

@@ -188,9 +188,10 @@ namespace dovaky::fxp
 
     const std::vector<float>& FxTimeline::envelopeFor (const SampleData::Ptr& sample)
     {
-        if (sample.get() == envelopeOf)
+        const auto serial = sample != nullptr ? sample->serial : 0;
+        if (serial == envelopeOf)
             return envelope;
-        envelopeOf = sample.get();
+        envelopeOf = serial;
         envelope.assign (800, 0.0f);
         if (sample == nullptr)
             return envelope;

@@ -1673,6 +1673,8 @@ namespace dovaky::sampler
         linkName = name;
         if (id == linkId)
             return;
+        if (auto* before = linkedSampler())
+            before->removeFollower (port.get());   // sa queue n'est plus a nous
         linkId = id;
         linked = id.isNotEmpty();
         linkKey = linkPendingKey = ownKey = ownPendingKey = {};
@@ -1729,6 +1731,14 @@ namespace dovaky::sampler
         followers.swapWith (kept);
     }
 
+    void SamplerProcessor::removeFollower (LinkPort* p)
+    {
+        juce::ReferenceCountedArray<LinkPort> kept (followers);
+        kept.removeObject (p);
+        const juce::SpinLock::ScopedLockType sl (linkLock);
+        followers.swapWith (kept);
+    }
+
     int SamplerProcessor::shownNote() const
     {
         const int n = lastNote.load();
@@ -1758,8 +1768,10 @@ namespace dovaky::sampler
         juce::String key;
         key << rate << " " << bpm.load() << " " << shownNote() << (followPitch.load() ? " follow" : "") << (isLinked() ? " linked" : "");
         for (int l = 0; l < numLayers; ++l)
-            key << " " << juce::String::toHexString ((juce::pointer_sized_int) getLayerPlayedSample (l).get())
-                << " " << envelopeFor (l, Env::amp).toString() << " " << envelopeFor (l, Env::pitch).toString();
+        {
+            const auto played = getLayerPlayedSample (l);
+            key << " " << (played != nullptr ? played->serial : 0) << " " << envelopeFor (l, Env::amp).toString() << " " << envelopeFor (l, Env::pitch).toString();
+        }
         for (auto* p : getParameters())
             if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (p))
                 if (withLinkSettings || ! withId->paramID.startsWith ("lk"))
@@ -1928,7 +1940,7 @@ namespace dovaky::sampler
         }
 
         // Ce que l'interface montre
-        if (const auto key = soundKey (rate, true) + " " + juce::String::toHexString ((juce::pointer_sized_int) sound.get());
+        if (const auto key = soundKey (rate, true) + " " + juce::String (sound != nullptr ? sound->serial : 0);
             key != ownKey && (now || key == ownPendingKey || ownKey.isEmpty()))
         {
             ownKey = key;
@@ -1972,7 +1984,7 @@ namespace dovaky::sampler
             }
             any = true;
         }
-        ownPendingKey = soundKey (rate, true) + " " + juce::String::toHexString ((juce::pointer_sized_int) sound.get());
+        ownPendingKey = soundKey (rate, true) + " " + juce::String (sound != nullptr ? sound->serial : 0);
         if (any)
             changed();
     }

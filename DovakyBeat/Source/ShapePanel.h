@@ -60,7 +60,7 @@ namespace dovaky
         float dragStartCurve = 0.0f;
         bool snap = false, compact = false;
 
-        SampleData* peaksFor = nullptr;
+        juce::int64 peaksFor = 0;   // SampleData::serial
         int peaksWidth = 0;
         std::vector<std::pair<float, float>> peaks;   // min / max par colonne de pixels
     };
@@ -101,7 +101,7 @@ namespace dovaky
         juce::String fixedTooltip;
 
         juce::String lastKey;
-        SampleData* peaksFor = nullptr;
+        juce::int64 peaksFor = 0;   // SampleData::serial
         int peaksWidth = 0;
         std::vector<std::pair<float, float>> peaks;
     };

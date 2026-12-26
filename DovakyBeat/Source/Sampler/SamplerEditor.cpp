@@ -256,9 +256,9 @@ namespace dovaky::sampler
     void EnvelopeView::refreshButtons()
     {
         const auto sample = processor.getSample();
-        if (sample.get() != shownSample)
+        if (const auto serial = sample != nullptr ? sample->serial : 0; serial != shownSample)
         {
-            shownSample = sample.get();
+            shownSample = serial;
             zoomToFit();
         }
         zeroSnap.setToggleState (processor.isZeroSnap(), dontSendNotification);
@@ -444,9 +444,9 @@ namespace dovaky::sampler
         const int layer = processor.getEditLayer();
         const auto s = processor.currentSettings();
         const double follow = s.followPitch ? s.followScale (drawnNote()) : 0.0;
-        if (frame.sample != &sample || frame.layer != layer)
+        if (frame.sample != sample.serial || frame.layer != layer)
         {
-            frame.sample = &sample;
+            frame.sample = sample.serial;
             frame.layer = layer;
             frame.start = g.heardForSource (0.0);
             frame.length = juce::jmax (16.0, (g.heardForSource (sample.buffer.getNumSamples()) - frame.start) * 1.05);   // un peu de marge pour attraper la fin
@@ -479,7 +479,7 @@ namespace dovaky::sampler
 
     void EnvelopeView::zoomToFit()
     {
-        frame.sample = nullptr;
+        frame.sample = 0;
         hoverSpot.reset();
         updateFitButton();
         repaint();
@@ -550,7 +550,9 @@ namespace dovaky::sampler
 
     int EnvelopeView::drawnNote() const
     {
-        if (owner == nullptr && shownWave() == SamplerProcessor::WaveSource::sidechain && processor.getSidechainMidi() >= 0)
+        if (heldNote >= 0)
+            return heldNote;
+        if (! pitchView && owner == nullptr && shownWave() == SamplerProcessor::WaveSource::sidechain && processor.getSidechainMidi() >= 0)
             return processor.getSidechainMidi();   // la note jouee avec ce qu'on voit du sidechain
         const bool linkedView = owner != nullptr || (processor.isLinked() && processor.getEditLayer() == 0);
         return linkedView ? processor.shownNote() : processor.currentSettings().rootNote;
@@ -1247,6 +1249,8 @@ namespace dovaky::sampler
             showMenu (e);
             return;
         }
+        heldNote = -1;
+        heldNote = drawnNote();   // une note jouee pendant qu'on tire ne deplace rien sous la souris
         dragging = handleAt (e.position);
         notesDragged.reset();
         if (dragging.kind == Kind::none && isOverNotes (e.position))
@@ -1337,6 +1341,7 @@ namespace dovaky::sampler
         notesDragged.reset();
         if (dragging.kind == Kind::none)
         {
+            heldNote = -1;
             dragText = {};
             repaint();
             return;
@@ -1353,6 +1358,7 @@ namespace dovaky::sampler
             clickedPoint = insertPoint (computeGeometry(), pendingSpot->heard, pendingSpot->value);
         pendingSpot.reset();
         dragging = {};
+        heldNote = -1;
         pointJustAdded = false;
         dragText = {};
         repaint();
@@ -1376,9 +1382,9 @@ namespace dovaky::sampler
 
     void EnvelopeView::updateDisplayGain (const SampleData& sample) const
     {
-        if (peaks.gainOf == &sample)
+        if (peaks.gainOf == sample.serial)
             return;
-        peaks.gainOf = &sample;
+        peaks.gainOf = sample.serial;
         const auto& b = sample.buffer;
         float peak = 0.0f;
         for (int ch = 0; ch < b.getNumChannels(); ++ch)
@@ -1389,9 +1395,9 @@ namespace dovaky::sampler
     void EnvelopeView::updatePeaks (const SampleData& sample, std::vector<double> edges) const
     {
         updateDisplayGain (sample);
-        if (peaks.sample == &sample && peaks.edges == edges)
+        if (peaks.sample == sample.serial && peaks.edges == edges)
             return;
-        peaks.sample = &sample;
+        peaks.sample = sample.serial;
         peaks.edges = std::move (edges);
         const int columns = (int) peaks.edges.size() - 1;
         peaks.mins.assign ((size_t) columns, 0.0f);
@@ -1452,7 +1458,7 @@ namespace dovaky::sampler
         // Rejoue seulement si un reglage de ce son a change (ou s'il faut aller plus loin)
         const auto s = processor.settingsFor (layer);
         String key;
-        key << String::toHexString ((pointer_sized_int) sample.get()) << " " << g.rate << " " << processor.getBpm() << " " << note
+        key << sample->serial << " " << g.rate << " " << processor.getBpm() << " " << note
             << " " << s.amp.toString() << " " << s.pitch.toString() << (s.followPitch ? " follow" : "");
         for (auto* p : processor.getParameters())
             if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (p))
@@ -1566,6 +1572,7 @@ namespace dovaky::sampler
                 return false;
             }
             listening = true;
+            listenLayer = processor.getEditLayer();
             listenStart = Time::getMillisecondCounterHiRes();
             listenFirstNote = processor.sidechainNoteCount() + 1;
             listenTakes.clear();
@@ -1636,7 +1643,7 @@ namespace dovaky::sampler
     {
         if (! listening)
             return;
-        if (shownWave() != SamplerProcessor::WaveSource::sidechain)
+        if (shownWave() != SamplerProcessor::WaveSource::sidechain || processor.getEditLayer() != listenLayer)
         {
             cancelListening();
             return;
@@ -3453,6 +3460,7 @@ namespace dovaky::sampler
         updateLinkedEditor();
         if (showsLinked())
         {
+            envelope.listenTick();   // (B montre un autre sampler : l'ecoute commencee pour A s'arrete)
             refreshControls();
             return;   // tout le reste est dans l'editeur de l'autre
         }

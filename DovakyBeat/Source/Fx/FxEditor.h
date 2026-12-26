@@ -82,7 +82,7 @@ namespace dovaky::fxp
         const int track;
         bool grabbed = false, dragging = false, hovered = false;
         double grabPosition = 0.0, dragPosition = 0.0;
-        SampleData* envelopeOf = nullptr;
+        juce::int64 envelopeOf = -1;   // SampleData::serial (0 : aucun son)
         std::vector<float> envelope;   // niveau crete par tranche du son (0..1)
     };
 

@@ -169,7 +169,7 @@ namespace dovaky::sampler
         /** Le son de l'autre cote du lien (nullptr : pas de lien ici). */
         LinkSound::Ptr linkedWave() const;
         /** La note dessinee : la racine ; relie a un autre sampler, ou avec le sidechain, la derniere jouee
-            (les deux sons comme on les entend). */
+            (les deux sons comme on les entend). Elle ne change pas pendant qu'on tire quelque chose. */
         int drawnNote() const;
         bool hasOtherWave() const;
         /** La part de volume que le relais laisse a ce moment (1 : pas de relais). */
@@ -203,8 +203,7 @@ namespace dovaky::sampler
     private:
         struct Peaks
         {
-            const SampleData* sample = nullptr;
-            const SampleData* gainOf = nullptr;
+            juce::int64 sample = 0, gainOf = 0;   // SampleData::serial
             std::vector<double> edges;
             float displayGain = 1.0f;
             std::vector<float> mins, maxs;
@@ -295,7 +294,7 @@ namespace dovaky::sampler
         void keepTake (const SamplerProcessor::SidechainTake&);
         bool listening = false;
         double listenStart = 0.0;
-        int listenFirstNote = 0;
+        int listenFirstNote = 0, listenLayer = 0;
         std::vector<SamplerProcessor::SidechainTake> listenTakes;
         SamplerProcessor::SidechainTake listenPending;
         juce::String alignMessage;
@@ -308,14 +307,15 @@ namespace dovaky::sampler
         mutable double zoomStart = 0.0, zoomLength = 0.0;   // zoom ; longueur 0 : le cadre d'ensemble
         struct Frame
         {
-            const SampleData* sample = nullptr;   // nullptr : a recalculer
+            juce::int64 sample = 0;               // SampleData::serial ; 0 : a recalculer
             int layer = 0;
             double soundStart = 0.0;              // Start (echantillons du sample) quand le cadre a ete pose
             double follow = 0.0;                  // les courbes suivent la hauteur : leur echelle de temps ; 0 : non
             double start = 0.0, length = 1.0;
         };
         mutable Frame frame;
-        const SampleData* shownSample = nullptr;
+        int heldNote = -1;   // la note dessinee quand on a commence a tirer
+        juce::int64 shownSample = 0;   // SampleData::serial
         bool pitchView = false;
         /** Vue Pitch : les notes affichees. Elles restent en place ; la vue suit seulement quand la courbe atteint un
             bord, ou quand l'utilisateur defile ou zoome (scrolled). */
