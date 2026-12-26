@@ -114,6 +114,8 @@ namespace dovaky::sampler
         };
         fitButton.setTooltip ("Show everything: the whole sound (and, in Pitch, the whole curve)");
         fitButton.onClick = [this] { zoomToFit(); };
+        clearButton.setTooltip ("Removes every point of this curve (Amp or Pitch). Undo brings them back");
+        clearButton.onClick = [this] { resetEnvelope(); };
         detectButton.setTooltip (fr ("Finds the pitch of the sample over time and draws it: grey, the sample; colour, what the root note plays "
                                      "(click again: hide it)"));
         detectButton.setColour (TextButton::textColourOnId, Colours::black);
@@ -137,12 +139,13 @@ namespace dovaky::sampler
         pitchButton.onClick = [this] { setPitchView (true); };
         ampButton.setConnectedEdges (Button::ConnectedOnRight);
         pitchButton.setConnectedEdges (Button::ConnectedOnLeft);
-        for (auto* b : { &zeroSnap, &gridButton, &ampButton, &pitchButton, &fitButton, &detectButton })
+        for (auto* b : { &zeroSnap, &gridButton, &ampButton, &pitchButton, &fitButton, &detectButton, &clearButton })
         {
             b->setWantsKeyboardFocus (false);
             addAndMakeVisible (*b);
         }
         fitButton.setVisible (false);
+        clearButton.setVisible (false);
         largeButton.setWantsKeyboardFocus (false);
         largeButton.onClick = [this] { if (onLargeClicked != nullptr) onLargeClicked(); };
         addAndMakeVisible (largeButton);
@@ -170,6 +173,7 @@ namespace dovaky::sampler
         pitchButton.setBounds (top.removeFromLeft (50));
         top.removeFromLeft (8);
         detectButton.setBounds (top.removeFromLeft (96));
+        clearButton.setBounds (detectButton.getBounds().withWidth (46).withX (pitchView ? detectButton.getRight() + 6 : detectButton.getX()));
     }
 
     void EnvelopeView::setPitchView (bool on)
@@ -180,6 +184,7 @@ namespace dovaky::sampler
         hover = {};
         hoverSpot.reset();
         refreshDetectButton();
+        resized();
         repaint();
         if (onViewChanged != nullptr)
             onViewChanged();
@@ -489,6 +494,12 @@ namespace dovaky::sampler
         if (! wanted && pitchView)
             wanted = notes.scrolled || notes.contentLow < notes.low - 0.01f || notes.contentHigh > notes.high + 0.01f;
         wanted = wanted && voice.sample != nullptr;
+        // Clear : seulement quand il y a une courbe a effacer
+        if (const bool drawn = voice.sample != nullptr && ! (shownEnvelope() == Envelope::flat (pitchView ? 0.0f : 1.0f)); clearButton.isVisible() != drawn)
+        {
+            clearButton.setVisible (drawn);
+            repaint();
+        }
         if (fitButton.isVisible() != wanted)
         {
             fitButton.setVisible (wanted);
@@ -1012,6 +1023,9 @@ namespace dovaky::sampler
 
     void EnvelopeView::resetEnvelope()
     {
+        hover = {};
+        hoverSpot.reset();
+        dragText = {};
         setShown (Envelope::flat (pitchView ? 0.0f : 1.0f));
     }
 
@@ -1033,7 +1047,7 @@ namespace dovaky::sampler
         m.addSeparator();
         if (env.hasLoop())
             m.addItem (5, "Remove the loop");   // anciens projets
-        m.addItem (6, "Reset (flat)");
+        m.addItem (6, "Clear the curve");
         if (isZoomed())
             m.addItem (7, "Zoom: whole sound");
         SafePointer<EnvelopeView> self (this);
@@ -2471,7 +2485,7 @@ namespace dovaky::sampler
 
         // Entre AMP / PITCH et Fit / Snap : les messages du sampler (et le zoom)
         auto header = getLocalBounds().reduced (10, 3).removeFromTop ((int) headerHeight - 2);
-        header.setLeft ((detectButton.isVisible() ? detectButton.getRight() : pitchButton.getRight()) + 12);
+        header.setLeft ((clearButton.isVisible() ? clearButton.getRight() : detectButton.isVisible() ? detectButton.getRight() : pitchButton.getRight()) + 12);
         header.setRight ((fitButton.isVisible() ? fitButton.getX() : gridButton.getX()) - 10);
         g.setFont (FontOptions (11.5f));
         g.setColour (colours::textDim);

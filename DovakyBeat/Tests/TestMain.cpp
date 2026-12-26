@@ -6961,6 +6961,54 @@ struct SamplerLinkTests : public juce::UnitTest
             expect (! bass.isLinked());
         }
 
+        beginTest ("Clear : efface la courbe affichee, Amp ou Pitch, et elle seule");
+        {
+            using Env = SamplerProcessor::Env;
+            SamplerProcessor p;
+            expect (p.loadSampleFile (kickWav));
+            EnvelopeView view (p);
+            view.setSize (800, 300);
+            juce::TextButton* clear = nullptr;
+            for (auto* c : view.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Clear")
+                    clear = b;
+            expect (clear != nullptr);
+            auto draw = [&] { view.updateFitButton(); view.createComponentSnapshot (view.getLocalBounds()); };
+            draw();
+            expect (! clear->isVisible(), "rien a effacer");
+            auto curve = [] (float a, float b)
+            {
+                auto e = Envelope::flat (a);
+                e.count = 3;
+                e[1] = { 40.0, b, 0.3f, Envelope::Type::smooth };
+                e[2] = { 90.0, a, 0.0f, Envelope::Type::sharp };
+                return e;
+            };
+            p.setEnvelope (Env::amp, curve (1.0f, 0.4f));
+            p.setEnvelope (Env::pitch, curve (0.0f, 12.0f));
+            p.pollHistory (false);
+            p.pollHistory (false);
+            draw();
+            expect (clear->isVisible());
+            clear->onClick();
+            draw();
+            expect (p.getEnvelope (Env::amp) == Envelope::flat (1.0f) && ! clear->isVisible(), "Amp effacee");
+            expectEquals (p.getEnvelope (Env::pitch).count, 3, "Pitch intacte");
+            view.setPitchView (true);
+            draw();
+            expect (clear->isVisible());
+            for (auto* c : view.getChildren())
+                expect (c == clear || ! c->isVisible() || ! c->getBounds().intersects (clear->getBounds()), "ne recouvre aucun bouton");
+            p.pollHistory (false);
+            p.pollHistory (false);
+            clear->onClick();
+            expect (p.getEnvelope (Env::pitch) == Envelope::flat (0.0f), "Pitch effacee");
+            p.pollHistory (false);
+            p.pollHistory (false);
+            p.undo();
+            expectEquals (p.getEnvelope (Env::pitch).count, 3, "annuler la remet");
+        }
+
         beginTest ("Lien : chaque note de l'808 part en phase avec le kick");
         {
             SamplerProcessor kick, bass;

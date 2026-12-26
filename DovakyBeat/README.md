@@ -323,6 +323,8 @@ Pas de fondu : comme sur un vrai sampler, la fin de la durée (ou de la note en 
   comme le sample (une octave plus haut : deux fois plus court), voir les **réglages** plus bas ;
 - la vue montre **tout le sample** ; c'est toi qui zoomes : **pincer / écarter deux doigts** sur le pad, ou **molette** (autour de la souris), **Maj + molette**
   fait défiler, **Fit** (en haut, quand on a zoomé) : tout le son. Au plus près, on voit chaque échantillon ;
+- **Clear** (en haut, à côté de Amp / Pitch, dès qu'une courbe est dessinée) : efface tous les points de la courbe
+  affichée, Amp ou Pitch ; l'autre ne change pas, et **↶** la remet ;
 - **Pitch** (à côté de **Amp**, en haut de la forme d'onde) : la **hauteur du sample au fil du temps**
   (en gris : le fichier ; en couleur : ce que joue la note racine, avec Transpose et l'enveloppe de
   hauteur), sur une échelle de notes. Idéal pour voir la chute d'une 808 ou vérifier qu'une basse est

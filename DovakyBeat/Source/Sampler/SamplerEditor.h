@@ -332,7 +332,7 @@ namespace dovaky::sampler
         std::array<Track, numLayers> tracks;
         juce::String dragText;
         juce::TextButton zeroSnap { "Snap" }, gridButton { "Grid" }, ampButton { "AMP" }, pitchButton { "PITCH" }, fitButton { "Fit" },
-                         detectButton { "Detect pitch" };
+                         detectButton { "Detect pitch" }, clearButton { "Clear" };
         IconButton largeButton { IconButton::Icon::expand, "" };
         /** Les points se calent : Grid allume (eteint par defaut), sauf avec Maj (et inversement). */
         bool snapsToGrid (const juce::MouseEvent& e) const { return gridButton.getToggleState() != e.mods.isShiftDown(); }
