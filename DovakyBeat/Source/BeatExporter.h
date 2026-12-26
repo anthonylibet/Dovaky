@@ -28,6 +28,8 @@ namespace dovaky
         float tuneSemitones = 0.0f;             // accordage sur la tonalite (fractionnaire, Transpose + Detune du Simpler)
         int category = -1;                      // type de son (sert au build-up : roulement, coupure avant le drop)
         juce::String linkTrack, linkSample;     // piste Ableton liee (creee par un export precedent) et son sample
+        juce::String linkSampler;               // l'identifiant de son Dovaky Sampler
+        juce::var linkState;                    // samplerState() au dernier export
         bool loop = false;                      // mode loop : "loopSteps" = tranches jouees (on) ou mutees (off)
         std::vector<uint8_t> loopSteps;         // mode loop : grille de mutes, longueur de la piste (boucle ou motif)
         bool midi = false;                      // mode MIDI : les notes du clip glisse sur la piste
@@ -84,6 +86,9 @@ namespace dovaky
     /** Reglage d'un Dovaky Sampler qui rejoue le son de la piste (notes de l'export : celles du Simpler, racine C3) :
         {"name", "sample", "colour", "params": {id: valeur}} (ids du plugin, voir Sampler/SamplerProcessor.h). */
     juce::var samplerPatch (const LaneExport& lane, double bpm, const juce::File& sampleFile);
+    /** Ce qu'un Update reporte dans un Dovaky Sampler deja sur sa piste, s'il a change : {"source", "tune" (demi-tons),
+        "volume" (dB)}. Tout le reste y est garde comme on l'a regle dans Ableton. */
+    juce::var samplerState (const LaneExport& lane, double bpm);
 
     /** Duree entendue d'une piste one-shot, en temps : la longueur du shape, sinon le sample depuis son debut. */
     double gateLengthBeats (const LaneExport& lane, double bpm);

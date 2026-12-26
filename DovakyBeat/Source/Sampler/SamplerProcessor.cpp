@@ -15,6 +15,7 @@ namespace dovaky::sampler
     }
 
     juce::File claimFile() { return jobsFolder().getChildFile ("sampler.claim"); }
+    juce::File updateFile() { return jobsFolder().getChildFile ("sampler.update"); }
 
     namespace
     {
@@ -1376,12 +1377,100 @@ namespace dovaky::sampler
         auto* answer = new juce::DynamicObject();
         answer->setProperty ("ok", ok);
         answer->setProperty ("message", ok ? juce::String() : status);
+        answer->setProperty ("uid", uid);   // pour que les Update suivants s'adressent a ce sampler
         claim.getSiblingFile ("sampler.answer").replaceWithText (juce::JSON::toString (juce::var (answer)));
+        return true;
+    }
+
+    bool SamplerProcessor::isUpdateForMe (const juce::var& request) const
+    {
+        const auto& hub = LinkHub::get();
+        const auto wanted = request.getProperty ("uid", "").toString();
+        if (wanted == uid)
+            return true;
+        if (wanted.isNotEmpty() && hub.find (wanted, this) != nullptr)
+            return false;
+        // Piste exportee avant les identifiants (ou preset charge depuis) : le seul sampler qui joue encore ce son
+        const auto old = juce::File::createLegalFileName (request.getProperty ("oldSample", "").toString())
+                             .upToLastOccurrenceOf (".", false, false);
+        auto plays = [&old] (const SamplerProcessor& p) { return juce::File::createLegalFileName (p.layers[0].soundName) == old; };
+        if (old.isEmpty() || ! plays (*this))
+            return false;
+        for (auto* other : hub.others (this))
+            if (plays (*other))
+                return false;
+        return true;
+    }
+
+    bool SamplerProcessor::applyUpdate (const juce::var& request)
+    {
+        const auto patch = request.getProperty ("patch", juce::var()), browse = patch.getProperty ("browse", juce::var());
+        const auto before = request.getProperty ("old", juce::var()), after = request.getProperty ("new", juce::var());
+        const bool known = before.isObject() && after.isObject() && before.hasProperty ("source");
+        const auto oldSource = before.getProperty ("source", "").toString();
+        auto& a = layers[0];
+        bool absoluteTune = false;
+        if (! known || oldSource != after.getProperty ("source", "").toString())
+        {
+            juce::File file (browse.getProperty ("libraryFile", "").toString());
+            if (! file.existsAsFile())
+                file = juce::File (patch.getProperty ("sample", "").toString());
+            // Son choisi a la main ici entre-temps : l'ecart de hauteur entre les deux sons de Dovaky Beat ne vaut plus
+            const auto oldName = juce::File::createFileWithoutCheckingPath (oldSource).getFileName();
+            absoluteTune = a.rootOnC && (bool) browse.getProperty ("rootOnC", false)
+                               && (! known || ! a.sampleFile.getFileName().endsWith (oldName));
+            if (const int c = categoryFromId (browse.getProperty ("category", "").toString()); c >= 0)
+                a.category = c;
+            if (! file.existsAsFile() || ! loadSampleFile (file))
+            {
+                status = "Sample not found: " + file.getFullPathName();
+                return false;
+            }
+            if (const auto name = patch.getProperty ("name", "").toString(); name.isNotEmpty())
+                a.soundName = name + " - " + file.getFileNameWithoutExtension();
+        }
+        auto value = [this] (const char* id) { return (double) apvts.getRawParameterValue (pid (id))->load(); };
+        auto change = [&] (const char* id) { return known ? (double) after.getProperty (id, 0.0) - (double) before.getProperty (id, 0.0) : 0.0; };
+        double tune = value (ids::transpose) + value (ids::fine) / 100.0 + change ("tune");
+        if (absoluteTune)
+            tune = (double) after.getProperty ("tune", 0.0);
+        if (absoluteTune || std::abs (change ("tune")) > 0.004)
+        {
+            const double semitones = std::round (tune);
+            setParam (ids::transpose, (float) semitones);
+            setParam (ids::fine, (float) ((tune - semitones) * 100.0));
+        }
+        // (un volume tout en bas : coupe expres)
+        if (const double v = value (ids::volume); std::abs (change ("volume")) > 0.004
+                                                      && v > (double) apvts.getParameterRange (pid (ids::volume)).start + 0.01)
+            setParam (ids::volume, (float) (v + change ("volume")));
+        return true;
+    }
+
+    bool SamplerProcessor::tryTakeUpdate (const juce::File& update)
+    {
+        if (! update.existsAsFile() || (juce::Time::getCurrentTime() - update.getLastModificationTime()).inSeconds() > claimMaxAgeSeconds)
+            return false;
+        const auto request = juce::JSON::parse (update.loadFileAsString());
+        if (! request.isObject() || ! isUpdateForMe (request) || ! update.deleteFile())
+            return false;
+        const int edited = editLayer;
+        editLayer = 0;
+        const bool ok = applyUpdate (request);
+        editLayer = edited;
+        changed();
+        auto* answer = new juce::DynamicObject();
+        answer->setProperty ("ok", ok);
+        answer->setProperty ("message", ok ? juce::String() : status);
+        answer->setProperty ("uid", uid);
+        update.getSiblingFile ("sampler.updated").replaceWithText (juce::JSON::toString (juce::var (answer)));
         return true;
     }
 
     void SamplerProcessor::timerCallback()
     {
+        if ((++updateTicks % 10) == 0)   // un Update de Dovaky Beat ? (toutes les 500 ms)
+            tryTakeUpdate();
         // Les 12 premieres secondes : un reglage depose par le script Ableton ? (toutes les 200 ms)
         if (! stateRestored && claimTicks <= 240 && (++claimTicks % 4) == 0)
             tryClaimPatch();

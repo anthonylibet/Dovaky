@@ -252,6 +252,16 @@ namespace dovaky
         return juce::var (patch);
     }
 
+    juce::var samplerState (const LaneExport& lane, double bpm)
+    {
+        auto cents = [] (double v) { return std::round (v * 100.0) / 100.0; };
+        auto* state = new juce::DynamicObject();
+        state->setProperty ("source", lane.sample != nullptr ? lane.sample->file.getFullPathName() : juce::String());
+        state->setProperty ("tune", cents (simplerSettings (lane, bpm).transpose));
+        state->setProperty ("volume", cents (lane.volumeDb + lane.gainDb));
+        return juce::var (state);
+    }
+
     double gateLengthBeats (const LaneExport& lane, double bpm)
     {
         if (lane.shape.lengthBeats > 0.0)
@@ -672,6 +682,10 @@ namespace dovaky
                 auto* link = new juce::DynamicObject();
                 link->setProperty ("track", lane.linkTrack);
                 link->setProperty ("sample", lane.linkSample);
+                if (lane.linkSampler.isNotEmpty())
+                    link->setProperty ("sampler", lane.linkSampler);
+                if (lane.linkState.isObject())
+                    link->setProperty ("state", lane.linkState);
                 t->setProperty ("link", juce::var (link));
             }
             t->setProperty ("lengthBeats", laneClip);
@@ -711,6 +725,7 @@ namespace dovaky
                 {
                     t->setProperty ("instrument", "sampler");
                     t->setProperty ("sampler", samplerPatch (lane, request.bpm, sampleCopy));
+                    t->setProperty ("state", samplerState (lane, request.bpm));
                 }
             }
             if (lane.loop && ! buildup)

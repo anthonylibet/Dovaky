@@ -210,6 +210,8 @@ namespace dovaky
         ExportRequest makeExportRequest();
 
         /** Pistes Ableton liees : creees par un export precedent, mises a jour au lieu d'etre recreees. */
+        /** Ce que l'export envoie pour une piste (son lien Ableton compris). */
+        LaneExport makeLaneExport (int lane);
         bool hasLinks() const;
         juce::StringArray getLinkedTrackNames() const;
         void unlinkAll();
@@ -233,7 +235,6 @@ namespace dovaky
         juce::String styleToKeep (const juce::String& style, int category, bool loops) const;
 
         std::atomic<double> playPpq { 0.0 };
-        LaneExport makeLaneExport (int lane);
         void updateMidiRoot (int lane);
         double lastLaneBlockEndPpq = -1.0;        // thread audio : saut de la tete de lecture (notes MIDI)
 
@@ -315,7 +316,7 @@ namespace dovaky
         bool autoKitDone = false;
         bool jobPickedUp = false;
         bool pendingIsBuildup = false;
-        struct LaneLink { juce::String track, sample; };
+        struct LaneLink { juce::String track, sample, sampler, state; };   // sampler : son identifiant ; state : JSON de samplerState()
         std::array<LaneLink, numLanes> links;
         juce::Time pendingDeadline;
 

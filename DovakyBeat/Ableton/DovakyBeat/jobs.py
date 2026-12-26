@@ -19,6 +19,9 @@ SAMPLER_NAME = "Dovaky Sampler"   # plugin instrument : une piste de Dovaky Beat
 SAMPLER_CLAIM = "sampler.claim"   # reglage depose pour le Dovaky Sampler qui va etre charge (il le prend et l'efface)
 SAMPLER_ANSWER = "sampler.answer"
 SAMPLER_WAIT_TICKS = 100   # ~10 s pour que le plugin apparaisse et prenne son reglage
+SAMPLER_UPDATE = "sampler.update"   # nouveau son pour un Dovaky Sampler deja sur sa piste (il se reconnait a son "uid")
+SAMPLER_UPDATE_ANSWER = "sampler.updated"
+SAMPLER_UPDATE_TICKS = 60  # ~6 s pour qu'il reponde
 SIMPLER_CLASSIC = 0        # SimplerDevice.playback_mode : 0 classic, 1 one-shot, 2 slicing
 SIMPLER_ONE_SHOT = 1
 SIMPLER_SLICING = 2
@@ -266,6 +269,8 @@ class JobRunner(object):
         self.reused = []
         self.updated = []
         self.links = []
+        self.sampler_uids = {}     # numero de piste du plugin -> identifiant de son Dovaky Sampler
+        self.not_applied = set()   # pistes dont le Dovaky Sampler n'a pas pris le nouveau son
         self.instruments_loaded = 0
         self.buildup_tracks = 0
         self.scene_name = None
@@ -378,9 +383,7 @@ class JobRunner(object):
                 self.warnings.append("%s: %s (details in Ableton's Log.txt)" % (spec.get("name"), error))
 
         for track, spec in zip(track_for, specs):
-            if spec.get("lane") is not None:
-                self.links.append({"lane": spec.get("lane"), "name": track.name,
-                                   "sample": spec.get("sampleName") or os.path.basename(spec.get("sample") or "")})
+            self._add_link(track, spec)
 
         # 4. Build-up : effets + automations
         if buildup:
@@ -418,9 +421,7 @@ class JobRunner(object):
         except Exception as error:
             self.log("Dovaky Beat: piste %s\n%s" % (spec.get("name"), traceback.format_exc()))
             self.warnings.append("%s: %s (details in Ableton's Log.txt)" % (spec.get("name"), error))
-        if spec.get("lane") is not None:
-            self.links.append({"lane": spec.get("lane"), "name": track.name,
-                               "sample": spec.get("sampleName") or os.path.basename(spec.get("sample") or "")})
+        self._add_link(track, spec)
         try:
             self.song.view.selected_track = track
         except Exception:
@@ -443,6 +444,23 @@ class JobRunner(object):
 
     # ---- details
 
+    def _add_link(self, track, spec):
+        """Ce que Dovaky Beat retient de la piste, pour le prochain Update."""
+        lane = spec.get("lane")
+        if lane is None:
+            return
+        link = {"lane": lane, "name": track.name,
+                "sample": spec.get("sampleName") or os.path.basename(spec.get("sample") or "")}
+        if spec.get("state"):
+            link["state"] = spec["state"]
+        if lane in self.not_applied:   # le sampler a garde l'ancien son : le prochain Update reessaie
+            old = spec.get("link") or {}
+            link["sample"] = old.get("sample") or ""
+            link["state"] = old.get("state") or {}
+        if self.sampler_uids.get(lane):
+            link["sampler"] = self.sampler_uids[lane]
+        self.links.append(link)
+
     def _setup_instrument(self, track, spec, library_folder):
         """Simpler avec le sample d'origine, reglages du plugin, puis niveaux (meme son, meme volume).
         Piste demandee en Dovaky Sampler : le plugin, avec son reglage ; le Simpler reste le repli."""
@@ -451,6 +469,10 @@ class JobRunner(object):
             return
         is_new = track in self.created
         if spec.get("instrument") == "sampler" and spec.get("sampler"):
+            if not is_new and _has_dovaky_sampler(track.devices):
+                for _ in self._update_dovaky_sampler(spec):
+                    yield
+                return
             loaded = []
             for _ in self._load_dovaky_sampler(track, spec, loaded):
                 yield
@@ -539,6 +561,45 @@ class JobRunner(object):
                     return False
         return True
 
+    def _update_dovaky_sampler(self, spec):
+        """Piste liee qui a deja son Dovaky Sampler : il reste en place, avec tout ce qu'on y a regle. Seulement si le
+        son, la hauteur ou le volume ont change dans Dovaky Beat, une demande ("sampler.update") le lui dit."""
+        name, link = spec.get("name"), spec.get("link") or {}
+        uid = link.get("sampler") or ""
+        if uid:
+            self.sampler_uids[spec.get("lane")] = uid
+        if not _sampler_state_changed(spec):
+            return
+        jobs_dir = self.job["_jobs_dir"]
+        update = os.path.join(jobs_dir, SAMPLER_UPDATE)
+        answer = os.path.join(jobs_dir, SAMPLER_UPDATE_ANSWER)
+        _remove(answer)
+        tmp = update + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump({"uid": uid, "oldSample": link.get("sample") or "", "old": link.get("state") or {},
+                       "new": spec.get("state") or {}, "patch": spec["sampler"]}, handle)
+        _replace_file(tmp, update)
+        for tick in range(2 * SAMPLER_UPDATE_TICKS):
+            if os.path.exists(answer) or (tick >= SAMPLER_UPDATE_TICKS and os.path.exists(update)):
+                break   # (prise mais pas encore finie : un long son se charge, on attend encore)
+            yield
+        _remove(update)
+        reply = {}
+        try:
+            with open(answer) as handle:
+                reply = json.load(handle)
+        except Exception:
+            pass
+        _remove(answer)
+        if reply.get("uid"):
+            self.sampler_uids[spec.get("lane")] = reply["uid"]
+        if reply.get("ok"):
+            self.instruments_loaded += 1
+            return
+        self.not_applied.add(spec.get("lane"))
+        self.warnings.append("%s: its %s was kept as it is, without the change made here (%s)"
+                             % (name, SAMPLER_NAME, reply.get("message") or "it did not answer"))
+
     def _load_dovaky_sampler(self, track, spec, loaded):
         """Depose le reglage (fichier "sampler.claim"), charge le plugin sur la piste : le nouveau plugin prend
         le reglage (son, forme, enveloppe) et efface le fichier. Sinon : retire le plugin, repli sur le Simpler."""
@@ -597,6 +658,8 @@ class JobRunner(object):
         if reply.get("ok") is False:
             self.warnings.append("%s: %s" % (name, reply.get("message") or "sound not loaded in the Dovaky Sampler"))
         loaded.append(device)
+        if reply.get("uid"):
+            self.sampler_uids[spec.get("lane")] = reply["uid"]
         try:   # le volume (et la normalisation) sont dans le plugin : fader a 0 dB
             _set_param_db(track.mixer_device.volume, 0.0)
         except Exception as error:
@@ -1483,6 +1546,31 @@ def _set_clip_gain_db(clip, db):
 def _is_dovaky_sampler(device):
     return _normalise(getattr(device, "name", "")) == _normalise(SAMPLER_NAME) \
         and getattr(device, "class_name", "") not in ("OriginalSimpler", "Simpler")
+
+
+def _has_dovaky_sampler(devices, depth=0):
+    """Un Dovaky Sampler parmi ces appareils, ou dans un de leurs racks."""
+    for device in devices:
+        if _is_dovaky_sampler(device):
+            return True
+        if depth < 4:
+            for chain in list(getattr(device, "chains", None) or []):
+                if _has_dovaky_sampler(chain.devices, depth + 1):
+                    return True
+    return False
+
+
+def _sampler_state_changed(spec):
+    """Le son, la hauteur ou le volume de la piste ont-ils change dans Dovaky Beat depuis le dernier export ?"""
+    link = spec.get("link") or {}
+    old, new = link.get("state") or {}, spec.get("state") or {}
+    if old and new:
+        return old.get("source") != new.get("source") \
+            or any(abs(float(old.get(k) or 0.0) - float(new.get(k) or 0.0)) > 0.004 for k in ("tune", "volume"))
+
+    def sound(sample):   # "Kick - son.wav" : sans le nom de la piste, qui peut changer
+        return _normalise((sample or "").split(" - ", 1)[-1])
+    return sound(link.get("sample")) != sound(spec.get("sampleName"))   # lien d'une ancienne version
 
 
 def _replace_file(source, target):

@@ -390,7 +390,7 @@ class FakeSamplerBrowser(FakeBrowser):
                 self.patches.append(json.load(handle))
             os.remove(claim)
             with open(os.path.join(self.jobs_dir, "sampler.answer"), "w") as handle:
-                json.dump({"ok": True, "message": ""}, handle)
+                json.dump({"ok": True, "message": "", "uid": "uid-new"}, handle)
 
 
 class BridgeTests(unittest.TestCase):
@@ -406,7 +406,7 @@ class BridgeTests(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def _write_job(self, target="session", buildup=None, job_id="123-abc", folder="Beat 1", names=("Kick", "Clap", "Hat"),
-                   mode=None, links=None, samples=None, notes=None, simpler=None, sampler=None):
+                   mode=None, links=None, samples=None, notes=None, simpler=None, sampler=None, states=None):
         tracks = []
         export = os.path.join(self.tmp, "Exports", folder)
         if not os.path.isdir(export):
@@ -430,6 +430,7 @@ class BridgeTests(unittest.TestCase):
             if sampler and name in sampler:
                 spec["instrument"] = "sampler"
                 spec["sampler"] = dict(sampler[name], sample=sample)
+                spec["state"] = (states or {}).get(name, {"source": "/lib/test.wav", "tune": 0.0, "volume": -4.5})
             if buildup:
                 spec["buildupRole"] = {"Kick": "cut", "Snare": "roll"}.get(name, "keep")
             tracks.append(spec)
@@ -442,7 +443,7 @@ class BridgeTests(unittest.TestCase):
         with open(os.path.join(self.jobs_dir, "%s.json" % job_id), "w") as handle:
             json.dump(job, handle)
 
-    def _run(self, delay_calls=5, target="session", song=None, browser=FakeBrowser, **job):
+    def _run(self, delay_calls=5, target="session", song=None, browser=FakeBrowser, on_tick=None, **job):
         self._write_job(target, **job)
         job_id = job.get("job_id", "123-abc")
         data, working = jobs.pick_next_job(self.jobs_dir)
@@ -459,6 +460,8 @@ class BridgeTests(unittest.TestCase):
         for _ in runner.steps():
             ticks += 1
             self.assertLess(ticks, 1000)
+            if on_tick:
+                on_tick()
         runner.succeed()
         return song, runner
 
@@ -1111,6 +1114,121 @@ class BridgeTests(unittest.TestCase):
         song, runner = self._run(song=song, browser=FakeSamplerBrowser, job_id="789-ghi", folder="Beat 3", names=("Bass",),
                                  mode="update", links=links)
         self.assertEqual([d.class_name for d in self._sampler_tracks(song)[0].devices], ["OriginalSimpler"])
+
+    # Update d'une piste qui a deja son Dovaky Sampler : il reste en place, on ne lui envoie que ce qui a change
+
+    STATE = {"source": "/lib/test.wav", "tune": 0.0, "volume": -4.5}
+
+    def _sampler_song(self):
+        song, runner = self._run(song=FakeSong(FakeTrack12), browser=FakeSamplerBrowser, names=("Bass",),
+                                 sampler={"Bass": self.SAMPLER_PATCH}, states={"Bass": self.STATE})
+        self.assertEqual(runner.links[0]["sampler"], "uid-new")
+        self.assertEqual(runner.links[0]["state"], self.STATE)
+        track = self._sampler_tracks(song)[0]
+        jobs._set_param_db(track.mixer_device.volume, -7.0)   # le fader de l'utilisateur
+        link = runner.links[0]
+        return song, track, {"Bass": {"track": link["name"], "sample": link["sample"], "sampler": link["sampler"],
+                                      "state": link["state"]}}
+
+    def _update(self, song, links, state, reply=None, **more):
+        requests = []
+
+        def sampler():
+            path = os.path.join(self.jobs_dir, "sampler.update")
+            if os.path.exists(path):
+                with open(path) as handle:
+                    request = json.load(handle)
+                if reply is None:
+                    requests[:] = [request]
+                    return
+                requests.append(request)
+                os.remove(path)
+                with open(os.path.join(self.jobs_dir, "sampler.updated"), "w") as handle:
+                    json.dump(reply, handle)
+        song, runner = self._run(song=song, browser=FakeSamplerBrowser, on_tick=sampler, job_id="456-def", folder="Beat 2",
+                                 names=("Bass",), mode="update", links=links, sampler={"Bass": self.SAMPLER_PATCH},
+                                 states={"Bass": state}, **more)
+        for leftover in ("sampler.claim", "sampler.update", "sampler.updated"):
+            self.assertFalse(os.path.exists(os.path.join(self.jobs_dir, leftover)))
+        return requests, runner
+
+    def _assert_kept(self, song, track, device):
+        self.assertEqual(self._sampler_tracks(song), [track])
+        self.assertEqual(len(track.devices), 1)
+        self.assertIs(track.devices[0], device, "le meme plugin, jamais retire")
+        self.assertAlmostEqual(jobs._parse_db(track.mixer_device.volume.str_for_value(track.mixer_device.volume.value)), -7.0, places=1)
+
+    def test_update_keeps_the_sampler_when_only_the_notes_changed(self):
+        song, track, links = self._sampler_song()
+        device = track.devices[0]
+        requests, runner = self._update(song, links, dict(self.STATE), reply={"ok": True, "uid": "uid-new"},
+                                        notes={"Bass": [[48, 2.0, 0.5, 90]]})
+        self._assert_kept(song, track, device)
+        self.assertEqual(requests, [])
+        self.assertEqual(self.browser.patches, [])
+        self.assertEqual(runner.warnings, [])
+        clip = [s.clip for s in track.clip_slots if s.has_clip][0]
+        self.assertEqual(clip.notes, [(48, 2.0, 0.5, 90, False)])
+        self.assertEqual(runner.links[0]["sampler"], "uid-new")
+
+    def test_update_sends_only_the_change_to_the_sampler(self):
+        for change in ({"source": "/lib/other.wav"}, {"tune": 2.0}, {"volume": -9.0}):
+            self.tearDown()
+            self.setUp()
+            song, track, links = self._sampler_song()
+            device = track.devices[0]
+            state = dict(self.STATE, **change)
+            requests, runner = self._update(song, links, state, reply={"ok": True, "uid": "uid-new"})
+            self._assert_kept(song, track, device)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(requests[0]["uid"], "uid-new")
+            self.assertEqual(requests[0]["old"], self.STATE)
+            self.assertEqual(requests[0]["new"], state)
+            self.assertTrue(requests[0]["patch"]["sample"].endswith("Bass - test.wav"))
+            self.assertEqual(runner.warnings, [])
+            self.assertEqual(runner.links[0]["state"], state)
+
+    def test_update_without_an_answer_keeps_the_sampler_and_retries_next_time(self):
+        for reply in (None, {"ok": False, "message": "Sample not found", "uid": "uid-new"}):
+            self.tearDown()
+            self.setUp()
+            song, track, links = self._sampler_song()
+            device = track.devices[0]
+            requests, runner = self._update(song, links, dict(self.STATE, source="/lib/other.wav"), reply=reply,
+                                            samples={"Bass": "Bass - other.wav"})
+            self._assert_kept(song, track, device)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(len(runner.warnings), 1)
+            self.assertIn("kept as it is", runner.warnings[0])
+            self.assertEqual(runner.links[0]["state"], self.STATE, "le prochain Update verra encore le changement")
+            self.assertEqual(runner.links[0]["sample"], "Bass - test.wav")
+
+    def test_update_of_a_link_from_an_older_version(self):
+        song, track, links = self._sampler_song()
+        device = track.devices[0]
+        old = {"Bass": {"track": "Bass", "sample": links["Bass"]["sample"]}}
+        requests, runner = self._update(song, old, dict(self.STATE), reply={"ok": True, "uid": "uid-new"})
+        self._assert_kept(song, track, device)
+        self.assertEqual(requests, [], "meme son")
+        self.tearDown()
+        self.setUp()
+        song, track, links = self._sampler_song()
+        device = track.devices[0]
+        requests, runner = self._update(song, old, dict(self.STATE), reply={"ok": True, "uid": "uid-new"},
+                                        samples={"Bass": "Bass - other.wav"})
+        self._assert_kept(song, track, device)
+        self.assertEqual((requests[0]["uid"], requests[0]["oldSample"], requests[0]["old"]), ("", "Bass - test.wav", {}))
+        self.assertEqual(runner.links[0]["sampler"], "uid-new", "connu pour la suite")
+
+    def test_update_finds_the_sampler_inside_a_rack(self):
+        song, track, links = self._sampler_song()
+        rack = types.SimpleNamespace(name="My Rack", class_name="InstrumentGroupDevice", parameters=[],
+                                     chains=[types.SimpleNamespace(devices=[track.devices[0]])])
+        track.devices[:] = [rack]
+        requests, runner = self._update(song, links, dict(self.STATE, tune=1.0), reply={"ok": True, "uid": "uid-new"})
+        self.assertEqual(track.devices, [rack])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(runner.warnings, [])
 
     def test_no_job(self):
         self.assertIsNone(jobs.pick_next_job(self.jobs_dir))

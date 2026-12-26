@@ -613,6 +613,7 @@ public:
             expectEquals (job["mode"].toString(), juce::String ("update"));
             expectEquals (job["tracks"][0]["link"]["track"].toString(), juce::String ("Kick"));
             expectEquals (job["tracks"][0]["link"]["sample"].toString(), juce::String ("Kick - old.wav"));
+            expect (! job["tracks"][0]["link"].hasProperty ("sampler") && ! job["tracks"][0]["link"].hasProperty ("state"), "lien d'avant");
             expectEquals ((int) job["tracks"][1]["lane"], 1);
             expect (! job["tracks"][1].hasProperty ("link"));
 
@@ -634,6 +635,38 @@ public:
             expect (restored.getLinkedTrackNames() == juce::StringArray { "Kick", "Hat" });
             restored.unlinkAll();
             expect (! restored.hasLinks());
+
+            // Dovaky Sampler : son identifiant et ce qui a ete exporte sont retenus, et renvoyes au prochain Update
+            {
+                auto lane = linked;
+                lane.exportRoot = dir.getChildFile ("ExportsLinked3");
+                lane.updateLinked = true;
+                lane.lanes[0].useSampler = true;
+                const auto sent = juce::JSON::parse (exportBeat (lane).jobFile.loadFileAsString())["tracks"][0]["state"];
+                expectEquals (sent["source"].toString(), lane.lanes[0].sample->file.getFullPathName());
+                expectWithinAbsoluteError ((double) sent["volume"], (double) (lane.lanes[0].volumeDb + lane.lanes[0].gainDb), 0.006);
+                auto* track = new juce::DynamicObject();
+                track->setProperty ("lane", 0);
+                track->setProperty ("name", "Kick");
+                track->setProperty ("sample", "Kick - a.wav");
+                track->setProperty ("sampler", "uid-1");
+                track->setProperty ("state", sent);
+                auto* answer = new juce::DynamicObject();
+                answer->setProperty ("tracks", juce::Array<juce::var> { juce::var (track) });
+                proc.applyLinksFromResult (juce::var (answer));
+                juce::MemoryBlock saved;
+                proc.getStateInformation (saved);
+                DovakyBeatProcessor again;
+                again.setStateInformation (saved.getData(), (int) saved.getSize());
+                const auto out = again.makeLaneExport (0);
+                expectEquals (out.linkSampler, juce::String ("uid-1"));
+                lane.lanes[0].linkSampler = out.linkSampler;
+                lane.lanes[0].linkState = out.linkState;
+                lane.exportRoot = dir.getChildFile ("ExportsLinked4");
+                const auto next = juce::JSON::parse (exportBeat (lane).jobFile.loadFileAsString())["tracks"][0];
+                expectEquals (next["link"]["sampler"].toString(), juce::String ("uid-1"));
+                expectEquals (juce::JSON::toString (next["link"]["state"]), juce::JSON::toString (next["state"]), "rien n'a change : meme etat");
+            }
 
             // Par defaut, l'export se fait avec des Dovaky Sampler ; le choix Simpler est garde dans le projet
             for (int l = 0; l < numLanes; ++l)
@@ -4138,6 +4171,126 @@ struct SamplerTests : public juce::UnitTest
             SamplerProcessor late;
             expect (! late.tryClaimPatch (claim), "reglage trop ancien : ignore");
             claim.deleteFile();
+        }
+
+        beginTest ("Update : le sampler garde ses reglages, seul ce qui a change dans Dovaky Beat arrive");
+        {
+            using Env = SamplerProcessor::Env;
+            const auto update = dir.getChildFile ("sampler.update"), answerFile = dir.getChildFile ("sampler.updated");
+            const auto otherWav = dir.getChildFile ("Other.wav");
+            expect (wav.copyFileTo (otherWav));
+            auto object = [] (std::initializer_list<std::pair<const char*, juce::var>> values)
+            {
+                auto* o = new juce::DynamicObject();
+                for (auto& v : values)
+                    o->setProperty (v.first, v.second);
+                return juce::var (o);
+            };
+            auto state = [&] (const juce::File& source, double tune, double volume)
+            {
+                return object ({ { "source", source.getFullPathName() }, { "tune", tune }, { "volume", volume } });
+            };
+            auto patch = [&] (const juce::File& sample, bool onC)
+            {
+                return object ({ { "name", "Bass" }, { "sample", sample.getFullPathName() },
+                                 { "params", object ({ { "transpose", 0 }, { "volume", -6.0 }, { "release", 5.0 } }) },
+                                 { "browse", object ({ { "category", "bass" }, { "rootOnC", onC } }) } });
+            };
+            auto request = [&] (const juce::String& uid, const juce::var& old, const juce::var& now, const juce::File& sample, bool onC = false)
+            {
+                update.replaceWithText (juce::JSON::toString (object ({ { "uid", uid }, { "oldSample", "Bass - " + wav.getFileName() },
+                                                                        { "old", old }, { "new", now }, { "patch", patch (sample, onC) } })));
+            };
+            auto answer = [&] { return juce::JSON::parse (answerFile.loadFileAsString()); };
+            auto value = [] (SamplerProcessor& p, const char* id) { return p.apvts.getRawParameterValue (id)->load(); };
+
+            // Exporte, puis travaille dans Ableton : courbe, filtre, phase, hauteur, volume, son B, lien
+            SamplerProcessor p, kick, bystander;
+            expect (kick.loadSampleFile (wav) && bystander.loadSampleFile (wav));
+            const auto claim = dir.getChildFile ("sampler.claim");
+            claim.replaceWithText (juce::JSON::toString (patch (wav, false)));
+            expect (p.tryClaimPatch (claim));
+            const auto claimed = juce::JSON::parse (dir.getChildFile ("sampler.answer").loadFileAsString());
+            expectEquals (claimed.getProperty ("uid", "").toString(), p.getUid(), "le script apprend son identifiant");
+            auto curve = Envelope::flat (0.0f);
+            curve.insert (40.0, 7.0f);
+            p.setEnvelope (Env::pitch, curve);
+            p.linkTo (&kick);
+            setParam (p, ids::hpf, 700.0f);
+            setParam (p, ids::phase, 45.0f);
+            setParam (p, ids::release, 80.0f);
+            setParam (p, ids::transpose, 3.0f);
+            setParam (p, ids::fine, 20.0f);
+            setParam (p, ids::volume, -10.0f);
+            p.setEditLayer (1);
+            expect (p.loadSampleFile (wav));
+            p.pollHistory (false);
+            p.pollHistory (false);
+            const auto soundB = p.getSample();
+
+            // Un autre son, 2 demi-tons plus haut, 3 dB plus fort dans Dovaky Beat
+            request (p.getUid(), state (wav, 0.0, -6.0), state (otherWav, 2.0, -3.0), otherWav);
+            expect (! bystander.tryTakeUpdate (update) && ! kick.tryTakeUpdate (update), "pour un autre sampler");
+            expect (update.existsAsFile());
+            expect (p.tryTakeUpdate (update));
+            expect (! update.existsAsFile());
+            expect ((bool) answer().getProperty ("ok", false));
+            expectEquals (answer().getProperty ("uid", "").toString(), p.getUid());
+            expectEquals (p.getEditLayer(), 1, "on regle toujours B");
+            expect (p.getSample() == soundB, "B ne bouge pas");
+            expectEquals (p.getLinkId(), kick.getUid(), "toujours relie");
+            p.setEditLayer (0);
+            expect (p.getSampleFile() == otherWav, "le nouveau son");
+            expect (p.getEnvelope (Env::pitch) == curve, "la courbe reste");
+            expectWithinAbsoluteError (value (p, ids::hpf), 700.0f, 0.5f);
+            expectWithinAbsoluteError (value (p, ids::phase), 45.0f, 0.1f);
+            expectWithinAbsoluteError (value (p, ids::release), 80.0f, 0.1f);
+            expectWithinAbsoluteError (value (p, ids::transpose), 5.0f, 0.01f, "l'ecart s'ajoute au reglage");
+            expectWithinAbsoluteError (value (p, ids::fine), 20.0f, 0.11f);
+            expectWithinAbsoluteError (value (p, ids::volume), -7.0f, 0.05f);
+            p.pollHistory (false);
+            p.pollHistory (false);
+            expect (p.canUndo());
+            p.undo();
+            expect (p.getSampleFile() == wav, "annuler rend l'ancien son");
+            expectWithinAbsoluteError (value (p, ids::volume), -10.0f, 0.05f);
+            p.redo();
+
+            // Le volume seul : le son (meme choisi a la main ici) ne bouge pas
+            const auto kept = p.getSample();
+            request (p.getUid(), state (otherWav, 2.0, -3.0), state (otherWav, 2.0, -4.0), otherWav);
+            expect (p.tryTakeUpdate (update));
+            expect (p.getSample() == kept);
+            expectWithinAbsoluteError (value (p, ids::volume), -8.0f, 0.05f);
+            expectWithinAbsoluteError (value (p, ids::fine), 20.0f, 0.11f);
+
+            // Son introuvable : rien ne change, le script l'apprend
+            request (p.getUid(), state (otherWav, 2.0, -4.0), state (dir.getChildFile ("gone.wav"), 7.0, 0.0), dir.getChildFile ("gone.wav"));
+            expect (p.tryTakeUpdate (update));
+            expect (! (bool) answer().getProperty ("ok", true));
+            expect (p.getSample() == kept);
+            expectWithinAbsoluteError (value (p, ids::volume), -8.0f, 0.05f);
+
+            // Lien d'une ancienne version (sans identifiant) : le seul sampler qui joue encore ce son, sinon personne
+            SamplerProcessor old1;
+            old1.applyPatch (patch (wav, false));
+            setParam (old1, ids::hpf, 900.0f);
+            request ({}, juce::var(), state (otherWav, 0.0, -6.0), otherWav);
+            {
+                SamplerProcessor old2;
+                old2.applyPatch (patch (wav, false));
+                expect (! old1.tryTakeUpdate (update) && ! old2.tryTakeUpdate (update), "deux possibles : on ne choisit pas au hasard");
+            }
+            expect (! kick.tryTakeUpdate (update));
+            expect (old1.tryTakeUpdate (update));
+            expect (old1.getSampleFile() == otherWav);
+            expectWithinAbsoluteError (value (old1, ids::hpf), 900.0f, 0.5f);
+
+            // Demande oubliee : ignoree
+            request (p.getUid(), state (otherWav, 2.0, -4.0), state (wav, 0.0, 0.0), wav);
+            update.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::minutes (5));
+            expect (! p.tryTakeUpdate (update));
+            update.deleteFile();
         }
 
         beginTest ("Plugin : notes MIDI a l'echantillon pres");

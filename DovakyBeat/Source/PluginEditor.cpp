@@ -495,8 +495,8 @@ namespace dovaky
                            .withIconType (juce::MessageBoxIconType::QuestionIcon)
                            .withTitle ("Linked tracks in Ableton")
                            .withMessage ("This beat already created tracks in Ableton (" + names.joinIntoString (", ")
-                                         + ").\n\nUpdate: new sample, notes and volume in those tracks "
-                                           "(your effects and settings stay).\n"
+                                         + ").\n\nUpdate: the notes, and the sound, pitch or volume if you changed them here "
+                                           "(your effects and your Dovaky Sampler settings stay).\n"
                                            "New tracks: the old ones stay as they are, the link moves to the new ones.")
                            .withButton ("Update")
                            .withButton ("New tracks")

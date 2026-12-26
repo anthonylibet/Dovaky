@@ -12,6 +12,7 @@ namespace dovaky::sampler
     /** Fichier depose par le script Ableton juste avant de charger un Dovaky Sampler sur une piste :
         le nouveau plugin (sans etat) le prend et y lit son son et ses reglages. */
     juce::File claimFile();
+    juce::File updateFile();
     /** Dossier des demandes Dovaky Beat <-> Ableton (le meme que Dovaky Beat). */
     juce::File jobsFolder();
     constexpr double claimMaxAgeSeconds = 60.0;
@@ -199,6 +200,9 @@ namespace dovaky::sampler
         bool applyPatch (const juce::var& patch);
         /** Prend le reglage depose par le script (s'il est recent et que ce plugin vient d'etre cree). */
         bool tryClaimPatch (const juce::File& claim = claimFile());
+        /** Update d'une piste liee : ce sampler garde tout ce qu'on y a regle et ne prend que ce qui a change dans
+            Dovaky Beat (le son A, l'ecart de hauteur, l'ecart de volume). false : pas de demande, ou pour un autre. */
+        bool tryTakeUpdate (const juce::File& update = updateFile());
 
         // ---- choix du son dans la bibliotheque, comme une piste de Dovaky Beat
         /** La bibliotheque (creee au premier usage). Les tests en donnent une autre. */
@@ -521,7 +525,9 @@ namespace dovaky::sampler
         std::atomic<int> previewRequest { -1 };
         int previewNoteOn = -1, previewLeft = 0;
         bool stateRestored = false;
-        int claimTicks = 0;
+        int claimTicks = 0, updateTicks = 0;
+        bool isUpdateForMe (const juce::var& request) const;
+        bool applyUpdate (const juce::var& request);
 
         std::unique_ptr<juce::SharedResourcePointer<SamplerLibrary>> library;
         SampleDatabase* database = nullptr;

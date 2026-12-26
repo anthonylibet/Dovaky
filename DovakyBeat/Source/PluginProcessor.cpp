@@ -916,6 +916,8 @@ namespace dovaky
         out.favourites = favouriteList.toString();
         out.linkTrack = links[(size_t) l].track;
         out.linkSample = links[(size_t) l].sample;
+        out.linkSampler = links[(size_t) l].sampler;
+        out.linkState = juce::JSON::parse (links[(size_t) l].state);
         return out;
     }
 
@@ -1124,7 +1126,12 @@ namespace dovaky
         {
             const int l = t.getProperty ("lane", -1);
             if (l >= 0 && l < numLanes)
-                links[(size_t) l] = { t.getProperty ("name", "").toString(), t.getProperty ("sample", "").toString() };
+            {
+                const auto state = t.getProperty ("state", juce::var());
+                links[(size_t) l] = { t.getProperty ("name", "").toString(), t.getProperty ("sample", "").toString(),
+                                      t.getProperty ("sampler", "").toString(),
+                                      state.isObject() ? juce::JSON::toString (state, true) : juce::String() };
+            }
         }
     }
 
@@ -1360,6 +1367,8 @@ namespace dovaky
             {
                 e->setAttribute ("linkTrack", links[(size_t) l].track);
                 e->setAttribute ("linkSample", links[(size_t) l].sample);
+                e->setAttribute ("linkSampler", links[(size_t) l].sampler);
+                e->setAttribute ("linkState", links[(size_t) l].state);
             }
             std::array<uint8_t, numSteps> laneSteps {};
             for (int s = 0; s < numSteps; ++s)
@@ -1443,7 +1452,8 @@ namespace dovaky
             const auto similarRef = e->getStringAttribute ("similarRef");
             lanes[(size_t) l].similarRef = similarRef.isNotEmpty() ? juce::File (similarRef) : juce::File();
             if (! undoing)
-                links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample") };
+                links[(size_t) l] = { e->getStringAttribute ("linkTrack"), e->getStringAttribute ("linkSample"),
+                                      e->getStringAttribute ("linkSampler"), e->getStringAttribute ("linkState") };
             int mode = e->getBoolAttribute ("loop") ? modeLoop : modeShot;
             for (int m = 0; m < numLaneModes; ++m)
                 if (e->getStringAttribute ("mode") == laneModeName (m))
