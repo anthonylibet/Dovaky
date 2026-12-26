@@ -1927,6 +1927,22 @@ public:
             expect (entry.loop);
             expectWithinAbsoluteError ((double) entry.bpm, 120.0, 0.01);
             expectEquals (db.getStats().loops, 1);
+
+            // Un son vu avant la fin de sa copie, a la meme date : trouve au scan suivant, sans reecrire pour rien d'ici la
+            const auto late = dir.getChildFile ("Lib/Pack/Kick_Late.wav");
+            const auto before = juce::Time::getCurrentTime() - juce::RelativeTime::minutes (1);
+            expect (late.replaceWithText ("RIFF") && late.setLastModificationTime (before));
+            db.scanNow();
+            expectEquals (db.getFiles (catKick).size(), 1);
+            expect (db.getCacheFile().setLastModificationTime (before));
+            const auto stamp = db.getCacheFile().getLastModificationTime();
+            db.scanNow();
+            expect (db.getCacheFile().getLastModificationTime() == stamp, "toujours illisible : rien de neuf");
+            writeTestSample (dir.getChildFile ("Lib/Pack"), "Kick_Late.wav", 4800, 0.5f, false);
+            expect (late.setLastModificationTime (before));
+            db.scanNow();
+            expectEquals (db.getFiles (catKick).size(), 2, "copie finie");
+            expect (late.deleteFile());
         }
 
         beginTest ("plugin : chaque 1/16 joue sa tranche, au tempo du projet");
@@ -2395,6 +2411,12 @@ public:
             const auto more = dir.getChildFile ("More");
             more.createDirectory();
             writeTestSample (more, "Impact_New_01.wav", 48000, 0.5f, false);
+            // Des sons deja anciens, une bibliotheque ecrite il y a une minute : une reecriture se verrait a sa date
+            const auto before = juce::Time::getCurrentTime() - juce::RelativeTime::minutes (1);
+            for (const auto& e : juce::RangedDirectoryIterator (dir.getChildFile ("Lib"), true, "*.wav"))
+                expect (e.getFile().setLastModificationTime (before));
+            db.scanNow();
+            expect (db.getCacheFile().setLastModificationTime (before));
             const auto stamp = db.getCacheFile().getLastModificationTime();
             db.scanNow();
             expect (db.getCacheFile().getLastModificationTime() == stamp, "rien de neuf : la bibliotheque n'est pas reecrite");

@@ -303,6 +303,23 @@ namespace dovaky
         }
     }
 
+    /** Le meme son, a l'arrondi du fichier de la bibliotheque pres. */
+    static bool sameContent (const SampleEntry& a, const SampleEntry& b)
+    {
+        if (a.category != b.category)
+            return false;
+        if (a.category < 0)
+            return true;   // ignore : rien d'autre n'est garde
+        if (a.pack != b.pack || a.styles != b.styles || a.tags != b.tags || a.source != b.source || a.key != b.key || a.loop != b.loop
+            || a.added != b.added || std::abs (a.seconds - b.seconds) > 1.0e-4f || std::abs (a.bpm - b.bpm) > 1.0e-3f
+            || a.features.size() != b.features.size())
+            return false;
+        for (size_t i = 0; i < a.features.size(); ++i)
+            if (std::abs (a.features[i] - b.features[i]) > 1.0e-3f)
+                return false;
+        return true;
+    }
+
     void SampleDatabase::scanNow()
     {
         const juce::ScopedLock scanGuard (scanLock);
@@ -386,8 +403,9 @@ namespace dovaky
                 CacheEntry fresh { item.modified, analyse (item.file, item.root, splice,
                                                            sameFile && ! old->second.needsFeatures ? &old->second.entry : nullptr) };
                 fresh.again = fresh.entry.unreadable || std::abs (now - item.modified) < 2000;
-                // Toujours illisible : rien de neuf
-                changed = changed || ! (sameDate && fresh.entry.unreadable && old->second.again && old->second.entry.category < 0);
+                // Relu, et pareil : rien de neuf, la bibliotheque partagee n'est pas reecrite
+                changed = changed || ! sameDate || old->second.needsFeatures || old->second.staleStyles
+                          || fresh.again != old->second.again || ! sameContent (fresh.entry, old->second.entry);
                 newCache[path] = std::move (fresh);
             }
 
