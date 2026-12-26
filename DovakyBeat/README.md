@@ -447,6 +447,31 @@ qu'on ouvre **B**, il tire un son du même type et du même style que A. Le volu
 potard rond **juste à côté de A et de B**, à régler en direct quel que soit le son affiché, suivi de **M** (mute) et **S** (solo : n'entendre que ce son ; un seul à la
 fois). Les notes continuent en silence : le son reprend en route, sans clic.
 
+**B = un autre Dovaky Sampler du set (LINK).** Dans le menu **Type** de **B**, les autres Dovaky Sampler ouverts
+sont en premier (« IN THIS SET » : nom du son et de sa piste). Un clic : B **devient** ce sampler. Ses courbes,
+potards et onglets s'affichent ici, et ce qu'on y change est changé là-bas ; il continue de jouer sur sa
+propre piste, rien n'est doublé. **Wave B** et **Align** marchent tout de suite avec lui, sans sidechain.
+Choisir un type normal rend à B son son d'avant. Le lien est gardé dans le projet ; si l'autre piste est supprimée,
+son dernier son connu sert encore. Les deux doivent être au même format (VST3 ou AU).
+
+![Dovaky Sampler : l'onglet LINK](docs/sampler-link.png)
+
+L'onglet **LINK** cale le son A (ex. un 808) sur l'autre (ex. un kick). Son voyant coupe tout le lien : avant / après.
+
+- **PHASE** : **chaque note** du 808 part avec la rotation qui la met en phase avec le kick, calculée au moment où elle
+  est jouée (affichée : l'angle et la note). Pas de latence.
+- **HANDOFF** : le passage de relais. Le 808 se tait quand le kick frappe, puis reprend à **Time** (ou tire la ligne sur la
+  forme d'onde), avec un fondu de **Fade**, en phase à ce moment-là. Un kick au milieu d'une note tenue la coupe aussi, et
+  elle revient en phase. **Lows only** ne coupe que les graves (sous 150 Hz) : l'attaque du 808 reste. **Cut tail** : la fin du
+  kick s'efface quand le 808 arrive (seulement quand un 808 joue ; son réglage à lui ne change pas). Le relais demande un bloc
+  de latence, que le logiciel compense ; coupé : aucune.
+- **PITCH** : le début du 808 suit la descente de hauteur du kick, puis rejoint sa note ; **Amount** : à quel point. La courbe
+  obtenue se voit dans la vue PITCH. **Tune** accorde la fin du kick sur la note du 808 (change son Transpose et son Fine).
+- **LOWS** : les graves gagnés ou perdus quand les deux jouent ensemble, avec le lien et sans lui.
+
+Deux sons ne restent en phase que s'ils sont à la même hauteur : un kick qui finit à 50 Hz sous un 808 à 65 Hz se
+décale forcément. C'est à ça que sert le relais : en phase au moment du passage, puis le 808 est seul.
+
 **Annuler / rétablir** : **↶ ↷** en haut à droite (ou Ctrl/Cmd+Z, Ctrl/Cmd+Maj+Z) : réglages, sons, recherche ;
 un potard tourné = un pas. L'export depuis Dovaky Beat règle le son A.
 

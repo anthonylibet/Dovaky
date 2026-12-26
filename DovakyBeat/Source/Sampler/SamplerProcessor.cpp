@@ -165,6 +165,27 @@ namespace dovaky::sampler
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::mute), (layer == 0 ? "A " : prefix) + "Mute", false));
             layout.add (std::make_unique<AudioParameterBool> (pid (ids::solo), (layer == 0 ? "A " : prefix) + "Solo", false));
         }
+        // Lien avec un autre Dovaky Sampler
+        auto addBool = [&] (const char* id, const char* name, bool def)
+        {
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def));
+        };
+        auto addMs = [&] (const char* id, const char* name, float lo, float hi, float def)
+        {
+            layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (lo, hi, 0.1f, 0.5f), def,
+                                                               AudioParameterFloatAttributes().withLabel ("ms").withStringFromValueFunction (
+                                                                   [] (float v, int) { return String (v, v < 100.0f ? 1 : 0); })));
+        };
+        addBool (ids::linkOn, "Link on", true);
+        addBool (ids::linkPhase, "Link phase", true);
+        addBool (ids::linkCut, "Link handoff", false);
+        addMs (ids::linkAt, "Link handoff time", 5.0f, 500.0f, 90.0f);
+        addMs (ids::linkFade, "Link handoff fade", 1.0f, 200.0f, 30.0f);
+        addBool (ids::linkLow, "Link handoff lows only", false);
+        addBool (ids::linkTail, "Link handoff cuts the tail", true);
+        addBool (ids::linkPitch, "Link pitch", false);
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ids::linkAmount, 1 }, "Link pitch amount", NormalisableRange<float> (0.0f, 100.0f, 1.0f),
+                                                           100.0f, AudioParameterFloatAttributes().withLabel ("%")));
         return layout;
     }
 
@@ -177,12 +198,16 @@ namespace dovaky::sampler
         for (auto& layer : layers)
             for (auto& p : layer.positions)
                 p = -1.0;
+        uid = juce::Uuid().toString();
+        LinkHub::get().add (this);
         startTimer (50);   // un reglage depose par le script Ableton ? les parties tonale / bruit a rejouer ?
     }
 
     SamplerProcessor::~SamplerProcessor()
     {
         stopTimer();
+        port->cutTail = false;
+        LinkHub::get().remove (this);
         if (auto* lib = getLibrary())
             lib->removeChangeListener (this);
     }
@@ -449,7 +474,7 @@ namespace dovaky::sampler
         if (layer == editLayer)
             return;
         editLayer = layer;
-        if (layer > 0 && ! hasLayerSound (layer))
+        if (layer > 0 && ! isLinked() && ! hasLayerSound (layer))
         {
             // Un layer tout neuf : un son du meme type et du meme style que A
             L().category = layers[0].category;
@@ -496,6 +521,13 @@ namespace dovaky::sampler
         sidechainCopy.setSize (2, juce::jmax (maximumBlock, 4096));
         layerMix.setSize (2, juce::jmax (maximumBlock, 4096));
         layerGain.fill (-1.0f);
+        maxBlock = juce::jmax (1, maximumBlock);
+        duck.reset();
+        duckDepth = 0.0f;
+        duckHpf.setup (150.0, 0.0f, 1, sampleRate, true);
+        duckHpf.reset();
+        songParts.fill ({});
+        port->busy = false;
         sidechainRate = sampleRate;
         sidechainRecording = false;
         sidechainRawWritten = 0;
@@ -588,6 +620,18 @@ namespace dovaky::sampler
         }
         if (value (ids::noiseOn) < 0.5f)
             s.noiseLevel = 0.0f;
+        if (layer == 0 && isLinked())
+        {
+            {
+                const juce::SpinLock::ScopedLockType sl (linkLock);
+                s.link = linkTone;
+            }
+            const bool on = linkParam (ids::linkOn);
+            if (! on || ! linkParam (ids::linkPhase))
+                s.link.hilbert = nullptr;
+            s.link.shiftMs = heardOffsetMs (0);
+            s.link.amount = on && linkParam (ids::linkPitch) ? linkValue (ids::linkAmount) / 100.0f : 0.0f;
+        }
         return s;
     }
 
@@ -755,6 +799,7 @@ namespace dovaky::sampler
         int sidechainNoteAt = -1;   // derniere note du bloc : l'enregistrement repart de la
         bool sidechainAgain = false;   // ... ou elle repart sans note, au meme endroit de la mesure
         buffer.clear();
+        juce::int64 song = LinkPort::noSong;   // place dans le morceau (echantillons), si l'hote joue
         double hostBeat = -1.0, barBeats = 4.0;   // position de l'hote s'il joue (< 0 : non), longueur de la mesure
         if (auto* head = getPlayHead())
             if (auto pos = head->getPosition())
@@ -762,7 +807,13 @@ namespace dovaky::sampler
                 if (auto b = pos->getBpm())
                     bpm = *b;
                 if (pos->getIsPlaying())
+                {
                     hostBeat = pos->getPpqPosition().orFallback (-1.0);
+                    if (const auto samples = pos->getTimeInSamples())
+                        song = *samples;
+                    else if (hostBeat >= 0.0 && bpm.load() > 0.0)
+                        song = (juce::int64) std::llround (hostBeat * 60.0 / bpm.load() * linkRate());
+                }
                 if (const auto signature = pos->getTimeSignature(); signature.hasValue() && signature->numerator > 0 && signature->denominator > 0)
                     barBeats = signature->numerator * 4.0 / signature->denominator;
             }
@@ -793,6 +844,43 @@ namespace dovaky::sampler
         const double tempo = bpm.load();
         const int numSamples = buffer.getNumSamples();
 
+        // Le lien : le son de l'autre et ses notes ; ici, la queue a couper si un autre prend le relais
+        LinkSound::Ptr otherSound;
+        LinkPort::Ptr hits, tailPort;
+        {
+            const juce::SpinLock::ScopedLockType sl (linkLock);
+            if (isLinked())
+            {
+                otherSound = linkSound;
+                hits = otherPort;
+            }
+            tailPort = follower;
+        }
+        const double wallNow = juce::Time::getMillisecondCounterHiRes();
+        port->alive = wallNow;
+        songParts[(size_t) songPart] = { song, sampleClock, numSamples };
+        songPart = (songPart + 1) % (int) songParts.size();
+        const bool linkWorks = isLinked() && linkParam (ids::linkOn), turns = linkWorks && linkParam (ids::linkPhase) && otherSound != nullptr;
+        const bool relay = isLinked() && linkParam (ids::linkCut) && hits != nullptr;
+        const auto window = linkWindow (rate);
+        if (relay)
+        {
+            const auto wantedDuck = linkDuckFor (rate);
+            duck.at = wantedDuck.at;
+            duck.fade = wantedDuck.fade;
+            duck.pre = wantedDuck.pre;
+            if (readingPort != hits.get())
+            {
+                readingPort = hits.get();
+                nextEvent = hits->count();
+                duck.reset();
+            }
+        }
+        else
+        {
+            readingPort = nullptr;
+        }
+
         // Chaque son recoit les notes avec son retard : la latence annoncee + son Offset (jamais negatif)
         std::array<int, numLayers> delays {};
         for (int i = 0; i < numLayers; ++i)
@@ -814,6 +902,9 @@ namespace dovaky::sampler
         auto noteOn = [&] (int note, float velocity, int at)
         {
             sidechainNoteAt = at;
+            lastNote = note;
+            if (isLayerHeard (0) || (layerOn && isLayerHeard (1)))
+                port->push (song == LinkPort::noSong ? song : song + at, wallNow + at / rate * 1000.0);
             schedule (0, note, velocity, at);
         };
         auto noteOff = [&] (int note, int at) { schedule (1, note, 0.0f, at); };
@@ -860,6 +951,9 @@ namespace dovaky::sampler
             }
         }
 
+        if (relay)
+            readHits (*hits, rate, wallNow, numSamples);
+
         // Chaque son joue ses notes arrivees a echeance dans ce bloc
         for (int i = 0; i < numLayers; ++i)
         {
@@ -869,7 +963,8 @@ namespace dovaky::sampler
             const float wanted = isLayerHeard (i) ? 1.0f : 0.0f;
             if (gain < 0.0f)
                 gain = wanted;
-            const bool apart = gain < 1.0f || wanted < 1.0f;
+            const bool relayed = i == 0 && (relay || duckDepth > 0.0f);
+            const bool apart = gain < 1.0f || wanted < 1.0f || relayed;
             if (apart)
             {
                 layerMix.setSize (buffer.getNumChannels(), numSamples, false, false, true);
@@ -877,20 +972,83 @@ namespace dovaky::sampler
             }
             auto& target = apart ? layerMix : buffer;
             int done = 0, used = 0;
-            for (; used < l.pendingCount && l.pending[(size_t) used].time < sampleClock + numSamples; ++used)
+            if (tailPort != nullptr)
+                for (auto& v : l.engine.allVoices())
+                    v.tailCutting = tailPort->wantsTailCut (wallNow);
+            auto renderTo = [&] (int at)
             {
-                const auto& e = l.pending[(size_t) used];
-                const int at = (int) juce::jlimit ((juce::int64) 0, (juce::int64) numSamples, e.time - sampleClock);
                 l.engine.render (target, done, at - done);
+                if (relayed)
+                {
+                    // Le relais : silence pendant le coup de l'autre (ou seulement sans les graves), puis le son revient
+                    const float step = (float) (1.0 / (0.005 * rate)), low = linkParam (ids::linkLow) ? 1.0f : 0.0f;
+                    for (int n = done; n < at; ++n)
+                    {
+                        duckDepth = juce::jlimit (0.0f, 1.0f, duckDepth + (relay && linkWorks ? step : -step));
+                        duckLow = juce::jlimit (0.0f, 1.0f, duckLow + (low > duckLow ? step : -step));
+                        const float gone = duckDepth * (1.0f - duck.gainAt (sampleClock + n));
+                        for (int ch = 0; ch < juce::jmin (2, target.getNumChannels()); ++ch)
+                        {
+                            const float x = target.getSample (ch, n), high = duckHpf.process (x, ch);
+                            target.setSample (ch, n, x + gone * (duckLow * high - x));
+                        }
+                    }
+                }
                 done = at;
+            };
+            constexpr auto noEvent = std::numeric_limits<juce::int64>::max();
+            const int offsetSamples = delays[(size_t) i] - latency.load();
+            for (;;)
+            {
+                const auto noteTime = used < l.pendingCount ? l.pending[(size_t) used].time : noEvent;
+                const auto hitTime = relayed && duck.numNext > 0 ? duck.next[0] : noEvent;
+                if (juce::jmin (noteTime, hitTime) >= sampleClock + numSamples)
+                    break;
+                const int at = (int) juce::jlimit ((juce::int64) 0, (juce::int64) numSamples, juce::jmin (noteTime, hitTime) - sampleClock);
+                renderTo (juce::jmax (done, at));
+                if (hitTime <= noteTime)
+                {
+                    // L'autre frappe : les notes tenues se taisent, et reviendront en phase avec lui
+                    duck.take();
+                    if (turns)
+                        for (auto& v : l.engine.allVoices())
+                            if (v.isActive() && ! v.isReleasing())
+                                v.turnTo (linkRotation (v, *otherSound, (double) (sampleClock + done - duck.last), window.getStart(), window.getEnd(), rate),
+                                          (int) (relayPreMs * 0.001 * rate));
+                    continue;
+                }
+                const auto e = l.pending[(size_t) used++];
                 if (e.kind == 0)
+                {
                     l.engine.noteOn (e.note, e.velocity, current[(size_t) i], s[(size_t) i], tempo);
+                    auto* v = l.engine.newest();
+                    if (v != nullptr && v->elapsed == 0)
+                    {
+                        if (i == 0 && turns)
+                        {
+                            // Le coup en cours, s'il y en a un ; sinon comme si l'autre jouait la meme note en meme temps
+                            double age = offsetSamples;
+                            if (relay && duck.last != LinkDuck::never && (double) (e.time - duck.last) < window.getEnd())
+                                age = (double) (e.time - duck.last);
+                            v->turnTo (linkRotation (*v, *otherSound, age, window.getStart(), window.getEnd(), rate), (int) (0.0015 * rate));
+                        }
+                        if (tailPort != nullptr && tailPort->cutTail.load())
+                        {
+                            const double fade = tailPort->fadeMs.load();
+                            v->tailStart = juce::jmax (0.0, (tailPort->atMs.load() - 0.5 * fade) * 0.001 * rate - offsetSamples);
+                            v->tailFade = juce::jmax (1.0, fade * 0.001 * rate);
+                            v->tailLowOnly = tailPort->lowOnly.load();
+                            v->tailHpf.setup (150.0, 0.0f, 1, rate, true);
+                            v->tailHpf.reset();
+                        }
+                    }
+                }
                 else if (e.kind == 1)
                     l.engine.noteOff (e.note, s[(size_t) i]);
                 else
                     l.engine.allNotesOff();
             }
-            l.engine.render (target, done, numSamples - done);
+            renderTo (numSamples);
             if (apart)
             {
                 const float step = (float) (1.0 / (0.005 * rate));
@@ -954,6 +1112,8 @@ namespace dovaky::sampler
         for (auto& layer : layers)
         {
             layer.engine.playPositions (positionsNow);
+            if (&layer == &layers[0])
+                port->busy = ! positionsNow.empty() || layer.pendingCount > 0;
             soundIdle = soundIdle && positionsNow.empty() && layer.pendingCount == 0;
             for (size_t i = 0; i < layer.positions.size(); ++i)
                 layer.positions[i] = i < positionsNow.size() ? positionsNow[i] : -1.0;
@@ -1036,7 +1196,10 @@ namespace dovaky::sampler
         float advance = juce::jmax (0.0f, -heardOffsetMs (0));
         if (isLayerOn())
             advance = juce::jmax (advance, -heardOffsetMs (1));
-        const int samples = (int) std::round (advance * 0.001 * rate);
+        int samples = (int) std::round (advance * 0.001 * rate);
+        // Le relais : savoir qu'un coup arrive avant de jouer ce moment-la (un bloc d'avance)
+        if (isLinked() && linkParam (ids::linkCut))
+            samples += maxBlock.load() + (int) std::ceil (relayPreMs * 0.001 * rate);
         if (samples != latency.load())
         {
             latency = samples;
@@ -1205,6 +1368,7 @@ namespace dovaky::sampler
             tryClaimPatch();
         if (updateParts())
             changed();
+        updateLink();
         updateLatency();
         pollHistory (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown());
     }
@@ -1225,6 +1389,8 @@ namespace dovaky::sampler
         s.params = apvts.copyState();
         s.zeroSnap = zeroSnap;
         s.followPitch = followPitch;
+        s.linkId = linkId;
+        s.linkName = linkName;
         for (size_t i = 0; i < layers.size(); ++i)
         {
             const auto& l = layers[i];
@@ -1256,6 +1422,7 @@ namespace dovaky::sampler
         apvts.replaceState (s.params.createCopy());
         zeroSnap = s.zeroSnap;
         followPitch = s.followPitch;
+        setLinkId (s.linkId, s.linkName);
         const int edited = editLayer;
         for (int i = 0; i < numLayers; ++i)
         {
@@ -1332,6 +1499,30 @@ namespace dovaky::sampler
         state.setProperty ("followPitch", followPitch.load(), nullptr);
         state.setProperty ("uiSection", shownSection, nullptr);
         state.setProperty ("uiLarge", largeCurve, nullptr);
+        state.setProperty ("uid", uid, nullptr);
+        if (isLinked())
+        {
+            // Le dernier son connu : le lien marche encore si l'autre piste a disparu (ou est gelee)
+            juce::ValueTree link ("Link");
+            link.setProperty ("uid", linkId, nullptr);
+            link.setProperty ("name", linkName, nullptr);
+            if (const auto sound = getLinkSound(); sound != nullptr && ! sound->wave.empty())
+            {
+                SampleData audio;
+                audio.sampleRate = sound->rate;
+                audio.buffer.setSize (1, (int) sound->wave.size());
+                float peak = 1.0f;   // (le FLAC coupe au-dessus de 0 dB)
+                for (float v : sound->wave)
+                    peak = juce::jmax (peak, std::abs (v));
+                for (size_t i = 0; i < sound->wave.size(); ++i)
+                    audio.buffer.setSample (0, (int) i, sound->wave[i] / peak);
+                link.setProperty ("audio", encodeAudio (audio), nullptr);
+                link.setProperty ("gain", peak, nullptr);
+                link.setProperty ("pre", sound->pre, nullptr);
+                link.setProperty ("note", sound->note, nullptr);
+            }
+            state.appendChild (link, nullptr);
+        }
         if (favourites.count() > 0)
             state.setProperty ("favourites", favourites.toString(), nullptr);
         if (hasLayerSound (1))
@@ -1429,8 +1620,401 @@ namespace dovaky::sampler
         loadLayer (state, 0, params);
         // B sans son : seulement ses enveloppes (anciens parametres "b_..." ou celles par defaut)
         loadLayer (state.getChildWithName ("LayerB"), 1, params);
+        // Une piste dupliquee a l'etat de l'original, encore la : elle prend un autre identifiant
+        // (un preset charge dans un sampler auquel un autre est relie : il reste lui-meme)
+        if (const auto saved = state.getProperty ("uid", "").toString(); saved.isNotEmpty() && ! LinkHub::get().isTarget (this))
+            uid = LinkHub::get().find (saved, this) != nullptr ? juce::Uuid().toString() : saved;
+        const auto link = state.getChildWithName ("Link");
+        const auto linkedTo = link.getProperty ("uid", "").toString();
+        setLinkId (linkedTo == uid ? juce::String() : linkedTo, link.getProperty ("name", "").toString());
+        if (const auto* block = link.getProperty ("audio").getBinaryData(); block != nullptr && isLinked())
+            if (const auto audio = decodeAudio (*block, formats))
+            {
+                LinkSound::Ptr sound = new LinkSound();
+                sound->rate = audio->sampleRate;
+                sound->pre = (int) link.getProperty ("pre", 0);
+                sound->note = (int) link.getProperty ("note", 60);
+                const float gain = (float) link.getProperty ("gain", 1.0f);
+                for (int i = 0; i < audio->buffer.getNumSamples(); ++i)
+                    sound->wave.push_back (audio->buffer.getSample (0, i) * gain);
+                sound->analyse();
+                const juce::SpinLock::ScopedLockType sl (linkLock);
+                linkSound = sound;
+            }
+        updateLink (true);
         history.reset();   // un autre projet : son historique repart de zero
         changed();
+    }
+
+    //==============================================================================
+    void SamplerProcessor::setLinkId (const juce::String& id, const juce::String& name)
+    {
+        linkName = name;
+        if (id == linkId)
+            return;
+        linkId = id;
+        linked = id.isNotEmpty();
+        linkKey = linkPendingKey = ownKey = ownPendingKey = {};
+        ownNotesOf = nullptr;
+        shownSample = shownBase = nullptr;
+        ownLinked = ownPlain = nullptr;
+        port->cutTail = false;
+        {
+            const juce::SpinLock::ScopedLockType sl (linkLock);
+            linkSound = nullptr;
+            linkTone = {};
+            otherPort = nullptr;
+        }
+        updateLatency();
+    }
+
+    void SamplerProcessor::linkTo (SamplerProcessor* other)
+    {
+        if (other == this)
+            return;
+        setLinkId (other != nullptr ? other->uid : juce::String(), other != nullptr ? other->nameInSet() : juce::String());
+        linkTab = other != nullptr;
+        waveSource = other != nullptr ? WaveSource::otherLayer : WaveSource::own;   // les deux sons, l'un sur l'autre
+        updateLink (true);
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+        changed();
+    }
+
+    SamplerProcessor* SamplerProcessor::linkedSampler() const { return isLinked() ? LinkHub::get().find (linkId, this) : nullptr; }
+
+    juce::String SamplerProcessor::nameInSet() const
+    {
+        const auto& l = layers[0];
+        const auto sound = l.sampleFile != juce::File() ? l.sampleFile.getFileNameWithoutExtension() : l.soundName;
+        return trackName.isNotEmpty() && trackName != sound ? sound + "  (" + trackName + ")" : sound;
+    }
+
+    LinkSound::Ptr SamplerProcessor::getLinkSound() const
+    {
+        const juce::SpinLock::ScopedLockType sl (linkLock);
+        return linkSound;
+    }
+
+    void SamplerProcessor::setFollower (LinkPort::Ptr p)
+    {
+        if (follower == p)
+            return;
+        const juce::SpinLock::ScopedLockType sl (linkLock);
+        follower = p;
+    }
+
+    int SamplerProcessor::shownNote() const
+    {
+        const int n = lastNote.load();
+        return n >= 0 ? n : juce::roundToInt (apvts.getRawParameterValue (ids::root)->load());
+    }
+
+    juce::Range<double> SamplerProcessor::linkWindow (double rate) const
+    {
+        const double ms = 0.001 * rate;
+        if (! isRelayOn())
+            return { 0.0, 150.0 * ms };
+        const double at = linkValue (ids::linkAt) * ms, half = juce::jmax (0.5 * linkValue (ids::linkFade), 12.0) * ms;
+        return { juce::jmax (0.0, at - half), at + half };
+    }
+
+    LinkDuck SamplerProcessor::linkDuckFor (double rate) const
+    {
+        LinkDuck d;
+        d.at = linkValue (ids::linkAt) * 0.001 * rate;
+        d.fade = juce::jmax (1.0, linkValue (ids::linkFade) * 0.001 * rate);
+        d.pre = relayPreMs * 0.001 * rate;
+        return d;
+    }
+
+    juce::String SamplerProcessor::soundKey (double rate, bool withLinkSettings) const
+    {
+        juce::String key;
+        key << rate << " " << bpm.load() << " " << shownNote() << (followPitch.load() ? " follow" : "") << (isLinked() ? " linked" : "");
+        for (int l = 0; l < numLayers; ++l)
+            key << " " << juce::String::toHexString ((juce::pointer_sized_int) getLayerPlayedSample (l).get())
+                << " " << envelopeFor (l, Env::amp).toString() << " " << envelopeFor (l, Env::pitch).toString();
+        for (auto* p : getParameters())
+            if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (p))
+                if (withLinkSettings || ! withId->paramID.startsWith ("lk"))
+                    key << " " << p->getValue();
+        return key;
+    }
+
+    LinkSound::Ptr SamplerProcessor::renderHeard (double rate) const
+    {
+        LinkSound::Ptr out = new LinkSound();
+        out->rate = rate;
+        out->pre = (int) std::round (LinkSound::preMs * 0.001 * rate);
+        out->note = shownNote();
+        const int length = (int) (LinkSound::seconds * rate);
+        juce::AudioBuffer<float> sum (2, out->pre + length);
+        sum.clear();
+        for (int l = 0; l < (isLayerOn() ? numLayers : 1); ++l)
+        {
+            const auto sample = getLayerPlayedSample (l);
+            if (sample == nullptr || ! isLayerHeard (l))
+                continue;
+            auto s = settingsFor (l);
+            s.link = {};
+            Engine engine;
+            engine.setSampleRate (rate);
+            engine.noteOn (out->note, 1.0f, sample, s, bpm.load());
+            const int from = juce::jmax (0, out->pre + (int) std::round (heardOffsetMs (l) * 0.001 * rate));
+            engine.render (sum, from, sum.getNumSamples() - from);
+        }
+        out->wave.resize ((size_t) sum.getNumSamples());
+        for (int i = 0; i < sum.getNumSamples(); ++i)
+            out->wave[(size_t) i] = 0.5f * (sum.getSample (0, i) + sum.getSample (1, i));
+        return out;
+    }
+
+    LinkSound::Ptr SamplerProcessor::renderOwn (int note, double rate, bool withLink) const
+    {
+        LinkSound::Ptr out = new LinkSound();
+        out->rate = rate;
+        out->pre = (int) std::round (LinkSound::preMs * 0.001 * rate);
+        out->note = note;
+        juce::AudioBuffer<float> sum (2, out->pre + (int) (LinkSound::seconds * rate));
+        sum.clear();
+        if (const auto sample = getLayerPlayedSample (0))
+        {
+            auto s = settingsFor (0);
+            const auto other = getLinkSound();
+            if (! withLink)
+                s.link = {};
+            Engine engine;
+            engine.setSampleRate (rate);
+            engine.noteOn (note, 1.0f, sample, s, bpm.load());
+            const int offset = (int) std::round (heardOffsetMs (0) * 0.001 * rate), from = juce::jmax (0, out->pre + offset);
+            if (auto* v = engine.newest(); v != nullptr && other != nullptr && s.link.hilbert != nullptr)
+            {
+                const auto window = linkWindow (rate);
+                v->turnTo (linkRotation (*v, *other, offset, window.getStart(), window.getEnd(), rate), (int) (0.0015 * rate));
+            }
+            engine.render (sum, from, sum.getNumSamples() - from);
+        }
+        out->wave.resize ((size_t) sum.getNumSamples());
+        auto d = linkDuckFor (rate);
+        d.last = 0;
+        const bool relayed = withLink && isRelayOn(), lowOnly = linkParam (ids::linkLow);
+        SlopeFilter hpf;
+        hpf.setup (150.0, 0.0f, 1, rate, true);
+        for (int i = 0; i < sum.getNumSamples(); ++i)
+        {
+            const float x = 0.5f * (sum.getSample (0, i) + sum.getSample (1, i)), high = hpf.process (x, 0);
+            out->wave[(size_t) i] = relayed ? x + (1.0f - d.gainAt (i - out->pre)) * ((lowOnly ? high : 0.0f) - x) : x;
+        }
+        return out;
+    }
+
+    float SamplerProcessor::linkDegrees (int note) const
+    {
+        const auto sample = getLayerPlayedSample (0);
+        const auto other = getLinkSound();
+        const auto s = settingsFor (0);
+        if (sample == nullptr || other == nullptr || s.link.hilbert == nullptr)
+            return 0.0f;
+        const double rate = linkRate();
+        Voice v;
+        Engine::configure (v, note, 1.0f, sample, s, bpm.load(), rate);
+        const auto window = linkWindow (rate);
+        return juce::radiansToDegrees (linkRotation (v, *other, std::round (heardOffsetMs (0) * 0.001 * rate), window.getStart(), window.getEnd(), rate));
+    }
+
+    SampleData::Ptr SamplerProcessor::getShownSample() const
+    {
+        const auto played = getPlayedSample();
+        return editLayer == 0 && isLinked() && shownSample != nullptr && shownBase == played ? shownSample : played;
+    }
+
+    void SamplerProcessor::updateLink (bool now)
+    {
+        if (! isLinked())
+            return;
+        const double rate = linkRate();
+        auto* other = linkedSampler();
+        bool any = false;
+        if (other != nullptr)
+        {
+            if (const auto name = other->nameInSet(); name != linkName)
+            {
+                linkName = name;
+                any = true;
+            }
+            // Son son, quand ses reglages ne bougent plus (deux passages du minuteur)
+            const auto key = other->soundKey (rate, false);
+            if (key != linkKey && (now || getLinkSound() == nullptr || key == linkPendingKey))
+            {
+                auto sound = other->renderHeard (rate);
+                sound->analyse();
+                retiredSound = getLinkSound();
+                const juce::SpinLock::ScopedLockType sl (linkLock);
+                linkSound = sound;
+                linkKey = key;
+                any = true;
+            }
+            linkPendingKey = key;
+        }
+        port->atMs = linkValue (ids::linkAt);
+        port->fadeMs = linkValue (ids::linkFade);
+        port->lowOnly = linkParam (ids::linkLow);
+        port->cutTail = isRelayOn() && linkParam (ids::linkTail);
+        if (other != nullptr && port->cutTail.load())
+            other->setFollower (port);
+
+        // De quoi corriger le son A : H du son joue, sa hauteur
+        const auto played = getLayerPlayedSample (0);
+        SampleData::Ptr original;
+        {
+            const juce::SpinLock::ScopedLockType sl (sampleLock);
+            original = layers[0].sample;
+        }
+        auto tone = [this] { const juce::SpinLock::ScopedLockType sl (linkLock); return linkTone; }();
+        if (played == nullptr)
+            tone = {};
+        else if (tone.hilbertOf != played.get())
+        {
+            tone.hilbert = hilbert (*played);
+            tone.hilbertOf = played.get();
+        }
+        if (original != nullptr && ownNotesOf != original.get())
+        {
+            ownNotesOf = original.get();
+            tone.own = NoteTable::make (*original, 0.0, 1.2);
+            if (tone.own == nullptr && layers[0].detectedPitch >= 0.0f)
+            {
+                tone.own = new NoteTable();
+                tone.own->notes = { layers[0].detectedPitch };
+                tone.own->settled = layers[0].detectedPitch;
+            }
+        }
+        const auto sound = getLinkSound();
+        tone.other = sound != nullptr ? sound->notes : nullptr;
+        tone.otherRate = sound != nullptr ? sound->rate : rate;
+        if (tone.hilbert != linkTone.hilbert || tone.own != linkTone.own || tone.other != linkTone.other)
+            retiredTone = linkTone;   // (seul le fil message l'ecrit)
+        {
+            const juce::SpinLock::ScopedLockType sl (linkLock);
+            linkTone = tone;
+            otherPort = other != nullptr ? other->port : nullptr;
+        }
+
+        // Ce que l'interface montre
+        if (const auto key = soundKey (rate, true) + " " + juce::String::toHexString ((juce::pointer_sized_int) sound.get());
+            key != ownKey && (now || key == ownPendingKey || ownKey.isEmpty()))
+        {
+            ownKey = key;
+            const float degrees = linkDegrees (juce::roundToInt (apvts.getRawParameterValue (ids::root)->load()));
+            if (shownBase != played || std::abs (degrees - shownDegrees) > 0.2f || shownSample == nullptr)
+            {
+                shownBase = played;
+                shownDegrees = degrees;
+                shownSample = played != nullptr && tone.hilbert != nullptr && std::abs (degrees) > 0.05f ? rotatePhase (*played, *tone.hilbert, degrees) : played;
+            }
+            if (now || linkWatchers > 0)
+            {
+                noteDegrees = linkDegrees (shownNote());
+                ownLinked = renderOwn (shownNote(), rate, true);
+                ownPlain = renderOwn (shownNote(), rate, false);
+                if (sound != nullptr)
+                {
+                    auto lows = [&] (const LinkSound& own, bool cut)
+                    {
+                        // Sur 400 ms depuis la note de l'autre, sa queue coupee si le relais la coupe
+                        const auto count = (size_t) (0.4 * rate);
+                        std::vector<float> a (count), b (count);
+                        const double at = linkValue (ids::linkAt) * 0.001 * rate, fade = linkValue (ids::linkFade) * 0.001 * rate;
+                        SlopeFilter hpf;
+                        hpf.setup (150.0, 0.0f, 1, rate, true);
+                        for (size_t i = 0; i < count; ++i)
+                        {
+                            a[i] = own.wave[i + (size_t) own.pre];
+                            const float x = LinkSound::valueAt (sound->wave, (double) i * sound->rate / rate + sound->pre), high = hpf.process (x, 0);
+                            b[i] = cut ? x + LinkDuck::rise ((double) i, at, fade) * ((linkParam (ids::linkLow) ? high : 0.0f) - x) : x;
+                        }
+                        return lowsTogether (a, b, rate);
+                    };
+                    lowsAfter = lows (*ownLinked, port->cutTail.load());
+                    lowsBefore = lows (*ownPlain, false);
+                }
+            }
+            else
+            {
+                ownKey = {};   // a refaire quand quelqu'un regardera
+            }
+            any = true;
+        }
+        ownPendingKey = soundKey (rate, true) + " " + juce::String::toHexString ((juce::pointer_sized_int) sound.get());
+        if (any)
+            changed();
+    }
+
+    void SamplerProcessor::readHits (const LinkPort& from, double rate, double wallNow, int numSamples)
+    {
+        for (; nextEvent < from.count(); ++nextEvent)
+        {
+            juce::int64 song = 0, time = 0;
+            double wall = 0.0;
+            if (! from.read (nextEvent, song, wall))
+                continue;
+            const auto here = songParts[(size_t) ((songPart + (int) songParts.size() - 1) % (int) songParts.size())].song;
+            if (song != LinkPort::noSong && here != LinkPort::noSong)
+            {
+                // Au meme endroit du morceau, dans un des derniers blocs (le plus recent)
+                bool found = false;
+                for (int k = 1; k <= (int) songParts.size() && ! found; ++k)
+                    if (const auto& part = songParts[(size_t) ((songPart + (int) songParts.size() - k) % (int) songParts.size())];
+                        part.song != LinkPort::noSong && song >= part.song && song < part.song + part.length)
+                    {
+                        time = part.clock + (song - part.song);
+                        found = true;
+                    }
+                if (! found && ++eventWait <= 3)
+                    return;   // l'autre a pris un bloc d'avance : au prochain
+                eventWait = 0;
+                if (! found)
+                    continue;   // un endroit du morceau qu'on ne joue pas
+            }
+            else
+            {
+                // Hote arrete : a l'heure. Un coup presque en meme temps qu'une note d'ici est le meme geste
+                time = sampleClock + juce::jlimit ((juce::int64) -numSamples, (juce::int64) numSamples, (juce::int64) std::llround ((wall - wallNow) * 0.001 * rate));
+                const auto& l = layers[0];
+                const int offset = (int) std::round (heardOffsetMs (0) * 0.001 * rate);
+                for (int k = 0; k < l.pendingCount; ++k)
+                    if (const auto note = l.pending[(size_t) k].time - latency.load() - offset;
+                        l.pending[(size_t) k].kind == 0 && std::abs ((double) (note - time)) < sameHitMs * 0.001 * rate)
+                        time = note;
+            }
+            duck.add (time + latency.load());
+        }
+    }
+
+    bool SamplerProcessor::tuneLinked()
+    {
+        auto* other = linkedSampler();
+        const auto sound = getLinkSound();
+        const auto s = settingsFor (0);
+        if (other == nullptr || sound == nullptr || sound->notes == nullptr || s.link.own == nullptr)
+            return false;
+        const float target = s.link.own->settled + (float) (shownNote() - s.rootNote) + s.transpose;
+        float move = target - sound->notes->settled;
+        move -= 12.0f * std::round (move / 12.0f);   // l'octave la plus proche
+        for (int l = 0; l < (other->isLayerOn() ? numLayers : 1); ++l)
+        {
+            const float total = juce::jlimit (-48.0f, 48.0f, other->settingsFor (l).transpose + move);
+            const float semitones = std::round (total);
+            for (auto [id, value] : { std::pair<const char*, float> { ids::transpose, semitones }, { ids::fine, 100.0f * (total - semitones) } })
+                if (auto* p = other->apvts.getParameter (paramId (id, l)))
+                {
+                    p->beginChangeGesture();
+                    p->setValueNotifyingHost (p->convertTo0to1 (value));
+                    p->endChangeGesture();
+                }
+        }
+        updateLink (true);
+        return true;
     }
 
     //==============================================================================

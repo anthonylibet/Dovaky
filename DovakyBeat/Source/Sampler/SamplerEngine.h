@@ -92,6 +92,34 @@ namespace dovaky::sampler
         bool operator!= (const Envelope& o) const { return ! operator== (o); }
     };
 
+    /** La hauteur d'un son au fil du temps, qui ne fait que descendre puis se pose (un kick, un 808). */
+    struct NoteTable : public juce::ReferenceCountedObject
+    {
+        using Ptr = juce::ReferenceCountedObjectPtr<NoteTable>;
+        std::vector<float> notes;   // MIDI, tous les step echantillons
+        double step = 44.1;
+        double settle = 0.0;        // la descente est finie (echantillons)
+        float settled = -1.0f;      // la note ou le son se pose
+        float at (double position) const;
+        /** Depuis from, sur tant de secondes ; nullptr : pas de hauteur nette. */
+        static Ptr make (const SampleData&, double from, double seconds);
+    };
+
+    /** Lien avec un autre Dovaky Sampler (SamplerLink.h) : ce dont une voix a besoin pour se mettre en phase avec son son
+        (rotation) et suivre la descente de sa hauteur. */
+    struct LinkTone
+    {
+        SampleData::Ptr hilbert;            // H du son joue
+        const SampleData* hilbertOf = nullptr;
+        NoteTable::Ptr own, other;          // hauteur du sample (positions depuis son debut) et de l'autre (depuis sa note)
+        double otherRate = 44100.0;
+        double shiftMs = 0.0;               // la voix commence tant de ms apres la note de l'autre (Offset)
+        float amount = 0.0f;                // 0..1 : part de la descente suivie
+        static constexpr double joinMs = 60.0;   // apres la descente, le son rejoint sa note
+        bool followsPitch() const { return amount > 0.0f && own != nullptr && other != nullptr; }
+        double endMs() const { return other != nullptr ? other->settle / otherRate * 1000.0 + joinMs - shiftMs : 0.0; }
+    };
+
     /** Reglages d'un son du Dovaky Sampler : debut, duree (comme une piste de Dovaky Beat), enveloppes libres de
         volume et de hauteur, release, notes tenues. Pas de fondu : la fin de la duree (ou de la note en Gate) lance
         le release. */
@@ -142,6 +170,7 @@ namespace dovaky::sampler
         static constexpr float minFilterHz = 20.0f, maxFilterHz = 20000.0f;
         static constexpr float minVolumeDb = -60.0f;   // tout en bas : -inf (silence)
         static constexpr float defaultVolumeDb = -6.0f;  // volume d'un nouveau Dovaky Sampler (potard Volume)
+        LinkTone link;                    // son A relie a un autre Dovaky Sampler
         bool hpfOn() const { return hpfHz > minFilterHz * 1.001f; }
         bool lpfOn() const { return lpfHz < maxFilterHz * 0.999f; }
     };
@@ -226,6 +255,18 @@ namespace dovaky::sampler
         bool hpfOn = false, lpfOn = false;
         SlopeFilter hpf, lpf;
         NoiseLayer noise;
+        LinkTone link;
+        float linkNote = 0.0f;            // demi-tons entre le sample et la note jouee
+        double outputPerMs = 44.1;
+        float turnC = 1.0f, turnS = 0.0f, turnToC = 1.0f, turnToS = 0.0f;   // rotation de phase du lien (cos, sin)
+        int turnLeft = 0;
+        /** Tourne la phase vers cet angle (radians), en numSamples. */
+        void turnTo (float angle, int numSamples);
+        // La queue coupee quand le son relie prend le relais (SamplerProcessor)
+        double tailStart = -1.0, tailFade = 1.0;   // echantillons depuis le debut de la voix ; < 0 : jamais
+        bool tailLowOnly = false, tailCutting = false;
+        float tailGone = 0.0f;            // 0 : entiere, 1 : coupee
+        SlopeFilter tailHpf;
 
         bool isActive() const { return sample != nullptr; }
         bool isReleasing() const { return releaseLeft >= 0 || chokeLeft >= 0; }
@@ -237,7 +278,7 @@ namespace dovaky::sampler
         /** Enveloppe de volume sans relachement. < 0 : le son est fini. */
         float shapeGain (int at) const;
         /** Ecart de hauteur de l'enveloppe (demi-tons) a ce point de la voix (echantillons de sortie). */
-        float pitchSemitones (double at) const;
+        float pitchSemitones (double at, double position) const;
         /** Glisser de la hauteur actuelle vers newIncrement en numSamples (legato : la voix continue). */
         void glideTo (double newIncrement, int numSamples);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
@@ -257,6 +298,9 @@ namespace dovaky::sampler
         void update (const Settings& s);
         void render (juce::AudioBuffer<float>& out, int startSample, int numSamples);
         int activeVoices() const;
+        std::vector<Voice>& allVoices() { return voices; }
+        /** La voix de la derniere note (nullptr : aucune). */
+        Voice* newest() { return voices[(size_t) current].isActive() ? &voices[(size_t) current] : nullptr; }
         /** Position de lecture (echantillons du sample) des voix qui jouent, pour l'affichage. */
         void playPositions (std::vector<double>& out) const;
 

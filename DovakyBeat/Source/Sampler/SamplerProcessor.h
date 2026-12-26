@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "SamplerEngine.h"
 #include "SamplerParts.h"
+#include "SamplerLink.h"
 #include "../SoundBrowser.h"
 #include "../UndoHistory.h"
 
@@ -84,6 +85,16 @@ namespace dovaky::sampler
         inline constexpr const char* solo = "solo";
         // Layer : un deuxieme son complet (parametres "b_..."), joue par les memes notes
         inline constexpr const char* layer = "layer";
+        // Lien avec un autre Dovaky Sampler : corrige le son A (pas de "b_")
+        inline constexpr const char* linkOn = "lkon";          // tout le lien, ou rien (avant / apres)
+        inline constexpr const char* linkPhase = "lkphase";    // la phase de chaque note
+        inline constexpr const char* linkCut = "lkcut";        // le relais
+        inline constexpr const char* linkAt = "lkat";          // ms apres la note de l'autre
+        inline constexpr const char* linkFade = "lkfade";      // ms
+        inline constexpr const char* linkLow = "lklow";        // seulement les graves
+        inline constexpr const char* linkTail = "lktail";      // couper la queue de l'autre apres le relais
+        inline constexpr const char* linkPitch = "lkpitch";    // suivre la descente de l'autre
+        inline constexpr const char* linkAmount = "lkamount";  // %
     }
 
     /** Nombre de sons : A (toujours) et B (le layer). */
@@ -153,7 +164,8 @@ namespace dovaky::sampler
         juce::String pid (const char* id) const { return paramId (id, editLayer); }
         /** Ce son s'entend : pas de Mute, et l'autre n'est pas en Solo seul (le Solo de B ne compte que si Layer B est allume). */
         bool isLayerHeard (int layer) const;
-        bool isLayerOn() const { return apvts.getRawParameterValue (ids::layer)->load() > 0.5f; }
+        /** (B relie a un autre sampler : il joue la-bas, rien ici.) */
+        bool isLayerOn() const { return ! isLinked() && apvts.getRawParameterValue (ids::layer)->load() > 0.5f; }
         bool hasLayerSound (int layer) const;
 
         // ---- son
@@ -228,6 +240,8 @@ namespace dovaky::sampler
 
         // ---- annuler / retablir (reglages, sons, recherche ; pas les favoris ni l'affichage)
         bool canUndo() const { return history.canUndo(); }
+        std::uint64_t undoTurn() const { return history.undoTurn(); }
+        std::uint64_t redoTurn() const { return history.redoTurn(); }
         bool canRedo() const { return history.canRedo(); }
         void undo();
         void redo();
@@ -251,6 +265,50 @@ namespace dovaky::sampler
         /** Les parties separees du son edite (nullptr tant qu'elles ne sont pas demandees). */
         SeparatedParts getParts() const;
         double getBpm() const { return bpm.load(); }
+
+        // ---- lien : B est un autre Dovaky Sampler de la session (il joue sur sa piste ; seul le son A d'ici est corrige)
+        juce::String getUid() const { return uid; }
+        bool isLinked() const { return linked.load(); }
+        /** Relie B a ce sampler (nullptr : B redevient un son d'ici). */
+        void linkTo (SamplerProcessor* other);
+        void unlink() { linkTo (nullptr); }
+        /** L'autre sampler ; nullptr s'il n'est plus la (son dernier son sert toujours). */
+        SamplerProcessor* linkedSampler() const;
+        juce::String getLinkName() const { return linkName; }
+        juce::String getLinkId() const { return linkId; }
+        /** Son nom dans le menu des autres : le son, et la piste si l'hote la donne. */
+        juce::String nameInSet() const;
+        void updateTrackProperties (const TrackProperties& p) override { trackName = p.name; }
+        /** Suit l'autre sampler et prepare ce que lit le fil audio (minuteur ; now : sans attendre que les reglages se posent). */
+        void updateLink (bool now = false);
+        LinkSound::Ptr getLinkSound() const;
+        /** Le son A sur la note montree, avec et sans le lien (calcules si quelqu'un regarde). */
+        LinkSound::Ptr getOwnSound (bool withLink) const { return withLink ? ownLinked : ownPlain; }
+        void watchLink (bool on) { linkWatchers += on ? 1 : -1; }
+        /** Le son A sur cette note (mono, depuis pre echantillons avant la note). */
+        LinkSound::Ptr renderOwn (int note, double rate, bool withLink) const;
+        /** Tout ce que ce sampler fait entendre sur sa derniere note. */
+        LinkSound::Ptr renderHeard (double rate) const;
+        /** La note montree : la derniere jouee, sinon la racine. */
+        int shownNote() const;
+        /** Rotation du lien pour cette note (degres). */
+        float linkDegrees (int note) const;
+        /** ... pour la note montree (garde par updateLink). */
+        float shownNoteDegrees() const { return noteDegrees; }
+        /** Graves gagnes ou perdus avec l'autre (dB), avec ou sans le lien. */
+        float lowsWithLink (bool withLink) const { return withLink ? lowsAfter : lowsBefore; }
+        /** Le son edite tel qu'on le dessine : tourne par le lien (note racine). */
+        SampleData::Ptr getShownSample() const;
+        /** Accorde la fin de l'autre son sur la note montree (il change, lui) ; false : hauteur inconnue. */
+        bool tuneLinked();
+        bool linkParam (const char* id) const { return apvts.getRawParameterValue (id)->load() > 0.5f; }
+        float linkValue (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
+        /** Le relais tel qu'on l'entend (linkOn compris). */
+        bool isRelayOn() const { return isLinked() && linkParam (ids::linkOn) && linkParam (ids::linkCut); }
+        bool isLinkTabShown() const { return linkTab; }
+        void setLinkTabShown (bool on) { linkTab = on; }
+        /** Le sampler qui demande de couper la queue de ce son. */
+        void setFollower (LinkPort::Ptr port);
         void previewNote (int note) { previewRequest = note; }
 
         // ---- formes d'onde sous les enveloppes : le son edite seul, ou avec l'autre son, ou avec le sidechain
@@ -373,9 +431,10 @@ namespace dovaky::sampler
             juce::ValueTree params;
             std::array<LayerSnapshot, numLayers> layers;
             bool zeroSnap = true, followPitch = false;
+            juce::String linkId, linkName;
             bool operator== (const Snapshot& o) const
             {
-                return zeroSnap == o.zeroSnap && followPitch == o.followPitch && layers == o.layers && params.isEquivalentTo (o.params);
+                return linkId == o.linkId && zeroSnap == o.zeroSnap && followPitch == o.followPitch && layers == o.layers && params.isEquivalentTo (o.params);
             }
         };
         Snapshot captureSnapshot();
@@ -410,6 +469,44 @@ namespace dovaky::sampler
         std::unique_ptr<float[]> preRollRing { new float[(size_t) sidechainPreRollSamples] () };   // fil audio
         int preRollPos = 0;
         void pushPreRoll (const float* data, int count);
+
+        // Lien
+        juce::String uid, linkId, linkName, trackName;
+        std::atomic<bool> linked { false };
+        LinkPort::Ptr port { new LinkPort() };      // ce que les autres lisent
+        mutable juce::SpinLock linkLock;            // linkSound, linkTone, otherPort, follower
+        LinkSound::Ptr linkSound;
+        LinkTone linkTone;
+        LinkPort::Ptr otherPort, follower;
+        LinkSound::Ptr retiredSound;                // gardes un tour de plus : jamais liberes par le fil audio
+        LinkTone retiredTone;
+        juce::String linkKey, linkPendingKey, ownKey, ownPendingKey;   // (fil message) ce qui est calcule, ce qui se pose
+        const SampleData* ownNotesOf = nullptr;
+        SampleData::Ptr shownSample, shownBase;
+        float shownDegrees = 0.0f, noteDegrees = 0.0f;
+        LinkSound::Ptr ownLinked, ownPlain;
+        float lowsBefore = 0.0f, lowsAfter = 0.0f;
+        int linkWatchers = 0;
+        bool linkTab = false;
+        std::atomic<int> lastNote { -1 }, maxBlock { 512 };
+        void setLinkId (const juce::String& id, const juce::String& name);
+        /** Tout ce qui change le son (reglages, courbes, samples). */
+        juce::String soundKey (double rate, bool withLinkSettings) const;
+        double linkRate() const { return getSampleRate() > 0.0 ? getSampleRate() : 44100.0; }
+        /** Ou la phase compte : autour du relais, sinon le debut (echantillons depuis la note de l'autre). */
+        juce::Range<double> linkWindow (double rate) const;
+        LinkDuck linkDuckFor (double rate) const;
+        // (fil audio)
+        LinkDuck duck;
+        float duckDepth = 0.0f, duckLow = 0.0f;
+        SlopeFilter duckHpf;
+        const LinkPort* readingPort = nullptr;
+        int nextEvent = 0, eventWait = 0;           // la prochaine note a lire, les blocs passes a l'attendre
+        struct SongPart { juce::int64 song = LinkPort::noSong, clock = 0; int length = 0; };
+        std::array<SongPart, 16> songParts;
+        int songPart = 0;
+        void readHits (const LinkPort&, double rate, double wallNow, int numSamples);
+        static constexpr double relayPreMs = 3.0, sameHitMs = 12.0;
 
         juce::int64 sampleClock = 0;
         std::atomic<int> latency { 0 };   // echantillons (la meme que setLatencySamples)

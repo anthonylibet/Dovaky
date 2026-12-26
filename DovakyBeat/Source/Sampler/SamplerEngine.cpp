@@ -456,9 +456,25 @@ namespace dovaky::sampler
         return amp.valueAt (at, samplesPerMs);
     }
 
-    float Voice::pitchSemitones (double at) const
+    float Voice::pitchSemitones (double at, double pos) const
     {
-        return pitchMoves ? pitch.valueAt (juce::jmax (0.0, at), samplesPerMs) : 0.0f;
+        const float env = pitchMoves ? pitch.valueAt (juce::jmax (0.0, at), samplesPerMs) : 0.0f;
+        if (! link.followsPitch())
+            return env;
+        // Lien : a la hauteur de l'autre son tant qu'elle est au-dessus, puis il rejoint sa note
+        const double t = juce::jmax (0.0, at / outputPerMs + link.shiftMs) * 0.001 * link.otherRate;
+        const double after = (t - link.other->settle) / (0.001 * link.otherRate) / LinkTone::joinMs;
+        if (after >= 1.0)
+            return env;
+        const float gap = juce::jmin (48.0f, link.other->at (t) - (link.own->at (pos) + linkNote + env));
+        return gap <= 0.0f ? env : env + gap * link.amount * (float) (1.0 - juce::jmax (0.0, after));
+    }
+
+    void Voice::turnTo (float angle, int numSamples)
+    {
+        turnToC = std::cos (angle);
+        turnToS = std::sin (angle);
+        turnLeft = juce::jmax (1, numSamples);
     }
 
     void Voice::glideTo (double newIncrement, int numSamples)
@@ -520,6 +536,10 @@ namespace dovaky::sampler
         float* outL = out.getWritePointer (0);
         float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
         const bool withNoise = noise.level > 0.0f;
+        const bool turned = link.hilbert != nullptr && (turnLeft > 0 || std::abs (turnS) > 1.0e-6f || turnC < 0.0f);
+        const float* turnL = turned ? link.hilbert->buffer.getReadPointer (0) : nullptr;
+        const float* turnR = turned ? link.hilbert->buffer.getReadPointer (b.getNumChannels() > 1 ? 1 : 0) : nullptr;
+        const bool withTail = tailStart >= 0.0;
 
         for (int i = startSample; i < startSample + numSamples; ++i)
         {
@@ -529,7 +549,7 @@ namespace dovaky::sampler
                 stop();
                 return;
             }
-            const float semis = pitchSemitones (elapsed);
+            const float semis = pitchSemitones (elapsed, position);
             const double speed = std::abs (semis) > 0.0f ? increment * std::exp2 ((double) semis / 12.0) : increment;
             const float env = nextEnvelope();
             if (env < 0.0f)
@@ -541,6 +561,17 @@ namespace dovaky::sampler
             const float frac = (float) (position - (double) i0);
             float l = left[i0] + frac * (left[i1] - left[i0]);
             float r = right[i0] + frac * (right[i1] - right[i0]);
+            if (turned)
+            {
+                if (turnLeft > 0)
+                {
+                    turnC += (turnToC - turnC) / (float) turnLeft;
+                    turnS += (turnToS - turnS) / (float) turnLeft;
+                    --turnLeft;
+                }
+                l = l * turnC - turnS * (turnL[i0] + frac * (turnL[i1] - turnL[i0]));
+                r = r * turnC - turnS * (turnR[i0] + frac * (turnR[i1] - turnR[i0]));
+            }
             if (withNoise || hpfOn || lpfOn)
             {
                 const float n = withNoise ? noise.next (0.5f * (l + r)) : 0.0f;
@@ -563,6 +594,18 @@ namespace dovaky::sampler
                 {
                     l += n;
                     r += n;
+                }
+            }
+            if (withTail)
+            {
+                if ((tailCutting || tailGone > 0.0f) && elapsed >= tailStart)
+                    tailGone = juce::jmin (1.0f, tailGone + (float) (1.0 / tailFade));
+                const float hl = tailLowOnly ? tailHpf.process (l, 0) : 0.0f, hr = tailLowOnly ? tailHpf.process (r, 1) : 0.0f;
+                if (tailGone > 0.0f)
+                {
+                    const float keep = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * tailGone);
+                    l = hl + keep * (l - hl);
+                    r = hr + keep * (r - hr);
                 }
             }
             const float g = gain * env;
@@ -668,6 +711,17 @@ namespace dovaky::sampler
         v.hpf.reset();
         v.lpf.reset();
         v.noise.reset();
+        v.link = s.link;
+        if (v.link.hilbertOf != sample.get())
+            v.link.hilbert = nullptr;
+        v.linkNote = (float) (note - s.rootNote) + s.transpose;
+        v.outputPerMs = outputRate * 0.001;
+        v.turnC = v.turnToC = 1.0f;
+        v.turnS = v.turnToS = 0.0f;
+        v.turnLeft = 0;
+        v.tailStart = -1.0;
+        v.tailGone = 0.0f;
+        v.tailCutting = false;
         v.noise.seed = 0x9e3779b9u ^ ((juce::uint32) note * 2654435761u);
         setupTone (v, s, outputRate);
     }
@@ -702,6 +756,11 @@ namespace dovaky::sampler
                     v.shape.length = juce::jmax (1, (int) std::round (v.noteOffMs * s.lengthScale() * v.samplesPerMs));
                 v.pitch = pitch;
                 v.pitchMoves = pitchMoves;
+                v.link.other = s.link.other;   // (son H reste celui du sample que la voix joue)
+                v.link.own = s.link.own;
+                v.link.otherRate = s.link.otherRate;
+                v.link.shiftMs = s.link.shiftMs;
+                v.link.amount = s.link.amount;
             }
     }
 

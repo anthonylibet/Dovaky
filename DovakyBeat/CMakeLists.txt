@@ -111,6 +111,8 @@ set(SAMPLER_SOURCES
     Source/Sampler/SamplerEngine.cpp
     Source/Sampler/SamplerPitch.cpp
     Source/Sampler/SamplerParts.cpp
+    Source/Sampler/SamplerLink.cpp
+    Source/Sampler/SamplerLinkPanel.cpp
     Source/Sampler/SamplerProcessor.cpp
     Source/Sampler/SamplerEditor.cpp)
 

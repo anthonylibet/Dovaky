@@ -292,6 +292,7 @@ namespace dovaky::sampler
         // Le temps entendu est compte a la frequence du sample : 1 echantillon entendu = 1 / rate seconde.
         Engine::configure (voice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
         s.ampMix = s.pitchMix = 1.0f;
+        s.link = {};   // la ligne des points, sans ce que le lien y ajoute
         Engine::configure (drawnVoice, s.rootNote, 1.0f, sample, s, processor.getBpm(), sample->sampleRate);
     }
 
@@ -318,24 +319,25 @@ namespace dovaky::sampler
         g.timeScale = pointTimeScale();
         g.increment = voice.increment;
         g.start = voice.shape.start;
-        if (voice.pitchMoves && ! pitchView)
+        if ((voice.pitchMoves || voice.link.followsPitch()) && ! pitchView)
         {
             // Vue Amp : la forme d'onde comme on l'entend (l'enveloppe de hauteur la lit plus vite / plus lentement).
             // La vue Pitch, elle, garde un axe de temps fixe : monter un point ne fait pas glisser les autres.
             // Temps "a vitesse normale" sous l'enveloppe de hauteur (somme des vitesses), jusqu'a la fin du sample
             const double needed = juce::jmax (1.0, (frames - g.start) / g.increment);
             const auto& env = voice.pitch;
-            const double envEnd = env.hasLoop() ? 1.0e18 : juce::jmax (1.0, env.endMs() * voice.samplesPerMs);
+            const double envEnd = env.hasLoop() ? 1.0e18 : juce::jmax (1.0, env.endMs() * voice.samplesPerMs,
+                                                                          voice.link.followsPitch() ? voice.link.endMs() * voice.outputPerMs : 0.0);
             const double horizon = juce::jmin (envEnd, needed * 16.0 + 1.0);   // -48 st : 16 fois plus lent
             constexpr int maxSteps = 4096;
             const double step = juce::jmax (juce::jmax (1.0, g.rate * 0.0005), horizon / maxSteps);
-            auto speed = [&] (double at) { return std::exp2 ((double) voice.pitchSemitones (at) / 12.0); };
+            auto speed = [&] (double at, double posAt) { return std::exp2 ((double) voice.pitchSemitones (at, posAt) / 12.0); };
             g.warp.reserve ((size_t) maxSteps + 2);
             g.warp.push_back (0.0);
-            double heard = 0.0, w = 0.0, a = speed (0.0);
+            double heard = 0.0, w = 0.0, a = speed (0.0, g.start);
             while (heard < horizon && w < needed && (int) g.warp.size() <= maxSteps)
             {
-                const double b = speed (heard + step);
+                const double b = speed (heard + step, g.start + (w + a * step) * g.increment);
                 w += 0.5 * (a + b) * step;
                 heard += step;
                 a = b;
@@ -403,10 +405,12 @@ namespace dovaky::sampler
             for (auto& p : points)
                 if (p.note >= 0.0f)
                 {
-                    const float heard = p.note + s.transpose + (p.position >= g.start ? voice.pitchSemitones (g.heardForSource (p.position)) : 0.0f);
+                    const float heard = p.note + s.transpose + (p.position >= g.start ? voice.pitchSemitones (g.heardForSource (p.position), p.position) : 0.0f);
                     low = jmin (low, p.note, heard);
                     high = jmax (high, p.note, heard);
                 }
+            if (voice.link.followsPitch())
+                high = jmax (high, g.basePitch + voice.pitchSemitones (0.0, g.start));
             const float centre = (low + high) * 0.5f, half = jmax (10.0f, (high - low) * 0.5f + 2.0f);
             notes = { true, false, centre - half, centre + half, lo, hi };
         }
@@ -454,6 +458,8 @@ namespace dovaky::sampler
         }
         frame.soundStart = g.start;
         frame.follow = follow;
+        if (std::exchange (followedPitch, voice.link.followsPitch()) != voice.link.followsPitch() && ! notes.scrolled)
+            notes.valid = false;   // la descente de l'autre s'ajoute (ou part) : toute la courbe a l'ecran
     }
 
     Range<double> EnvelopeView::scrollRange (const Geometry& g) const
@@ -507,7 +513,31 @@ namespace dovaky::sampler
                 return 0.0f;
             v *= fadeCurveGain (source.releaseCurve, (float) ((length - done) / length));
         }
-        return v;
+        return drawn ? v : v * relayGain (g, heard);
+    }
+
+    float EnvelopeView::relayGain (const Geometry& g, double heard) const
+    {
+        const auto& host = linkHost();
+        if (! host.isRelayOn() || host.linkParam (ids::linkLow) || (owner != nullptr ? ! host.linkParam (ids::linkTail) : processor.getEditLayer() != 0))
+            return 1.0f;
+        const float up = LinkDuck::rise (heard / g.rate * 1000.0 + processor.heardOffsetMs (processor.getEditLayer()), host.linkValue (ids::linkAt),
+                                         host.linkValue (ids::linkFade));
+        return owner != nullptr ? 1.0f - up : up;
+    }
+
+    LinkSound::Ptr EnvelopeView::linkedWave() const
+    {
+        if (owner != nullptr)
+            return owner->getOwnSound (true);
+        return processor.isLinked() && processor.getEditLayer() == 0 ? processor.getLinkSound() : nullptr;
+    }
+
+    bool EnvelopeView::hasOtherWave() const
+    {
+        if (owner != nullptr || processor.isLinked())
+            return linkedWave() != nullptr;
+        return processor.getLayerPlayedSample (1 - processor.getEditLayer()) != nullptr;
     }
 
     float EnvelopeView::yForValue (const Geometry& g, float value) const
@@ -534,6 +564,7 @@ namespace dovaky::sampler
             case Kind::releaseCurve: return ! pitchView && g.releaseStart >= 0.0;
             case Kind::attackCurve:  return ! pitchView && shownEnvelope().hasAttack();
             case Kind::point:        return h.index >= 0 && h.index < shownEnvelope().count;
+            case Kind::handoff:      return ! pitchView && linkHost().isRelayOn() && linkedWave() != nullptr;
             case Kind::none:
             default:                 return false;
         }
@@ -561,6 +592,9 @@ namespace dovaky::sampler
             }
             case Kind::releaseCurve: return onCurve (0.5 * (g.releaseStart + g.releaseEnd));
             case Kind::attackCurve:  return onCurve (0.5 * g.heardForMs (shownEnvelope()[0].ms));
+            case Kind::handoff:
+                return { g.xForHeard ((linkHost().linkValue (ids::linkAt) - processor.heardOffsetMs (processor.getEditLayer())) * 0.001 * g.rate),
+                         g.area.getY() + 9.0f };
             case Kind::none:
             default:                 return {};
         }
@@ -594,6 +628,9 @@ namespace dovaky::sampler
             consider (handle (Kind::end));
         if (best.kind != Kind::none)
             return best;
+        if (isAvailable (g, handle (Kind::handoff)) && std::abs (handlePosition (g, handle (Kind::handoff)).x - p.x) <= lineGrab
+            && g.area.expanded (0.0f, 6.0f).contains (p))
+            return handle (Kind::handoff);
         for (auto k : { Kind::start, Kind::end })
             if ((k != Kind::end || ! gateMode) && std::abs (handlePosition (g, handle (k)).x - p.x) <= lineGrab
                 && g.area.expanded (0.0f, 6.0f).contains (p))
@@ -618,6 +655,7 @@ namespace dovaky::sampler
                 return "Length " + (choice == freeLengthChoice ? msText (param (ids::lengthMs)) : String::fromUTF8 (lengthChoiceName (choice)))
                        + fr ("   (Shift: note values)");
             }
+            case Kind::handoff:      return "Handoff " + msText (linkHost().linkValue (ids::linkAt));
             case Kind::release:      return "Release " + msText (param (ids::release));
             case Kind::point:
             {
@@ -721,6 +759,10 @@ namespace dovaky::sampler
                 }
                 break;
             }
+            case Kind::handoff:
+                if (auto* param = linkHost().apvts.getParameter (ids::linkAt))
+                    param->setValueNotifyingHost (param->convertTo0to1 ((float) (heard / g.rate * 1000.0) + processor.heardOffsetMs (processor.getEditLayer())));
+                break;
             case Kind::release:
                 setParam (ids::release, juce::jmax (1.0f, toMs ((heard - g.releaseStart) / follow)));
                 break;
@@ -853,7 +895,7 @@ namespace dovaky::sampler
 
     float EnvelopeView::lineValueAt (const Geometry& g, double heard) const
     {
-        return pitchView ? drawnVoice.pitchSemitones (juce::jmax (0.0, heard)) : envelopeAt (g, heard, true);
+        return pitchView ? drawnVoice.pitchSemitones (juce::jmax (0.0, heard), 0.0) : envelopeAt (g, heard, true);
     }
 
     std::optional<EnvelopeView::CurveSpot> EnvelopeView::curveSpotAt (Point<float> p, bool grid) const
@@ -1225,6 +1267,8 @@ namespace dovaky::sampler
         for (auto* id : lineParams)
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->beginChangeGesture();
+        if (dragging.kind == Kind::handoff)
+            linkHost().apvts.getParameter (ids::linkAt)->beginChangeGesture();
         dragText = describe (dragging);
         repaint();
     }
@@ -1274,6 +1318,8 @@ namespace dovaky::sampler
         for (auto* id : lineParams)
             if (auto* p = processor.apvts.getParameter (processor.pid (id)))
                 p->endChangeGesture();
+        if (dragging.kind == Kind::handoff)
+            linkHost().apvts.getParameter (ids::linkAt)->endChangeGesture();
         // Un simple clic sur un point (sans le tirer) : Hard <-> Smooth. Le double-clic, lui, l'enleve.
         if (dragging.kind == Kind::point && ! pointJustAdded && ! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
             togglePointType (dragging.index);
@@ -1358,8 +1404,8 @@ namespace dovaky::sampler
 
     SamplerProcessor::WaveSource EnvelopeView::shownWave() const
     {
-        const auto w = processor.getWaveSource();
-        if (w == SamplerProcessor::WaveSource::otherLayer && processor.getLayerPlayedSample (1 - processor.getEditLayer()) == nullptr)
+        const auto w = linkHost().getWaveSource();
+        if (w == SamplerProcessor::WaveSource::otherLayer && ! hasOtherWave())
             return SamplerProcessor::WaveSource::own;
         return w;
     }
@@ -1472,6 +1518,8 @@ namespace dovaky::sampler
         repaint();
     }
 
+    static const std::vector<float> noWave;
+
     bool EnvelopeView::alignPhase()
     {
         if (listening)
@@ -1512,7 +1560,13 @@ namespace dovaky::sampler
         // L'autre son, joue a son Offset, en temps "compense" (0 : la note), de -maxLag a length + maxLag
         const int other = 1 - processor.getEditLayer();
         std::vector<float> reference ((size_t) (in.length + 2 * in.maxLag), 0.0f);
-        const auto& wave = renderedLayer (other, in.geometry, in.length + 2.0 * in.maxLag);
+        if (const auto linkedSound = linkedWave())
+        {
+            // L'autre sampler : son son est deja en temps de sa note
+            for (int t = -in.maxLag; t < in.length + in.maxLag; ++t)
+                reference[(size_t) (t + in.maxLag)] = LinkSound::valueAt (linkedSound->wave, t * linkedSound->rate / in.rate + linkedSound->pre);
+        }
+        const auto& wave = linkedWave() != nullptr ? noWave : renderedLayer (other, in.geometry, in.length + 2.0 * in.maxLag);
         const int shift = (int) std::round (processor.heardOffsetMs (other) * 0.001 * in.rate);
         for (int t = -in.maxLag; t < in.length + in.maxLag; ++t)
             if (const int k = t - shift; k >= 0 && k < (int) wave.size())
@@ -1625,6 +1679,7 @@ namespace dovaky::sampler
         const bool sidechain = shownWave() == SamplerProcessor::WaveSource::sidechain;
         const float* wave = nullptr;
         size_t count = 0;
+        LinkSound::Ptr held;   // le son de l'autre sampler, le temps du dessin
         double perHeard = 1.0;   // valeurs par echantillon entendu
         // Le son edite joue a son Offset apres la note : son temps h correspond au temps h + Offset de la reference
         double shift = processor.heardOffsetMs (processor.getEditLayer()) * 0.001 * geo.rate;
@@ -1658,6 +1713,28 @@ namespace dovaky::sampler
             fullScale = 1.0f;   // a son vrai niveau : un changement de volume se voit
             perHeard = shownTake.rate / jmax (1.0, geo.rate);
             colour = colours::text;
+        }
+        else if (const auto linkedSound = linkedWave())
+        {
+            held = linkedSound;
+            const auto pre = (size_t) held->pre;
+            if (held->wave.size() <= pre)
+                return;
+            wave = held->wave.data() + pre;
+            count = held->wave.size() - pre;
+            if (const auto& host = linkHost(); owner == nullptr && host.isRelayOn() && host.linkParam (ids::linkTail) && ! host.linkParam (ids::linkLow))
+            {
+                // Le relais : l'autre s'efface quand ce son-ci arrive
+                cutWave.assign (wave, wave + count);
+                const double ms = held->rate * 0.001, at = host.linkValue (ids::linkAt) * ms, fade = host.linkValue (ids::linkFade) * ms;
+                for (size_t i = (size_t) jmax (0.0, at - fade); i < count; ++i)
+                    cutWave[i] *= 1.0f - LinkDuck::rise ((double) i, at, fade);
+                wave = cutWave.data();
+            }
+            const auto range = FloatVectorOperations::findMinAndMax (wave, (int) count);
+            peak = jmax (range.getEnd(), -range.getStart());
+            perHeard = held->rate / jmax (1.0, geo.rate);
+            colour = processor.getColour().interpolatedWith (Colours::white, 0.35f);
         }
         else
         {
@@ -1719,7 +1796,7 @@ namespace dovaky::sampler
 
     const std::vector<float>& EnvelopeView::filteredWave (const Geometry& geo) const
     {
-        auto sample = processor.getPlayedSample();
+        auto sample = processor.getShownSample();
         if (sample == nullptr)
             sample = processor.getSample();
         std::vector<double> key { geo.rate, geo.start, geo.increment, geo.warpLength, geo.tailSpeed };
@@ -1974,12 +2051,12 @@ namespace dovaky::sampler
             fileOpen = true;
 
             const double h = geo.heardForSource (p.position);
-            if (p.position < geo.start || envelopeAt (geo, h) < 0.02f)
+            if (p.position < geo.start || envelopeAt (geo, h, true) < 0.02f)
             {
                 heardOpen = false;
                 continue;
             }
-            const float yHeard = geo.yForNote (p.note + s.transpose + voice.pitchSemitones (h));
+            const float yHeard = geo.yForNote (p.note + s.transpose + voice.pitchSemitones (h, p.position));
             if (heardOpen) heard.lineTo (x, yHeard); else heard.startNewSubPath (x, yHeard);
             heardOpen = true;
         }
@@ -1994,12 +2071,12 @@ namespace dovaky::sampler
         auto envelopePath = [&] (const Voice& v)
         {
             Path path;
-            path.startNewSubPath (startX, geo.yForNote (geo.basePitch + v.pitchSemitones (jmax (0.0, geo.heardAt (startX)))));
+            path.startNewSubPath (startX, geo.yForNote (geo.basePitch + v.pitchSemitones (jmax (0.0, geo.heardAt (startX)), geo.sourceAt (startX))));
             for (float x = startX + 1.0f; x <= area.getRight(); x += 1.0f)
-                path.lineTo (x, geo.yForNote (geo.basePitch + v.pitchSemitones (jmax (0.0, geo.heardAt (x)))));
+                path.lineTo (x, geo.yForNote (geo.basePitch + v.pitchSemitones (jmax (0.0, geo.heardAt (x)), geo.sourceAt (x))));
             return path;
         };
-        if (std::abs (s.pitchMix - 1.0f) > 1.0e-4f)
+        if (std::abs (s.pitchMix - 1.0f) > 1.0e-4f || voice.link.followsPitch())
         {
             g.setColour (colours::text.withAlpha (0.4f));
             g.strokePath (envelopePath (voice), PathStrokeType (1.4f, PathStrokeType::curved, PathStrokeType::rounded));
@@ -2067,7 +2144,7 @@ namespace dovaky::sampler
             return std::nullopt;
         const auto middle = last.begin() + (std::ptrdiff_t) (last.size() / 2);
         std::nth_element (last.begin(), middle, last.end());
-        return EndNote { *middle + (heard ? s.transpose + voice.pitchSemitones (geo.heardForSource (position)) : 0.0f), position };
+        return EndNote { *middle + (heard ? s.transpose + voice.pitchSemitones (geo.heardForSource (position), position) : 0.0f), position };
     }
 
     String EnvelopeView::noteText (float note)
@@ -2259,7 +2336,7 @@ namespace dovaky::sampler
                 {
                     // Le son joue : avec les reglages des parties tonale / bruit ; par-dessus, en contour, l'autre son
                     // ou le sidechain si on l'a demande
-                    const auto played = processor.getPlayedSample();
+                    const auto played = processor.getShownSample();
                     paintWave (g, geo, played != nullptr ? *played : *sample, scale);
                     if (shownWave() != SamplerProcessor::WaveSource::own)
                         paintOtherWave (g, geo, scale);
@@ -2293,7 +2370,7 @@ namespace dovaky::sampler
                             curve.lineTo (x, geo.yFor (envelopeAt (geo, geo.heardAt (x), drawn)));
                         return curve;
                     };
-                    const bool mixed = std::abs (processor.currentSettings().ampMix - 1.0f) > 1.0e-4f;
+                    const bool mixed = std::abs (processor.currentSettings().ampMix - 1.0f) > 1.0e-4f || relayGain (geo, 0.0) < 1.0f || relayGain (geo, 1.0e9) < 1.0f;
                     const auto heardCurve = curveFor (false);
                     Path fill (heardCurve);
                     fill.lineTo (area.getRight(), area.getBottom());
@@ -2361,6 +2438,8 @@ namespace dovaky::sampler
                 g.fillRoundedRectangle (grip, 3.0f);
             };
             vline (Kind::start, accent, false);
+            if (isAvailable (geo, handle (Kind::handoff)))
+                vline (Kind::handoff, colours::text, false);   // le relais entre les deux samplers
             if (! gateMode || pitchView)
                 vline (Kind::end, geo.hasLength ? colours::text : colours::textDim, ! geo.hasLength);
 
@@ -2499,8 +2578,8 @@ namespace dovaky::sampler
 
     // ---------------------------------------------------------------- editeur
 
-    SamplerEditor::SamplerEditor (SamplerProcessor& p)
-        : AudioProcessorEditor (p), processor (p), envelope (p),
+    SamplerEditor::SamplerEditor (SamplerProcessor& p, SamplerProcessor* linkOwner)
+        : AudioProcessorEditor (p), processor (p), owner (linkOwner), envelope (p),
           keyboard (p.keyboard, MidiKeyboardComponent::horizontalKeyboard)
     {
         setLookAndFeel (&look);
@@ -2516,12 +2595,11 @@ namespace dovaky::sampler
         addAndMakeVisible (position);
 
         // Choix du son : comme une piste de Dovaky Beat
-        for (int c = 0; c < numCategories; ++c)
-            if (isLaneCategory (c) && ! isLoopOnlyCategory (c))
-                category.addItem (String::fromUTF8 (categoryInfo (c).label), c + 1);
+        fillCategoryMenu();
         category.setTooltip ("Sound type");
         category.setColour (ComboBox::backgroundColourId, colours::background);
-        category.onChange = [this] { processor.setCategory (category.getSelectedId() - 1); };
+        category.onOpen = [this] { fillCategoryMenu(); };
+        category.onChange = [this] { chooseCategory (category.getSelectedId()); };
         addAndMakeVisible (category);
 
         style.onOpen = [this] { openStylePicker(); };
@@ -2530,7 +2608,19 @@ namespace dovaky::sampler
         prev.onClick = [this] { processor.stepSample (-1); };
         next.onClick = [this] { processor.stepSample (+1); };
         dice.onClick = [this] { processor.randomSample(); };
-        play.onClick = [this] { processor.previewNote (processor.currentSettings().rootNote); };
+        play.onClick = [this]
+        {
+            // Relie : les deux ensemble, comme deux layers (sauf si A est en solo)
+            if (auto* other = processor.linkedSampler(); other != nullptr && processor.apvts.getRawParameterValue (ids::solo)->load() < 0.5f)
+            {
+                other->previewNote (other->shownNote());
+                processor.previewNote (processor.shownNote());
+            }
+            else
+            {
+                processor.previewNote (processor.currentSettings().rootNote);
+            }
+        };
         samePack.setClickingTogglesState (true);
         samePack.onClick = [this] { processor.setSamePack (samePack.getToggleState()); };
         similar.setClickingTogglesState (true);
@@ -2596,7 +2686,7 @@ namespace dovaky::sampler
             b.setColour (TextButton::textColourOnId, Colours::black);
             b.onClick = [this, source]
             {
-                processor.setWaveSource (envelope.shownWave() == source ? SamplerProcessor::WaveSource::own : source);
+                linkHost().setWaveSource (envelope.shownWave() == source ? SamplerProcessor::WaveSource::own : source);
                 refreshControls();
                 envelope.repaint();
             };
@@ -2623,11 +2713,11 @@ namespace dovaky::sampler
         alignLed.setTooltip (fr ("Offset + Phase on / off: hear the sound with and without them (Align's setting is kept)"));
         alignLed.onClick = [this]
         {
-            if (auto* p = processor.apvts.getParameter (processor.pid (ids::alignBypass)))
+            if (auto* param = processor.apvts.getParameter (processor.pid (ids::alignBypass)))
             {
-                p->beginChangeGesture();
-                p->setValueNotifyingHost (p->getValue() > 0.5f ? 0.0f : 1.0f);
-                p->endChangeGesture();
+                param->beginChangeGesture();
+                param->setValueNotifyingHost (param->getValue() > 0.5f ? 0.0f : 1.0f);
+                param->endChangeGesture();
             }
             processor.updateParts();
             processor.updateLatency();
@@ -2796,23 +2886,67 @@ namespace dovaky::sampler
         keyboard.setScrollButtonsVisible (false);
         addAndMakeVisible (keyboard);
 
+        // Lien avec un autre sampler : un onglet de plus, sa diode allume ou coupe tout le lien
+        linkTabButton.setTooltip ("Fits sound A to the linked Dovaky Sampler: phase, handoff, pitch");
+        linkTabButton.setColour (TextButton::buttonColourId, Colours::transparentBlack);
+        linkTabButton.setColour (TextButton::buttonOnColourId, Colours::transparentBlack);
+        linkTabButton.setColour (TextButton::textColourOffId, colours::textDim);
+        linkTabButton.setColour (TextButton::textColourOnId, colours::text);
+        linkTabButton.setWantsKeyboardFocus (false);
+        linkTabButton.onClick = [this]
+        {
+            linkHost().setLinkTabShown (true);
+            resized();
+            refreshControls();
+            repaint();
+        };
+        addChildComponent (linkTabButton);
+        linkLed.setTooltip ("Link on / off: hear sound A with and without it (the settings are kept)");
+        linkLed.onClick = [this]
+        {
+            auto* param = linkHost().apvts.getParameter (ids::linkOn);
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (param->getValue() > 0.5f ? 0.0f : 1.0f);
+            param->endChangeGesture();
+            linkHost().updateLink();
+            refreshControls();
+        };
+        addChildComponent (linkLed);
+        envelope.setOwner (owner);
+        LinkHub::get().addListener (this);
+        if (owner == nullptr)
+            tooltips = std::make_unique<TooltipWindow> (this, 600);
+        shownLayer = processor.getEditLayer();
+
         processor.addChangeListener (this);
         // Un sampler tout neuf : un son tire au hasard, comme une piste de Dovaky Beat
-        if (processor.getSample() == nullptr && processor.getSampleFile() == File())
+        if (owner == nullptr && processor.getSample() == nullptr && processor.getSampleFile() == File())
             processor.randomSample();
-        envelope.onLargeClicked = [this] { setLarge (! processor.isLargeCurve()); };
-        shownLarge = processor.isLargeCurve();
+        envelope.onLargeClicked = [this]
+        {
+            // (montre dans un autre editeur : c'est lui qui s'agrandit)
+            auto* top = owner != nullptr ? findParentComponentOfClass<SamplerEditor>() : this;
+            if (top != nullptr)
+                top->setLarge (! isLarge());
+        };
+        shownLarge = isLarge();
         envelope.setLarge (shownLarge);
-        const auto size = wantedSize();
-        setSize (size.x, size.y);
+        if (owner == nullptr)
+        {
+            const auto size = wantedSize();
+            setSize (size.x, size.y);
+        }
         applyColour();
         refreshBrowser();
         refreshControls();
+        updateLinkedEditor();
         startTimerHz (30);
     }
 
     SamplerEditor::~SamplerEditor()
     {
+        LinkHub::get().removeListener (this);
+        linkedEditor = nullptr;
         processor.removeChangeListener (this);
         stopTimer();
         setLookAndFeel (nullptr);
@@ -2859,9 +2993,111 @@ namespace dovaky::sampler
         });
     }
 
+    void SamplerEditor::fillCategoryMenu()
+    {
+        const int selected = category.getSelectedId();
+        const auto text = category.getText();
+        category.clear (dontSendNotification);
+        menuSamplers.clear();
+        if (owner == nullptr && processor.getEditLayer() == 1)
+            if (const auto others = LinkHub::get().others (&processor); ! others.isEmpty())
+            {
+                category.addSectionHeading ("IN THIS SET");
+                for (auto* other : others)
+                {
+                    category.addItem (other->nameInSet(), firstSamplerId + menuSamplers.size());
+                    menuSamplers.add (other->getUid());
+                }
+                category.addSeparator();
+            }
+        for (int c = 0; c < numCategories; ++c)
+            if (isLaneCategory (c) && ! isLoopOnlyCategory (c))
+                category.addItem (String::fromUTF8 (categoryInfo (c).label), c + 1);
+        if (showsLinked())
+        {
+            int id = 0;
+            if (const auto* other = processor.linkedSampler())
+                id = firstSamplerId + menuSamplers.indexOf (other->getUid());
+            category.setSelectedId (id, dontSendNotification);
+            category.setText (processor.getLinkName(), dontSendNotification);
+        }
+        else if (selected > 0 && selected < firstSamplerId)
+        {
+            category.setSelectedId (selected, dontSendNotification);
+        }
+        else
+        {
+            category.setText (text, dontSendNotification);
+        }
+    }
+
+    void SamplerEditor::chooseCategory (int id)
+    {
+        if (id >= firstSamplerId)
+        {
+            if (auto* other = LinkHub::get().find (menuSamplers[id - firstSamplerId], &processor); other != nullptr && other != processor.linkedSampler())
+                processor.linkTo (other);
+        }
+        else if (id > 0)
+        {
+            const bool wasLinked = processor.isLinked() && processor.getEditLayer() == 1;
+            if (wasLinked)
+                processor.unlink();
+            processor.setCategory (id - 1);
+            if (wasLinked && ! processor.hasLayerSound (1))
+                processor.randomSample();
+        }
+        updateLinkedEditor();
+        refreshBrowser();
+        refreshControls();
+    }
+
+    void SamplerEditor::samplerGone (SamplerProcessor& gone)
+    {
+        if (linkedEditor != nullptr && &linkedEditor->processor == &gone)
+        {
+            linkedEditor = nullptr;
+            repaint();
+        }
+    }
+
+    void SamplerEditor::updateLinkedEditor()
+    {
+        auto* other = showsLinked() ? processor.linkedSampler() : nullptr;
+        // L'autre montre lui-meme un sampler relie : ses reglages a lui sont derriere son bouton A
+        if (other != nullptr && other->isLinked() && other->getEditLayer() == 1)
+            other = nullptr;
+        if ((linkedEditor != nullptr ? &linkedEditor->processor : nullptr) != other)
+        {
+            linkedEditor = nullptr;
+            if (other != nullptr)
+            {
+                linkedEditor = std::make_unique<SamplerEditor> (*other, &processor);
+                addAndMakeVisible (*linkedEditor);
+            }
+            resized();
+            repaint();
+        }
+        if (shownLinked != linkHost().isLinked())
+        {
+            shownLinked = linkHost().isLinked();
+            resized();
+            refreshControls();
+            repaint();
+        }
+    }
+
     void SamplerEditor::switchLayer (int layer)
     {
         processor.setEditLayer (layer);
+        attachKnobs();
+        updateLinkedEditor();
+        resized();
+    }
+
+    void SamplerEditor::attachKnobs()
+    {
+        shownLayer = processor.getEditLayer();
         for (auto& [id, k] : knobs)
         {
             k.attachment.reset();
@@ -2975,6 +3211,21 @@ namespace dovaky::sampler
         if (processor.getColour() != shownColour)
             applyColour();
 
+        if (owner != nullptr)
+        {
+            envelope.refreshButtons();
+            envelope.repaint();
+            return;   // le choix du son est chez lui
+        }
+        if (showsLinked())
+        {
+            fillCategoryMenu();
+            category.setTooltip ("The Dovaky Sampler linked to sound A: its settings are below, a change here changes it there");
+            soundName.setText ({}, dontSendNotification);   // deja dans le selecteur
+            soundName.setTooltip ({});
+            return;
+        }
+        category.setTooltip ("Sound type");
         category.setSelectedId (processor.getCategory() + 1, dontSendNotification);
         recent.setSelectedId (processor.getRecentChoice() + 1, dontSendNotification);
 
@@ -3057,7 +3308,7 @@ namespace dovaky::sampler
             // Le bouton du layer porte le nom de l'autre son : « B » en editant A, « A » en editant B
             const auto shown = envelope.shownWave();
             const int edited = processor.getEditLayer();
-            waveLayer.setButtonText (edited == 0 ? "B" : "A");
+            waveLayer.setButtonText (owner == nullptr && edited == 0 ? "B" : "A");
             alignButton.setEnabled (processor.getLayerPlayedSample (edited) != nullptr);
             // Align : "Listen" pendant l'ecoute du sidechain ; son message en info-bulle
             const bool listening = envelope.isListening();
@@ -3072,7 +3323,7 @@ namespace dovaky::sampler
                 knob (id).slider.setAlpha (bypassed ? 0.45f : 1.0f);
             waveLayer.setToggleState (shown == SamplerProcessor::WaveSource::otherLayer, dontSendNotification);
             waveSidechain.setToggleState (shown == SamplerProcessor::WaveSource::sidechain, dontSendNotification);
-            waveLayer.setEnabled (processor.getLayerPlayedSample (1 - edited) != nullptr);
+            waveLayer.setEnabled (envelope.hasOtherWave());
         }
         oneShot.setToggleState (! s.gate, dontSendNotification);
         gate.setToggleState (s.gate, dontSendNotification);
@@ -3104,7 +3355,7 @@ namespace dovaky::sampler
         layerA.setToggleState (edited == 0, dontSendNotification);
         layerB.setToggleState (edited == 1, dontSendNotification);
         layerOn.setToggleState (processor.isLayerOn(), dontSendNotification);
-        layerB.setAlpha (processor.isLayerOn() || edited == 1 ? 1.0f : 0.6f);
+        layerB.setAlpha (processor.isLayerOn() || processor.isLinked() || edited == 1 ? 1.0f : 0.6f);
         for (int l = 0; l < numLayers; ++l)
         {
             const bool plays = l == 0 || processor.isLayerOn();
@@ -3127,19 +3378,35 @@ namespace dovaky::sampler
         // Onglets : l'affiche en clair ; diodes : coupee, allumee au neutre (anneau), allumee et utilisee (pleine)
         const int shown = processor.getShownSection();
         for (int i = 0; i < (int) sectionTabs.size(); ++i)
-            sectionTabs[(size_t) i].setToggleState (shown == i, dontSendNotification);
+            sectionTabs[(size_t) i].setToggleState (shown == i && ! showsLinkTab(), dontSendNotification);
+        linkTabButton.setToggleState (showsLinkTab(), dontSendNotification);
+        const bool linkIsOn = linkHost().linkParam (ids::linkOn);
+        linkLed.setLed (linkIsOn, linkIsOn, processor.getColour());
+        if (linkPanel != nullptr)
+            linkPanel->refresh();
         const auto colour = processor.getColour();
         sectionLeds[0].setLed (filterOn, filterOn && (raw (ids::hpf) > Settings::minFilterHz * 1.001f || raw (ids::lpf) < Settings::maxFilterHz * 0.999f), colour);
         sectionLeds[1].setLed (noiseOn, noiseOn && raw (ids::noise) > 0.0f, colour);
         sectionLeds[2].setLed (parts.on, parts.on, colour);
-        undoButton.setEnabled (processor.canUndo());
-        redoButton.setEnabled (processor.canRedo());
+        undoButton.setEnabled (processor.canUndo() || (linkedEditor != nullptr && linkedEditor->processor.canUndo()));
+        redoButton.setEnabled (processor.canRedo() || (linkedEditor != nullptr && linkedEditor->processor.canRedo()));
     }
 
     void SamplerEditor::timerCallback()
     {
-        if (processor.isLargeCurve() != shownLarge)
+        if (owner == nullptr && processor.isLargeCurve() != shownLarge)
             setLarge (processor.isLargeCurve());
+        if (processor.getEditLayer() != shownLayer)
+        {
+            attachKnobs();   // change ailleurs : dans l'editeur d'un sampler relie, ou par un projet charge
+            resized();
+        }
+        updateLinkedEditor();
+        if (showsLinked())
+        {
+            refreshControls();
+            return;   // tout le reste est dans l'editeur de l'autre
+        }
         const bool wasListening = envelope.isListening();
         envelope.listenTick();
         envelope.updateFitButton();
@@ -3154,7 +3421,20 @@ namespace dovaky::sampler
         g.fillAll (colours::background);
         const auto colour = processor.getColour();
         g.setColour (colour);
-        g.fillRect (0, 0, getWidth(), 3);
+        if (owner == nullptr)
+            g.fillRect (0, 0, getWidth(), 3);
+        if (showsLinked())
+        {
+            if (linkedEditor == nullptr)
+            {
+                g.setColour (colours::textDim);
+                g.setFont (FontOptions (14.0f));
+                g.drawText (processor.linkedSampler() != nullptr ? "This sampler is showing its own linked sampler: click A in its window to edit it here"
+                                                                 : "This sampler is no longer in the set: sound A still follows its last sound",
+                            getLocalBounds(), Justification::centred);
+            }
+            return;
+        }
 
         g.setColour (colours::panel);
         for (auto& block : { curveBlock, tabsBlock, playBlock })
@@ -3173,8 +3453,8 @@ namespace dovaky::sampler
             g.fillRoundedRectangle (track.toFloat(), 7.0f);
         g.fillRoundedRectangle (waveTrack.toFloat(), 7.0f);
 
-        if (processor.isLargeCurve())
-            return;   // ni onglets ni jeu
+        if (isLarge() || showsLinkTab())
+            return;   // ni onglets ni jeu, ou l'onglet LINK (qui se dessine)
         const int shown = processor.getShownSection();
         if (shown == SamplerProcessor::filterSection)
         {
@@ -3254,14 +3534,22 @@ namespace dovaky::sampler
     //==============================================================================
     void SamplerEditor::undo()
     {
+        // On regle les deux samplers ici (l'autre, et le lien) : le dernier geste d'abord
+        if (linkedEditor != nullptr && linkedEditor->processor.undoTurn() > processor.undoTurn())
+            return linkedEditor->undo();
         processor.undo();
+        updateLinkedEditor();   // (le lien lui-meme peut etre annule)
         refreshBrowser();
         refreshControls();
     }
 
     void SamplerEditor::redo()
     {
+        if (linkedEditor != nullptr && linkedEditor->processor.canRedo()
+            && (! processor.canRedo() || linkedEditor->processor.redoTurn() < processor.redoTurn()))
+            return linkedEditor->redo();
         processor.redo();
+        updateLinkedEditor();
         refreshBrowser();
         refreshControls();
     }
@@ -3285,6 +3573,7 @@ namespace dovaky::sampler
     void SamplerEditor::showSection (int section)
     {
         processor.setShownSection (section);
+        linkHost().setLinkTabShown (false);
         resized();
         refreshControls();
         repaint();
@@ -3326,7 +3615,20 @@ namespace dovaky::sampler
     void SamplerEditor::resized()
     {
         using namespace layout;
-        auto r = getLocalBounds().reduced (margin);
+        auto r = getLocalBounds();
+        // La ligne du choix du son : rien a chercher quand B est un autre sampler ; et rien en haut dans son editeur
+        const bool linkedB = showsLinked(), browsing = owner == nullptr && ! linkedB;
+        for (auto* c : std::initializer_list<Component*> { &style, &prev, &next, &dice, &samePack, &similar, &filterButton, &star, &favouritesButton,
+                                                           &recent, &rootOnC, &position })
+            c->setVisible (browsing);
+        for (auto* c : std::initializer_list<Component*> { &category, &play, &soundName, &layerA, &layerB, &volumeA, &muteButtons[0], &soloButtons[0],
+                                                           &undoButton, &redoButton, &settingsButton })
+            c->setVisible (owner == nullptr);
+        for (auto* c : std::initializer_list<Component*> { &volumeB, &muteButtons[1], &soloButtons[1], &layerOn })
+            c->setVisible (owner == nullptr && ! processor.isLinked());
+        if (owner == nullptr)
+        {
+        r = r.reduced (margin);
         r.removeFromTop (3);
 
         // Ligne 1 : sons A / B avec leur volume, son (a glisser), position, annuler / retablir, reglages
@@ -3344,10 +3646,13 @@ namespace dovaky::sampler
         placeMuteSolo (0);
         top.removeFromLeft (6);
         layerB.setBounds (top.removeFromLeft (26).reduced (0, 3));
-        volumeB.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
-        placeMuteSolo (1);
-        top.removeFromLeft (6);
-        layerOn.setBounds (top.removeFromLeft (58).reduced (0, 3));
+        if (! processor.isLinked())
+        {
+            volumeB.setBounds (top.removeFromLeft (30).withSizeKeepingCentre (28, 28));
+            placeMuteSolo (1);
+            top.removeFromLeft (6);
+            layerOn.setBounds (top.removeFromLeft (58).reduced (0, 3));
+        }
         top.removeFromLeft (12);
         settingsButton.setBounds (top.removeFromRight (28).withSizeKeepingCentre (26, 26));
         top.removeFromRight (4);
@@ -3360,7 +3665,11 @@ namespace dovaky::sampler
 
         // Ligne 2 : choix du son, comme une piste de Dovaky Beat
         auto browse = r.removeFromTop (row2);
-        category.setBounds (browse.removeFromLeft (96));
+        category.setBounds (browse.removeFromLeft (linkedB ? 320 : 96));
+        if (linkedB)
+            play.setBounds (browse.withTrimmedLeft (8).removeFromLeft (27).withSizeKeepingCentre (26, 26));
+        else
+        {
         browse.removeFromLeft (6);
         rootOnC.setBounds (browse.removeFromRight (48).reduced (0, 1));
         browse.removeFromRight (6);
@@ -3373,7 +3682,34 @@ namespace dovaky::sampler
             b->setBounds (browse.removeFromRight (27).withSizeKeepingCentre (26, 26));
         browse.removeFromRight (8);
         style.setBounds (browse);
+        }
         r.removeFromTop (gap);
+        }
+        // B est un autre sampler : son editeur, a la place de tout le reste
+        const std::initializer_list<Component*> below { &envelope, &waveLayer, &waveSidechain, &alignButton, &alignLed, &waveLabel };
+        for (auto* c : below)
+            c->setVisible (! linkedB);
+        if (linkedEditor != nullptr)
+            linkedEditor->setBounds (r);
+        if (linkedB)
+        {
+            for (auto& [id, k] : knobs)
+            {
+                k.slider.setVisible (false);
+                k.label.setVisible (false);
+            }
+            for (auto* c : std::initializer_list<Component*> { &oneShot, &gate, &mono, &poly, &preFilter, &postFilter, &tonalSolo, &noiseSolo,
+                                                               &slopeButtons[0], &slopeButtons[1], &keyboard, &linkLed, &linkTabButton })
+                c->setVisible (false);
+            for (auto& b : lengthButtons)
+                b.setVisible (false);
+            for (auto& b : sectionTabs)
+                b.setVisible (false);
+            for (auto& b : sectionLeds)
+                b.setVisible (false);
+            linkPanel = nullptr;
+            return;
+        }
 
         // Bloc de la courbe : la forme d'onde, puis les potards de l'enveloppe affichee (Amp ou Pitch),
         // et a droite (alignes sur le bloc du jeu) Transpose, Fine, Velocity, Volume
@@ -3382,7 +3718,7 @@ namespace dovaky::sampler
             k.slider.setVisible (false);
             k.label.setVisible (false);
         }
-        const bool large = processor.isLargeCurve();
+        const bool large = isLarge();
         const int curveRoom = large ? jmax (curveHeight, r.getHeight() - controls - 8) : curveHeight;
         curveBlock = r.removeFromTop (curveRoom + controls + 8);
         auto block = curveBlock;
@@ -3437,6 +3773,11 @@ namespace dovaky::sampler
             b.setVisible (! large);
         for (auto& b : sectionLeds)
             b.setVisible (! large);
+        const bool linkShown = linkHost().isLinked() && ! large;
+        linkLed.setVisible (linkShown);
+        linkTabButton.setVisible (linkShown);
+        if (! linkShown || ! showsLinkTab())
+            linkPanel = nullptr;
         if (large)
         {
             for (auto* b : { &preFilter, &postFilter, &tonalSolo, &noiseSolo, &slopeButtons[0], &slopeButtons[1] })
@@ -3494,17 +3835,36 @@ namespace dovaky::sampler
             auto& b = sectionTabs[(size_t) i];
             const int textWidth = GlyphArrangement::getStringWidthInt (look.getTextButtonFont (b, 24), b.getButtonText());
             b.setBounds (bar.removeFromLeft (textWidth + 12).reduced (0, 3));
-            if (i == shown)
+            if (i == shown && ! showsLinkTab())
                 selectedTab = { left, bar.getBottom() - 2, b.getRight() - left, 2 };
             bar.removeFromLeft (8);
+        }
+        if (linkShown)
+        {
+            const int left = bar.getX();
+            linkLed.setBounds (bar.removeFromLeft (16).withSizeKeepingCentre (16, 16));
+            linkTabButton.setBounds (bar.removeFromLeft (GlyphArrangement::getStringWidthInt (look.getTextButtonFont (linkTabButton, 24), "LINK") + 12).reduced (0, 3));
+            if (showsLinkTab())
+                selectedTab = { left, bar.getBottom() - 2, linkTabButton.getRight() - left, 2 };
         }
 
         auto content = tabs.reduced (14, 6);
         for (auto* b : { &preFilter, &postFilter, &tonalSolo, &noiseSolo })
             b->setVisible (false);
         for (auto& b : slopeButtons)
-            b.setVisible (shown == SamplerProcessor::filterSection);
-        keyboard.setVisible (shown == SamplerProcessor::keysSection);
+            b.setVisible (shown == SamplerProcessor::filterSection && ! showsLinkTab());
+        keyboard.setVisible (shown == SamplerProcessor::keysSection && ! showsLinkTab());
+        if (showsLinkTab())
+        {
+            if (linkPanel == nullptr)
+            {
+                linkPanel = std::make_unique<LinkPanel> (linkHost());
+                addAndMakeVisible (*linkPanel);
+                linkPanel->sendLookAndFeelChange();   // (les valeurs des potards, comme les autres)
+            }
+            linkPanel->setBounds (content);
+            return;
+        }
         if (shown == SamplerProcessor::filterSection)
         {
             // [icone] Freq Res   [icone] Freq Res   [icone] Key track, repartis sur la largeur

@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "SamplerProcessor.h"
+#include "SamplerLinkPanel.h"
 #include "../Look.h"
 #include "../StylePicker.h"
 #include "../SwatchSelector.h"
@@ -23,7 +24,7 @@ namespace dovaky::sampler
 
         /** Ce qu'on attrape : une ligne (debut, fin), le release, un point de l'enveloppe, ou la ligne du release ou de
             l'attaque (on la tire de haut en bas : sa courbe). */
-        enum class Kind { none, start, end, release, point, releaseCurve, attackCurve };
+        enum class Kind { none, start, end, release, point, releaseCurve, attackCurve, handoff };
         struct Handle
         {
             Kind kind = Kind::none;
@@ -161,6 +162,15 @@ namespace dovaky::sampler
         std::function<void()> onEnvelopeChanged;  // l'enveloppe affichee a change
         /** Ce qui s'ajoute a la forme d'onde du son edite : rien, l'autre son (s'il en a un) ou le sidechain. */
         SamplerProcessor::WaveSource shownWave() const;
+        /** Cette vue montre l'autre son d'un lien : owner est le sampler d'ou on le regle (son son A est l'autre forme d'onde). */
+        void setOwner (SamplerProcessor* p) { owner = p; }
+        /** Le sampler qui porte le lien (et le choix de la forme d'onde ajoutee). */
+        SamplerProcessor& linkHost() const { return owner != nullptr ? *owner : processor; }
+        /** Le son de l'autre cote du lien (nullptr : pas de lien ici). */
+        LinkSound::Ptr linkedWave() const;
+        bool hasOtherWave() const;
+        /** La part de volume que le relais laisse a ce moment (1 : pas de relais). */
+        float relayGain (const Geometry&, double heard) const;
         /** Un son (A ou B) joue par le moteur sur la note racine (echantillons entendus a g.rate, mono ; garde tant
             que ses reglages ne changent pas). */
         const std::vector<float>& renderedLayer (int layer, const Geometry&, double atLeast = 0.0, bool unrotated = false) const;
@@ -239,6 +249,7 @@ namespace dovaky::sampler
         void showMenu (const juce::MouseEvent&);
 
         SamplerProcessor& processor;
+        SamplerProcessor* owner = nullptr;
         mutable Voice voice;                 // la note racine, configuree comme le moteur
         mutable Voice drawnVoice;            // pareil, sans le Mix des enveloppes : la ligne passe par les points
         mutable Peaks peaks;
@@ -258,6 +269,8 @@ namespace dovaky::sampler
             std::vector<float> samples;
         };
         mutable Filtered filtered;
+        mutable bool followedPitch = false;                   // la hauteur suivait celle de l'autre sampler (lien)
+        mutable std::vector<float> cutWave;                   // l'autre son, sa queue coupee par le relais
         mutable SamplerProcessor::SidechainTake shownTake;   // le sidechain affiche, depuis la derniere note
         mutable std::vector<float> shownSidechain;           // ce qu'on dessine : shownTake, puis la suite du precedent
         mutable size_t shownTakeSeen = 0;                    // echantillons de shownTake deja copies dans shownSidechain
@@ -351,13 +364,27 @@ namespace dovaky::sampler
         juce::Rectangle<int> colourTitle, shapeTitle, shapeNote;
     };
 
+    /** Un selecteur dont le menu se refait a chaque ouverture. */
+    struct MenuBox : public juce::ComboBox
+    {
+        std::function<void()> onOpen;
+        void showPopup() override
+        {
+            if (onOpen)
+                onOpen();
+            juce::ComboBox::showPopup();
+        }
+    };
+
     class SamplerEditor : public juce::AudioProcessorEditor,
                           public juce::FileDragAndDropTarget,
+                          private LinkHub::Listener,
                           private juce::Timer,
                           private juce::ChangeListener
     {
     public:
-        explicit SamplerEditor (SamplerProcessor&);
+        /** owner : cet editeur est montre dans celui d'un autre sampler, relie a celui-ci (sans les deux lignes du haut). */
+        explicit SamplerEditor (SamplerProcessor&, SamplerProcessor* owner = nullptr);
         ~SamplerEditor() override;
 
         void paint (juce::Graphics&) override;
@@ -373,6 +400,22 @@ namespace dovaky::sampler
         /** Tout ce qui vient de la bibliotheque (nom, position, styles, boutons) : apres un changement. */
         void refreshBrowser();
         EnvelopeView& getEnvelope() { return envelope; }
+        /** Les reglages de l'autre sampler, quand on edite B relie a lui (sinon nullptr). */
+        SamplerEditor* getLinkedEditor() { return linkedEditor.get(); }
+        /** Le menu Type : en editant B, les autres Dovaky Sampler de la session d'abord. */
+        void fillCategoryMenu();
+        void chooseCategory (int id);
+        /** Tout ce qui est affiche, sans attendre le minuteur. */
+        void refreshAll()
+        {
+            refreshBrowser();
+            refreshControls();
+            if (linkedEditor != nullptr)
+                linkedEditor->refreshAll();
+        }
+        void undo();
+        void redo();
+        void switchLayer (int layer);
         /** La courbe en grand : la fenetre s'agrandit, la courbe prend la place des onglets et du jeu. */
         void setLarge (bool on);
 
@@ -383,7 +426,6 @@ namespace dovaky::sampler
         void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshBrowser(); }
         void addKnob (const char* id, const char* name, const char* tooltip);
         /** Les potards et boutons suivent le son edite (A ou B). */
-        void switchLayer (int layer);
         void setLayerOn (bool on);
         Knob& knob (const char* id) { return knobs[id]; }
         void setChoice (const char* id, int index);
@@ -399,15 +441,34 @@ namespace dovaky::sampler
         void showSection (int section);
         /** Allume / coupe une section (filtre, bruit, parties). */
         void toggleSection (int section);
-        void undo();
-        void redo();
+
+        void samplerGone (SamplerProcessor&) override;
+        /** Montre (ou retire) les reglages de l'autre sampler. */
+        void updateLinkedEditor();
+        /** On edite B, et B est un autre sampler. */
+        bool showsLinked() const { return owner == nullptr && processor.isLinked() && processor.getEditLayer() == 1; }
+        SamplerProcessor& linkHost() const { return owner != nullptr ? *owner : processor; }
+        bool isLarge() const { return linkHost().isLargeCurve(); }
+        bool showsLinkTab() const { return linkHost().isLinked() && linkHost().isLinkTabShown(); }
+        void attachKnobs();
 
         SamplerProcessor& processor;
+        SamplerProcessor* owner = nullptr;
         SamplerLook look;
+        std::unique_ptr<juce::TooltipWindow> tooltips;
+        std::unique_ptr<SamplerEditor> linkedEditor;
+        juce::Array<juce::String> menuSamplers;   // les samplers du menu Type
+        static constexpr int firstSamplerId = 10000;
+        int shownLayer = 0;
+        bool shownLinked = false;                 // lien present au dernier rangement
+        std::unique_ptr<LinkPanel> linkPanel;
+        LedButton linkLed;
+        juce::TextButton linkTabButton { "LINK" };
 
         juce::Label position;   // les messages s'affichent dans l'en-tete de la courbe
         FileDragLabel soundName;
-        juce::ComboBox category, recent;
+        MenuBox category;
+        juce::ComboBox recent;
         StyleBox style;
         IconButton prev { IconButton::Icon::previous, "Previous sound" },
                    next { IconButton::Icon::next, "Next sound" },

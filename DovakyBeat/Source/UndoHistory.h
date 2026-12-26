@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -21,6 +22,8 @@ namespace dovaky
         {
             past.clear();
             future.clear();
+            pastTurns.clear();
+            futureTurns.clear();
             current.reset();
             candidate.reset();
             settle = 0;
@@ -53,6 +56,10 @@ namespace dovaky
         bool canUndo() const { return ! past.empty() || candidate.has_value(); }
         bool canRedo() const { return ! future.empty() && ! candidate.has_value(); }
         size_t undoSteps() const { return past.size(); }
+        /** Tour du pas qu'Annuler (Retablir) reprendrait, compte pour tous les historiques ensemble : deux plugins regles dans
+            la meme fenetre s'annulent dans l'ordre. 0 : rien. */
+        std::uint64_t undoTurn() const { return candidate.has_value() ? ~(std::uint64_t) 0 : pastTurns.empty() ? 0 : pastTurns.back(); }
+        std::uint64_t redoTurn() const { return canRedo() ? futureTurns.back() : 0; }
 
         /** L'etat a remettre (rien : pas d'historique). Un changement pas encore note est d'abord note. */
         std::optional<Snapshot> undo (const Snapshot& now)
@@ -62,6 +69,8 @@ namespace dovaky
             if (past.empty() || ! current.has_value())
                 return {};
             future.push_back (std::move (*current));
+            futureTurns.push_back (pastTurns.back());
+            pastTurns.pop_back();
             current = std::move (past.back());
             past.pop_back();
             candidate.reset();
@@ -80,6 +89,8 @@ namespace dovaky
             if (future.empty() || ! current.has_value())
                 return {};
             past.push_back (std::move (*current));
+            pastTurns.push_back (futureTurns.back());
+            futureTurns.pop_back();
             current = std::move (future.back());
             future.pop_back();
             candidate.reset();
@@ -91,17 +102,31 @@ namespace dovaky
         void commit (const Snapshot& now)
         {
             if (current.has_value())
+            {
                 past.push_back (std::move (*current));
+                pastTurns.push_back (++lastTurn());
+            }
             if (past.size() > maxSteps)
+            {
                 past.erase (past.begin());
+                pastTurns.erase (pastTurns.begin());
+            }
             current = now;
             candidate.reset();
             future.clear();
+            futureTurns.clear();
+        }
+
+        static std::uint64_t& lastTurn()
+        {
+            static std::uint64_t turn = 0;
+            return turn;
         }
 
         static constexpr int settlePolls = 2;
         size_t maxSteps;
         std::vector<Snapshot> past, future;   // le plus recent a la fin
+        std::vector<std::uint64_t> pastTurns, futureTurns;
         std::optional<Snapshot> current, candidate;
         int settle = 0;
     };

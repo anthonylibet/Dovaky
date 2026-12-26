@@ -6700,7 +6700,475 @@ struct SamplerTests : public juce::UnitTest
     }
 };
 
+/** B d'un Dovaky Sampler relie a un autre Dovaky Sampler. */
+struct SamplerLinkTests : public juce::UnitTest
+{
+    SamplerLinkTests() : juce::UnitTest ("Dovaky Sampler : lien") {}
+
+    static void setParam (sampler::SamplerProcessor& p, const char* id, float value) { SamplerTests::setParam (p, id, value); }
+
+    void runTest() override
+    {
+        using namespace sampler;
+        const auto dir = juce::File::createTempFile ("dovaky-link-test");
+        dir.createDirectory();
+
+        // ---- Lien : B est un autre Dovaky Sampler. Un kick (180 -> 50 Hz) et un 808 tenu (55 Hz, la1)
+        struct SongHead : public juce::AudioPlayHead
+        {
+            juce::int64 song = 0;
+            bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo info;
+                info.setBpm (120.0);
+                info.setTimeInSamples (song);
+                info.setPpqPosition ((double) song / 24000.0);
+                info.setIsPlaying (playing);
+                return info;
+            }
+        };
+        const auto kickWav = dir.getChildFile ("Kick_Link.wav"), bassWav = dir.getChildFile ("808_Link.wav");
+        {
+            juce::AudioBuffer<float> kick (1, 24000), bass (1, 96000);
+            double turn = 0.0;
+            for (int i = 0; i < 24000; ++i)
+            {
+                const double t = i / 48000.0;
+                kick.setSample (0, i, 0.8f * (float) (std::exp (-t / 0.16) * std::sin (juce::MathConstants<double>::twoPi * turn)));
+                turn += (50.0 + 130.0 * std::exp (-t / 0.018)) / 48000.0;
+            }
+            for (int i = 0; i < 96000; ++i)
+                bass.setSample (0, i, 0.5f * (float) (std::exp (-i / 90000.0) * std::sin (juce::MathConstants<double>::twoPi * 55.0 * i / 48000.0 + 2.0)));
+            writeWav (kickWav, kick, 48000.0);
+            writeWav (bassWav, bass, 48000.0);
+        }
+        struct Hit { int at; int note; bool kick; int length; };
+        // Joue les deux plugins cote a cote ; les sorties sont remises a l'heure (latence de chacun)
+        auto play = [&] (SamplerProcessor& bass, SamplerProcessor& kick, const std::vector<Hit>& hits, int length, bool kickFirst, int block = 512,
+                         int loopAt = 0, bool playing = true)
+        {
+            SongHead head;
+            head.playing = playing;
+            for (auto* p : { &bass, &kick })
+            {
+                p->setPlayHead (&head);
+                p->setRateAndBufferSizeDetails (48000.0, block);
+                p->prepareToPlay (48000.0, block);
+                p->updateLatency();
+                p->updateLink (true);
+                juce::AudioBuffer<float> b (2, block);
+                juce::MidiBuffer none;
+                p->processBlock (b, none);
+            }
+            const int extra = juce::jmax (bass.getLatencySamples(), kick.getLatencySamples()) + block;
+            std::array<std::vector<float>, 2> out;
+            for (int start = 0; start < length + extra; start += block)
+            {
+                head.song = 480000 + (loopAt > 0 ? start % loopAt : start);
+                for (int k = 0; k < 2; ++k)
+                {
+                    const bool isKick = (k == 0) == kickFirst;
+                    juce::AudioBuffer<float> b (2, block);
+                    juce::MidiBuffer midi;
+                    for (auto& h : hits)
+                        if (h.kick == isKick)
+                        {
+                            if (h.at >= start && h.at < start + block)
+                                midi.addEvent (juce::MidiMessage::noteOn (1, h.note, 1.0f), h.at - start);
+                            if (h.at + h.length >= start && h.at + h.length < start + block)
+                                midi.addEvent (juce::MidiMessage::noteOff (1, h.note), h.at + h.length - start);
+                        }
+                    (isKick ? kick : bass).processBlock (b, midi);
+                    auto& o = out[isKick ? 1 : 0];
+                    o.insert (o.end(), b.getReadPointer (0), b.getReadPointer (0) + block);
+                }
+            }
+            for (int k = 0; k < 2; ++k)
+            {
+                const int late = (k == 0 ? bass : kick).getLatencySamples();
+                out[(size_t) k].erase (out[(size_t) k].begin(), out[(size_t) k].begin() + late);
+                out[(size_t) k].resize ((size_t) length);
+            }
+            bass.setPlayHead (nullptr);
+            kick.setPlayHead (nullptr);
+            return out;
+        };
+        // Accord de deux sons entre deux instants (1 : en phase, -1 : ils s'annulent)
+        auto inPhase = [] (const std::vector<float>& a, const std::vector<float>& b, int from, int to)
+        {
+            double ab = 0.0, aa = 1.0e-12, bb = 1.0e-12;
+            for (int i = from; i < to; ++i)
+            {
+                ab += a[(size_t) i] * b[(size_t) i];
+                aa += a[(size_t) i] * a[(size_t) i];
+                bb += b[(size_t) i] * b[(size_t) i];
+            }
+            return ab / std::sqrt (aa * bb);
+        };
+        auto levelOf = [] (const std::vector<float>& a, int from, int to)
+        {
+            float peak = 0.0f;
+            for (int i = from; i < to; ++i)
+                peak = juce::jmax (peak, std::abs (a[(size_t) i]));
+            return peak;
+        };
+        auto jumpOf = [] (const std::vector<float>& a)
+        {
+            float jump = 0.0f;
+            for (size_t i = 1; i < a.size(); ++i)
+                jump = juce::jmax (jump, std::abs (a[i] - a[i - 1]));
+            return jump;
+        };
+        auto differ = [] (const std::vector<float>& a, const std::vector<float>& b)
+        {
+            float worst = 0.0f;
+            for (size_t i = 0; i < juce::jmin (a.size(), b.size()); ++i)
+                worst = juce::jmax (worst, std::abs (a[i] - b[i]));
+            return worst;
+        };
+        const auto wavB2 = dir.getChildFile ("Layer_B2.wav");
+        writeWav (wavB2, [] { juce::AudioBuffer<float> b (1, 9600); for (int i = 0; i < 9600; ++i) b.setSample (0, i, 0.3f * (float) std::sin (i * 0.05)); return b; }(), 48000.0);
+
+        beginTest ("Lien : B est un autre Dovaky Sampler (menu, interface, projet, annuler)");
+        {
+            auto kick = std::make_unique<SamplerProcessor>();
+            SamplerProcessor bass;
+            expect (kick->loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            expect (LinkHub::get().others (&bass).contains (kick.get()) && ! LinkHub::get().others (&bass).contains (&bass));
+            juce::AudioProcessor::TrackProperties track;
+            track.name = "Kick track";
+            kick->updateTrackProperties (track);
+            expectEquals (kick->nameInSet(), juce::String ("Kick_Link  (Kick track)"));
+
+            bass.setEditLayer (1);
+            expect (bass.loadSampleFile (wavB2));
+            setParam (bass, ids::layer, 1.0f);
+            std::unique_ptr<juce::AudioProcessorEditor> made (bass.createEditor());
+            auto* editor = dynamic_cast<SamplerEditor*> (made.get());
+            MenuBox* type = nullptr;
+            for (auto* c : editor->getChildren())
+                if (auto* box = dynamic_cast<MenuBox*> (c))
+                    type = box;
+            expect (type != nullptr);
+            editor->fillCategoryMenu();
+            expectEquals (type->getItemText (0), kick->nameInSet(), "en premier dans le menu Type");
+            const int kickId = type->getItemId (0);
+            expect (editor->getLinkedEditor() == nullptr);
+            editor->chooseCategory (kickId);
+            expect (bass.isLinked() && bass.linkedSampler() == kick.get() && ! bass.isLayerOn(), "l'ancien son B ne joue plus");
+            expect (editor->getLinkedEditor() != nullptr && editor->getLinkedEditor()->isVisible(), "les reglages de l'autre");
+            expectEquals (type->getText(), kick->nameInSet());
+            for (auto* c : editor->getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "FILTER")
+                    expect (! b->isVisible(), "les onglets sont ceux de l'autre");
+            // Un reglage la-bas, un seul son change ; annuler agit chez lui
+            kick->pollHistory (false);
+            setParam (*kick, ids::transpose, 3.0f);
+            kick->pollHistory (false);
+            expect (kick->canUndo());
+            editor->undo();
+            expectWithinAbsoluteError (kick->currentSettings().transpose, 0.0f, 0.01f, "annule chez l'autre");
+            // Un reglage du lien, puis un chez l'autre : annules puis retablis dans l'ordre
+            auto settle = [&] { for (int k = 0; k < 4; ++k) { kick->pollHistory (false); bass.pollHistory (false); } };
+            settle();
+            setParam (bass, ids::linkPitch, 1.0f);
+            settle();
+            setParam (*kick, ids::transpose, 5.0f);
+            settle();
+            editor->undo();
+            expect (kick->currentSettings().transpose < 0.01f && bass.linkParam (ids::linkPitch), "le dernier geste d'abord");
+            settle();
+            editor->undo();
+            expect (! bass.linkParam (ids::linkPitch) && bass.isLinked(), "puis celui du lien");
+            settle();
+            editor->redo();
+            expect (bass.linkParam (ids::linkPitch) && kick->currentSettings().transpose < 0.01f, "retablis dans l'ordre");
+            settle();
+            editor->redo();
+            expectWithinAbsoluteError (kick->currentSettings().transpose, 5.0f, 0.01f);
+            // B de l'autre, choisi dans son editeur : ses potards suivent
+            // Grande vue, retour a A, onglet LINK
+            editor->setLarge (true);
+            expect (editor->getLinkedEditor()->getEnvelope().getHeight() > 300, "la grande courbe est celle de l'autre");
+            editor->setLarge (false);
+            editor->switchLayer (0);
+            expect (editor->getLinkedEditor() == nullptr && bass.isLinkTabShown());
+            bool panel = false;
+            for (auto* c : editor->getChildren())
+                panel = panel || (dynamic_cast<LinkPanel*> (c) != nullptr && c->isVisible());
+            expect (panel, "l'onglet LINK est ouvert");
+            expect (editor->getEnvelope().shownWave() == SamplerProcessor::WaveSource::otherLayer, "les deux formes d'onde");
+            expect (! made->createComponentSnapshot (made->getLocalBounds()).isNull());
+
+            // Projet : le lien revient, l'autre retrouve son identite
+            bass.updateLink (true);
+            juce::MemoryBlock bassState, kickState;
+            bass.getStateInformation (bassState);
+            kick->getStateInformation (kickState);
+            const auto uid = kick->getUid();
+            {
+                SamplerProcessor copy;   // piste dupliquee : l'original est encore la
+                copy.setStateInformation (kickState.getData(), (int) kickState.getSize());
+                expect (copy.getUid() != uid, "une copie n'est pas l'original");
+            }
+            {
+                SamplerProcessor preset;   // un preset charge dans le kick : le lien tient
+                expect (preset.loadSampleFile (wavB2));
+                juce::MemoryBlock other;
+                preset.getStateInformation (other);
+                kick->setStateInformation (other.getData(), (int) other.getSize());
+                expect (bass.linkedSampler() == kick.get(), "un preset charge dans l'autre garde le lien");
+                kick->setStateInformation (kickState.getData(), (int) kickState.getSize());
+                kick->setStateInformation (bassState.getData(), (int) bassState.getSize());
+                expect (! kick->isLinked(), "jamais relie a lui-meme");
+                kick->setStateInformation (kickState.getData(), (int) kickState.getSize());
+                bass.updateLink (true);
+            }
+            // L'autre disparait, son editeur ouvert : rien ne casse, son dernier son reste
+            editor->switchLayer (1);
+            expect (editor->getLinkedEditor() != nullptr);
+            kick = nullptr;
+            expect (editor->getLinkedEditor() == nullptr && bass.isLinked() && bass.linkedSampler() == nullptr);
+            bass.updateLink (true);
+            expect (bass.getLinkSound() != nullptr && bass.getLinkName().startsWith ("Kick_Link"));
+            expect (! made->createComponentSnapshot (made->getLocalBounds()).isNull());
+            {
+                SamplerProcessor reopened;
+                reopened.setStateInformation (bassState.getData(), (int) bassState.getSize());
+                expect (reopened.isLinked() && reopened.linkedSampler() == nullptr, "l'autre n'est pas encore charge");
+                const auto kept = reopened.getLinkSound(), was = bass.getLinkSound();
+                expect (kept != nullptr && kept->wave.size() == was->wave.size());
+                if (kept != nullptr)
+                    expect (differ (kept->wave, was->wave) < 1.0e-3f, "le dernier son connu");
+                SamplerProcessor kickAgain;
+                kickAgain.setStateInformation (kickState.getData(), (int) kickState.getSize());
+                expectEquals (kickAgain.getUid(), uid);
+                expect (reopened.linkedSampler() == &kickAgain, "retrouve, quel que soit l'ordre de chargement");
+            }
+            // Un type du menu : B redevient un son d'ici, celui d'avant
+            bass.pollHistory (false);
+            bass.pollHistory (false);
+            editor->chooseCategory (bass.getCategory() + 1);
+            expect (! bass.isLinked() && bass.isLayerOn() && bass.getSampleFile() == wavB2, "le son B d'avant revient");
+            // Annuler : le lien revient aussi
+            bass.pollHistory (false);
+            bass.pollHistory (false);
+            expect (bass.canUndo());
+            bass.undo();
+            expect (bass.isLinked(), "annuler remet le lien");
+            bass.redo();
+            expect (! bass.isLinked());
+        }
+
+        beginTest ("Lien : chaque note de l'808 part en phase avec le kick");
+        {
+            SamplerProcessor kick, bass;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            setParam (kick, ids::mode, 0.0f);
+            setParam (bass, ids::mode, 1.0f);
+            for (const int note : { 52, 55, 57, 60, 62, 64, 67 })
+            {
+                const std::vector<Hit> hits { { 3000, 60, true, 20000 }, { 3000, note, false, 40000 } };
+                bass.unlink();
+                const auto alone = play (bass, kick, hits, 24000, true);
+                bass.linkTo (&kick);
+                setParam (bass, ids::linkOn, 0.0f);
+                expect (differ (play (bass, kick, hits, 24000, true)[0], alone[0]) < 1.0e-6f, "lien coupe : le son d'avant");
+                setParam (bass, ids::linkOn, 1.0f);
+                expectEquals (bass.getLatencySamples(), 0, "aucune latence");
+                const auto fitted = play (bass, kick, hits, 24000, true);
+                expect (differ (fitted[1], alone[1]) < 1.0e-6f, "le kick ne change pas");
+                // Mieux que toute autre rotation (une sur 15 degres)
+                const double got = inPhase (fitted[0], fitted[1], 3000 + 72, 3000 + 7200);
+                double best = -1.0;
+                bass.unlink();
+                for (int d = -180; d < 180; d += 15)
+                {
+                    setParam (bass, ids::phase, (float) d);
+                    bass.updateParts();
+                    const auto turned = play (bass, kick, hits, 24000, true);
+                    const double v = inPhase (turned[0], turned[1], 3000 + 72, 3000 + 7200);
+                    best = juce::jmax (best, v);
+                }
+                setParam (bass, ids::phase, 0.0f);
+                bass.updateParts();
+                expect (got > best - 0.02, "note " + juce::String (note) + " : " + juce::String (got, 3) + " contre " + juce::String (best, 3));
+                expect (got > 0.02, juce::String (got));
+                // (le sample part a 0,9 : le saut du tout debut est a lui)
+                auto after = [&] (const std::vector<float>& a) { return jumpOf ({ a.begin() + 3001, a.end() }); };
+                expect (after (fitted[0]) < after (alone[0]) + 0.012f, "sans clic : " + juce::String (after (fitted[0])) + " / " + juce::String (after (alone[0])));
+            }
+            // L'indicateur : jamais pire avec le lien ; la rotation se voit
+            bass.linkTo (&kick);
+            expect (bass.lowsWithLink (true) >= bass.lowsWithLink (false) - 0.1f,
+                    juce::String (bass.lowsWithLink (true)) + " / " + juce::String (bass.lowsWithLink (false)));
+            expect (std::abs (bass.linkDegrees (60)) > 1.0f && bass.getShownSample() != bass.getPlayedSample(), "la forme d'onde tournee");
+            // Le kick change : la rotation suit
+            const float before = bass.linkDegrees (60);
+            setParam (kick, ids::phase, 180.0f);
+            kick.updateParts();
+            bass.updateLink (true);
+            expectWithinAbsoluteError (std::abs (wrapDegrees (bass.linkDegrees (60) - before)), 180.0f, 6.0f, "le kick retourne, l'808 aussi");
+        }
+
+        beginTest ("Lien : passage de relais (kick puis 808, note tenue, boucle, hote arrete)");
+        {
+            SamplerProcessor kick, bass;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            setParam (kick, ids::mode, 0.0f);
+            setParam (bass, ids::mode, 1.0f);
+            const std::vector<Hit> hits { { 3000, 60, true, 20000 }, { 3000, 60, false, 70000 }, { 40100, 60, true, 20000 } };
+            const auto plain = play (bass, kick, hits, 60000, true);
+            bass.linkTo (&kick);
+            setParam (bass, ids::linkCut, 1.0f);
+            setParam (bass, ids::linkAt, 90.0f);
+            setParam (bass, ids::linkFade, 30.0f);
+            const auto out = play (bass, kick, hits, 60000, true);
+            expect (bass.getLatencySamples() >= 512 && bass.getLatencySamples() <= 512 + 200, juce::String (bass.getLatencySamples()));
+            const int from = (int) (0.075 * 48000), to = (int) (0.105 * 48000);
+            double got = 1.0, best = -1.0;
+            for (const int hit : { 3000, 40100 })
+            {
+                expect (levelOf (out[0], hit, hit + from - 10) < 1.0e-3f, "l'808 se tait pendant le kick");
+                expect (levelOf (out[0], hit + to, hit + to + 2000) > 0.15f, "puis joue");
+                expect (levelOf (out[1], hit + to + 10, hit + 19000) < 1.0e-4f, "et le kick est parti");
+                expect (differ (std::vector<float> (out[1].begin() + hit, out[1].begin() + hit + from),
+                                std::vector<float> (plain[1].begin() + hit, plain[1].begin() + hit + from)) < 1.0e-5f, "le debut du kick est intact");
+                // En phase au moment du passage : la somme ne creuse pas
+                got = juce::jmin (got, inPhase (out[0], plain[1], hit + from, hit + to));
+            }
+            setParam (bass, ids::linkPhase, 0.0f);   // le meilleur reglage a la main, sur le premier coup
+            for (int d = -180; d < 180; d += 10)
+            {
+                setParam (bass, ids::phase, (float) d);
+                bass.updateParts();
+                best = juce::jmax (best, inPhase (play (bass, kick, hits, 9000, true)[0], plain[1], 3000 + from, 3000 + to));
+            }
+            setParam (bass, ids::phase, 0.0f);
+            bass.updateParts();
+            setParam (bass, ids::linkPhase, 1.0f);
+            expect (got > best - 0.04 && got > 0.7, juce::String (got) + " contre " + juce::String (best));
+            expect (levelOf (out[0], 30000, 39900) > 0.15f, "la note tenue joue jusqu'au coup suivant");
+            expect (jumpOf (out[0]) < 0.05f, "sans clic : " + juce::String (jumpOf (out[0])));
+
+            // Peu importe lequel des deux l'hote traite d'abord, et la taille des blocs
+            for (int block : { 64, 512, 1024 })
+            {
+                const auto one = play (bass, kick, hits, 60000, true, block), two = play (bass, kick, hits, 60000, false, block);
+                expect (differ (one[0], two[0]) < 1.0e-3f, "meme relais dans les deux ordres, bloc de " + juce::String (block) + " : " + juce::String (differ (one[0], two[0])));
+                expect (differ (one[1], two[1]) < 1.0e-3f, "la queue du kick aussi : " + juce::String (differ (one[1], two[1])));
+                expect (differ (one[0], out[0]) < 1.0e-3f && differ (one[1], out[1]) < 1.0e-3f, "quelle que soit la taille des blocs");
+            }
+            // Boucle (le temps revient en arriere) et hote arrete
+            for (bool kickFirst : { true, false })
+            {
+                const auto looped = play (bass, kick, hits, 60000, kickFirst, 512, 512 * 64);
+                expect (levelOf (looped[0], 40100, 40100 + from - 10) < 1.0e-3f, "le coup apres le retour au debut");
+                // (arrete : les blocs vont plus vite que l'heure, seul le premier coup compte)
+                const auto stopped = play (bass, kick, { hits[0], hits[1] }, 20000, kickFirst, 512, 0, false);
+                expect (levelOf (stopped[0], 3000 + to, 3000 + to + 2000) > 0.15f, "hote arrete : l'808 revient");
+            }
+            // Un seul kick, sans 808 : sa queue reste entiere
+            expect (differ (play (bass, kick, { hits[0] }, 24000, true)[1], plain[1]) < 1.0e-5f, "le kick seul garde sa queue");
+            // La queue gardee
+            setParam (bass, ids::linkTail, 0.0f);
+            expect (differ (play (bass, kick, hits, 60000, true)[1], plain[1]) < 1.0e-5f, "Cut tail coupe : le kick entier");
+            setParam (bass, ids::linkTail, 1.0f);
+            // Seulement les graves : un son aigu passe
+            setParam (bass, ids::linkLow, 1.0f);
+            const auto low = play (bass, kick, hits, 60000, true);
+            expect (levelOf (low[0], 3400, 3000 + from - 10) < 0.1f * levelOf (low[0], 3000 + to, 3000 + to + 2000), "les graves se taisent");
+            setParam (bass, ids::transpose, 36.0f);   // 440 Hz
+            const auto high = play (bass, kick, hits, 60000, true);
+            expect (levelOf (high[0], 3400, 3000 + from - 10) > 0.8f * levelOf (high[0], 3000 + to, 3000 + to + 2000), "l'aigu reste");
+            setParam (bass, ids::transpose, 0.0f);
+            setParam (bass, ids::linkLow, 0.0f);
+            // Coupe : plus de latence, tout revient
+            setParam (bass, ids::linkCut, 0.0f);
+            bass.updateLatency();
+            expectEquals (bass.getLatencySamples(), 0);
+            expect (differ (play (bass, kick, hits, 60000, true)[1], plain[1]) < 1.0e-5f);
+
+            // La ligne du relais, tiree sur la forme d'onde
+            setParam (bass, ids::linkCut, 1.0f);
+            EnvelopeView view (bass);
+            view.setSize (800, 300);
+            const auto g = view.computeGeometry();
+            const auto grip = view.handlePosition (g, { EnvelopeView::Kind::handoff, -1 });
+            expect (view.handleAt ({ grip.x, g.area.getCentreY() }).kind == EnvelopeView::Kind::handoff);
+            expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
+        }
+
+        beginTest ("Lien : l'808 suit la descente du kick, Tune accorde le kick");
+        {
+            SamplerProcessor kick, bass;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            setParam (kick, ids::mode, 0.0f);
+            setParam (bass, ids::mode, 1.0f);
+            // Frequence entre deux passages a zero autour d'un instant
+            auto hertz = [] (const std::vector<float>& a, int at)
+            {
+                std::vector<double> crossings;
+                for (int i = juce::jmax (1, at - 1200); i < at + 1200; ++i)
+                    if (a[(size_t) i - 1] <= 0.0f && a[(size_t) i] > 0.0f)
+                        crossings.push_back (i - (double) a[(size_t) i] / (a[(size_t) i] - a[(size_t) i - 1]));
+                double best = 0.0, distance = 1.0e9;
+                for (size_t i = 1; i < crossings.size(); ++i)
+                    if (const double d = std::abs (0.5 * (crossings[i] + crossings[i - 1]) - at); d < distance)
+                    {
+                        distance = d;
+                        best = 48000.0 / (crossings[i] - crossings[i - 1]);
+                    }
+                return best;
+            };
+            const std::vector<Hit> hits { { 3000, 60, true, 20000 }, { 3000, 60, false, 40000 } };
+            bass.linkTo (&kick);
+            const auto sound = bass.getLinkSound();
+            expect (sound != nullptr && sound->notes != nullptr, "la hauteur du kick est nette");
+            if (sound != nullptr && sound->notes != nullptr)
+            {
+                expectWithinAbsoluteError (sound->notes->settled, 31.35f, 0.6f, "50 Hz");
+                for (size_t i = 1; i < sound->notes->notes.size(); ++i)
+                    expect (sound->notes->notes[i] <= sound->notes->notes[i - 1] + 1.0e-4f, "ne fait que descendre");
+            }
+            const auto flat = play (bass, kick, hits, 30000, true);
+            setParam (bass, ids::linkPitch, 1.0f);
+            const auto dropped = play (bass, kick, hits, 30000, true);
+            const int early = 3000 + 700;   // 15 ms
+            logMessage ("15 ms : kick " + juce::String (hertz (flat[1], early), 1) + " Hz, 808 " + juce::String (hertz (flat[0], early), 1) + " -> "
+                        + juce::String (hertz (dropped[0], early), 1) + " Hz");
+            expect (std::abs (12.0 * std::log2 (hertz (dropped[0], early) / hertz (flat[1], early))) < 2.5, "a la hauteur du kick");
+            expectWithinAbsoluteError (hertz (dropped[0], 3000 + 12000), 55.0, 0.3, "puis a sa note");
+            expect (inPhase (dropped[0], dropped[1], 3072, 3000 + 3000) > inPhase (flat[0], flat[1], 3072, 3000 + 3000) + 0.1,
+                    "en phase pendant la descente : " + juce::String (inPhase (flat[0], flat[1], 3072, 6000)) + " -> " + juce::String (inPhase (dropped[0], dropped[1], 3072, 6000)));
+            expect (jumpOf ({ dropped[0].begin() + 3001, dropped[0].end() }) < 0.02f, "sans clic : " + juce::String (jumpOf ({ dropped[0].begin() + 3001, dropped[0].end() })));
+            setParam (bass, ids::linkAmount, 0.0f);
+            expect (differ (play (bass, kick, hits, 30000, true)[0], flat[0]) < 1.0e-6f, "Amount a 0 : rien");
+            setParam (bass, ids::linkAmount, 100.0f);
+            EnvelopeView view (bass);
+            view.setSize (800, 300);
+            view.setPitchView (true);
+            expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
+
+            // Tune : la fin du kick a la note de l'808 (55 Hz) ; l'808 joue do3 -> son dernier la
+            kick.pollHistory (false);
+            kick.pollHistory (false);
+            expect (bass.tuneLinked());
+            kick.pollHistory (false);
+            kick.pollHistory (false);
+            expectWithinAbsoluteError (bass.getLinkSound()->notes->settled, 33.0f, 0.3f);
+            const auto tuned = play (bass, kick, hits, 30000, true);
+            expectWithinAbsoluteError (hertz (tuned[1], 3000 + 9000), 55.0, 1.2, "le kick finit sur 55 Hz");
+            expect (kick.canUndo(), "annulable chez lui");
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
 static SamplerTests samplerTests;
+static SamplerLinkTests samplerLinkTests;
 
 enum class SnapshotView { main, library, shape, styles, colours, settings, midi, sound, soundLoop };
 
@@ -6859,6 +7327,65 @@ static int snapshot (const juce::File& png, SnapshotView view, bool classic = fa
             g.setOrigin (picker.getPosition());
             picker.paintEntireComponent (g, true);
         }
+    }
+    juce::PNGImageFormat format;
+    png.deleteFile();
+    juce::FileOutputStream out (png);
+    const bool ok = format.writeImageToStream (image, out);
+    editor.reset();
+    dir.deleteRecursively();
+    return ok ? 0 : 1;
+}
+
+/** --snapshot-link fichier.png : un 808 relie a un kick, onglet LINK ; --snapshot-link-b : B, les reglages du kick ;
+    --snapshot-link-pitch : la vue Pitch. */
+static int snapshotLink (const juce::File& png, const juce::String& mode)
+{
+    const auto dir = juce::File::createTempFile ("dovaky-link-snap");
+    dir.createDirectory();
+    juce::AudioBuffer<float> kick (1, 20000), bass (1, 72000);
+    double turn = 0.0;
+    for (int i = 0; i < kick.getNumSamples(); ++i)
+    {
+        const double t = i / 48000.0;
+        kick.setSample (0, i, 0.85f * (float) (std::exp (-t / 0.14) * std::sin (juce::MathConstants<double>::twoPi * turn)));
+        turn += (50.0 + 170.0 * std::exp (-t / 0.02)) / 48000.0;
+    }
+    for (int i = 0; i < bass.getNumSamples(); ++i)
+        bass.setSample (0, i, 0.6f * (float) (std::exp (-i / 60000.0) * std::sin (juce::MathConstants<double>::twoPi * 55.0 * i / 48000.0 + 2.0)));
+    writeWav (dir.getChildFile ("Kick_Punch_01.wav"), kick, 48000.0);
+    writeWav (dir.getChildFile ("808_Deep_A.wav"), bass, 48000.0);
+    sampler::SamplerProcessor kickProc, bassProc;
+    kickProc.loadSampleFile (dir.getChildFile ("Kick_Punch_01.wav"));
+    bassProc.setCategory (cat808);
+    bassProc.loadSampleFile (dir.getChildFile ("808_Deep_A.wav"));
+    juce::AudioProcessor::TrackProperties track;
+    track.name = "Kick";
+    kickProc.updateTrackProperties (track);
+    bassProc.linkTo (&kickProc);
+    for (auto [id, value] : { std::pair<const char*, float> { sampler::ids::linkCut, 1.0f }, { sampler::ids::linkPitch, 1.0f } })
+        bassProc.apvts.getParameter (id)->setValueNotifyingHost (value);
+    if (mode.endsWith ("-pitch"))
+        bassProc.apvts.getParameter (sampler::ids::linkCut)->setValueNotifyingHost (0.0f);
+    if (mode.endsWith ("-b"))
+        bassProc.setEditLayer (1);
+    std::unique_ptr<juce::AudioProcessorEditor> editor (bassProc.createEditor());
+    if (auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get()))
+    {
+        bassProc.updateLink (true);
+        ed->getEnvelope().setPitchView (mode.endsWith ("-pitch"));
+        if (! mode.endsWith ("-b"))
+        {
+            ed->getEnvelope().createComponentSnapshot (ed->getEnvelope().getLocalBounds());
+            ed->getEnvelope().zoomBy (mode.endsWith ("-pitch") ? 5.0f : 4.0f, 0.0f);
+        }
+        ed->refreshAll();
+    }
+    juce::Image image (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
+    {
+        juce::Graphics g (image);
+        g.addTransform (juce::AffineTransform::scale (2.0f));
+        editor->paintEntireComponent (g, true);
     }
     juce::PNGImageFormat format;
     png.deleteFile();
@@ -7194,11 +7721,62 @@ static int uiStyleClick (const juce::String& which)
     return uiStyleClick (proc) ? 0 : 1;
 }
 
+/** --ui-link-menu fichier.png : ouvre pour de vrai le menu Type de B (avec un ecran), choisit le premier Dovaky Sampler au clavier,
+    et enregistre le menu ouvert. */
+static int uiLinkMenu (const juce::File& png)
+{
+    const auto dir = juce::File::createTempFile ("dovaky-link-ui");
+    dir.createDirectory();
+    juce::AudioBuffer<float> tone (1, 24000);
+    for (int i = 0; i < 24000; ++i)
+        tone.setSample (0, i, 0.5f * (float) std::sin (i * 0.01));
+    writeWav (dir.getChildFile ("Kick_Punch_01.wav"), tone, 48000.0);
+    writeWav (dir.getChildFile ("808_Deep_A.wav"), tone, 48000.0);
+    sampler::SamplerProcessor kick, bass;
+    kick.loadSampleFile (dir.getChildFile ("Kick_Punch_01.wav"));
+    bass.loadSampleFile (dir.getChildFile ("808_Deep_A.wav"));
+    bass.setEditLayer (1);
+    std::unique_ptr<juce::AudioProcessorEditor> editor (bass.createEditor());
+    editor->addToDesktop (juce::ComponentPeer::windowHasTitleBar);
+    editor->setVisible (true);
+    bool open = false;
+    juce::Timer::callAfterDelay (500, [&]
+    {
+        for (auto* c : editor->getChildren())
+            if (auto* box = dynamic_cast<sampler::MenuBox*> (c))
+                box->showPopup();
+    });
+    // (sans gestionnaire de fenetres, le menu se referme vite faute de focus : tout de suite apres)
+    juce::Timer::callAfterDelay (550, [&]
+    {
+        if (auto* menu = juce::Component::getCurrentlyModalComponent())
+        {
+            open = true;
+            juce::PNGImageFormat format;
+            png.deleteFile();
+            juce::FileOutputStream out (png);
+            format.writeImageToStream (menu->createComponentSnapshot (menu->getLocalBounds(), true, 2.0f), out);
+            menu->keyPressed (juce::KeyPress (juce::KeyPress::upKey));   // au-dessus du type en cours
+            menu->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+        }
+    });
+    juce::Timer::callAfterDelay (1500, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+    juce::MessageManager::getInstance()->runDispatchLoop();
+    auto* ed = dynamic_cast<sampler::SamplerEditor*> (editor.get());
+    const bool ok = bass.linkedSampler() == &kick && ed != nullptr && ed->getLinkedEditor() != nullptr;
+    std::cout << "Menu : " << (open ? "ouvert" : "ferme") << ", lien : " << (ok ? "fait" : "non") << std::endl;
+    editor.reset();
+    dir.deleteRecursively();
+    return ok ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc == 3 && juce::String (argv[1]) == "--ui-style-click")
         return uiStyleClick (juce::String (argv[2]));   // fx, beat ou sampler
+    if (argc == 3 && juce::String (argv[1]) == "--ui-link-menu")
+        return uiLinkMenu (juce::File (juce::String (argv[2])));
     if (argc == 3 && juce::String (argv[1]).startsWith ("--snapshot"))
     {
         juce::String mode (argv[1]);
@@ -7208,6 +7786,8 @@ int main (int argc, char** argv)
             return snapshotFx (juce::File (juce::String (argv[2])), mode == "--snapshot-fx-settings", mode == "--snapshot-fx-library");
         if (mode == "--snapshot-sound" || mode == "--snapshot-sound-loop")
             return snapshot (juce::File (juce::String (argv[2])), mode == "--snapshot-sound" ? SnapshotView::sound : SnapshotView::soundLoop, classic);
+        if (mode.startsWith ("--snapshot-link"))
+            return snapshotLink (juce::File (juce::String (argv[2])), mode);
         if (mode == "--snapshot-sampler" || mode == "--snapshot-sampler-large" || mode.startsWith ("--snapshot-sampler-pitch") || mode == "--snapshot-sampler-wave"
             || mode == "--snapshot-sampler-phase" || mode == "--snapshot-sampler-hover"
             || mode == "--snapshot-sampler-curve" || mode == "--snapshot-sampler-settings" || mode.startsWith ("--snapshot-sampler-sidechain"))
@@ -7227,7 +7807,19 @@ int main (int argc, char** argv)
 
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runAllTests();
+    if (argc == 3 && juce::String (argv[1]) == "--only")
+    {
+        // --only "nom" : un seul groupe de tests
+        juce::Array<juce::UnitTest*> chosen;
+        for (auto* t : juce::UnitTest::getAllTests())
+            if (t->getName() == juce::String (argv[2]))
+                chosen.add (t);
+        runner.runTests (chosen);
+    }
+    else
+    {
+        runner.runAllTests();
+    }
 
     int failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)
