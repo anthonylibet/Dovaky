@@ -466,9 +466,10 @@ L'onglet **LINK** cale le son A (ex. un 808) sur l'autre (ex. un kick). Son voya
   est jouée (affichée : l'angle et la note). Pas de latence.
 - **HANDOFF** : le passage de relais. Le 808 se tait quand le kick frappe, puis reprend à **Time** (ou tire la ligne sur la
   forme d'onde), avec un fondu de **Fade**, en phase à ce moment-là. Un kick au milieu d'une note tenue la coupe aussi, et
-  elle revient en phase. **Lows only** ne coupe que les graves (sous 150 Hz) : l'attaque du 808 reste. **Cut tail** : la fin du
+  elle revient en phase. L'attaque du 808 est coupée même s'il est entendu un peu avant le kick (**Offset** négatif, note jouée
+  quelques millisecondes trop tôt). **Lows only** ne coupe que les graves (sous 150 Hz) : l'attaque du 808 reste. **Cut tail** : la fin du
   kick s'efface quand le 808 arrive (seulement quand un 808 joue ; son réglage à lui ne change pas). Le relais demande un bloc
-  de latence, que le logiciel compense ; coupé : aucune.
+  et 15 ms de latence, que le logiciel compense ; coupé : aucune.
 - **PITCH** : le début du 808 suit la descente de hauteur du kick, puis rejoint sa note ; **Amount** : à quel point. La courbe
   obtenue se voit dans la vue PITCH. **Tune** accorde la fin du kick sur la note du 808 (change son Transpose et son Fine).
 - **LOWS** : les graves gagnés ou perdus quand les deux jouent ensemble, avec le lien et sans lui.

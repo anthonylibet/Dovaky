@@ -73,8 +73,12 @@ namespace dovaky::sampler
         std::array<juce::int64, maxHits> next {};   // les coups a venir, dans l'ordre
         int numNext = 0;
         juce::int64 last = never;                   // le coup en cours
+        juce::int64 silentFrom = noStart;           // une note part un peu avant le coup a venir : silence des son depart
+        static constexpr juce::int64 noStart = std::numeric_limits<juce::int64>::max();
 
-        void reset() { numNext = 0; last = never; }
+        void reset() { numNext = 0; last = never; silentFrom = noStart; }
+        /** Une note qui commence la fait partie du coup a venir : son attaque ne doit pas s'entendre avant lui. */
+        void startBefore (juce::int64 time) { silentFrom = juce::jmin (silentFrom, time); }
         void add (juce::int64 time);
         /** Le premier coup a venir devient le coup en cours. */
         void take();

@@ -7621,7 +7621,7 @@ struct SamplerLinkTests : public juce::UnitTest
             setParam (bass, ids::linkAt, 90.0f);
             setParam (bass, ids::linkFade, 30.0f);
             const auto out = play (bass, kick, hits, 60000, true);
-            expect (bass.getLatencySamples() >= 512 && bass.getLatencySamples() <= 512 + 200, juce::String (bass.getLatencySamples()));
+            expect (bass.getLatencySamples() >= 512 && bass.getLatencySamples() <= 512 + 800, juce::String (bass.getLatencySamples()));
             const int from = (int) (0.075 * 48000), to = (int) (0.105 * 48000);
             double got = 1.0, best = -1.0;
             for (const int hit : { 3000, 40100 })
@@ -7694,6 +7694,55 @@ struct SamplerLinkTests : public juce::UnitTest
             const auto grip = view.handlePosition (g, { EnvelopeView::Kind::handoff, -1 });
             expect (view.handleAt ({ grip.x, g.area.getCentreY() }).kind == EnvelopeView::Kind::handoff);
             expect (! view.createComponentSnapshot (view.getLocalBounds()).isNull());
+        }
+
+        beginTest ("Lien : le relais tait aussi l'attaque d'une 808 entendue un peu avant le kick");
+        {
+            const auto punchWav = dir.getChildFile ("808_Punch.wav");   // un clic, puis 250 -> 55 Hz
+            {
+                juce::AudioBuffer<float> b (1, 96000);
+                juce::Random noise (3);
+                double turn = 0.0;
+                for (int i = 0; i < 96000; ++i)
+                {
+                    const double t = i / 48000.0;
+                    b.setSample (0, i, (float) (0.6 * std::exp (-t / 1.5) * std::sin (juce::MathConstants<double>::twoPi * turn)
+                                                + 0.6 * std::exp (-t / 0.002) * (noise.nextDouble() * 2.0 - 1.0)));
+                    turn += (55.0 + 195.0 * std::exp (-t / 0.03)) / 48000.0;
+                }
+                writeWav (punchWav, b, 48000.0);
+            }
+            const int from = (int) (0.075 * 48000), to = (int) (0.105 * 48000);
+            // offset : l'Offset de l'808 (ms) ; early : sa note jouee avant celle du kick (echantillons)
+            for (const auto& [offset, early] : { std::pair<float, int> { 0.0f, 0 }, { -1.0f, 0 }, { -4.0f, 0 }, { -15.0f, 0 }, { -50.0f, 0 },
+                                                 { 0.0f, 96 }, { 0.0f, 480 }, { -15.0f, 480 }, { -15.0f, -240 }, { 10.0f, 0 } })
+                for (const auto& [block, kickFirst] : { std::pair<int, bool> { 64, false }, { 512, true }, { 512, false } })
+                    {
+                        SamplerProcessor kick, bass;
+                        expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (punchWav));
+                        setParam (bass, ids::mode, 1.0f);
+                        setParam (bass, ids::offset, offset);
+                        // Une note tenue, puis le kick et une nouvelle note
+                        const std::vector<Hit> hits { { 1000, 60, false, 9000 }, { 14400, 60, true, 20000 }, { 14400 - early, 60, false, 20000 } };
+                        bass.linkTo (&kick);
+                        setParam (bass, ids::linkCut, 1.0f);
+                        const auto out = play (bass, kick, hits, 30000, kickFirst, block)[0];
+                        const juce::String what = "Offset " + juce::String (offset) + ", " + juce::String (early) + " avant, bloc " + juce::String (block);
+                        expect (levelOf (out, 11000, 14400 + from - 10) < 1.0e-3f, "rien avant le relais : " + what);
+                        expect (levelOf (out, 14400 + to, 14400 + to + 2000) > 0.15f, "puis l'808 : " + what);
+                        expect (levelOf (out, 3000, 6000) > 0.15f, "la note sans kick joue : " + what);
+                    }
+            // Une note nettement avant le kick garde son attaque ; coupee par le kick, sans clic
+            SamplerProcessor kick, bass;
+            expect (kick.loadSampleFile (kickWav) && bass.loadSampleFile (bassWav));
+            setParam (bass, ids::mode, 1.0f);
+            bass.linkTo (&kick);
+            setParam (bass, ids::linkCut, 1.0f);
+            const auto out = play (bass, kick, { { 14400, 60, true, 20000 }, { 14400 - 2400, 60, false, 20000 } }, 30000, true)[0];
+            expect (levelOf (out, 12000, 14200) > 0.15f, "50 ms avant : elle s'entend");
+            expect (levelOf (out, 14400, 14400 + from - 10) < 1.0e-3f);
+            const float jump = jumpOf (std::vector<float> (out.begin() + 12200, out.end()));   // (sans son propre depart)
+            expect (jump < 0.05f, "sans clic : " + juce::String (jump));
         }
 
         beginTest ("Lien : l'808 suit la descente du kick, Tune accorde le kick");

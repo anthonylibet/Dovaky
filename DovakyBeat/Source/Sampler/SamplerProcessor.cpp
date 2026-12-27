@@ -1015,6 +1015,18 @@ namespace dovaky::sampler
             };
             constexpr auto noEvent = std::numeric_limits<juce::int64>::max();
             const int offsetSamples = delays[(size_t) i] - latency.load();
+            // Une note jouee avec le coup a venir mais entendue avant lui (Offset negatif, ou jouee un rien plus tot) :
+            // le silence commence avec elle, sinon son attaque passerait juste avant l'autre son
+            auto joinNextHit = [&]
+            {
+                if (! relay || i != 0 || duck.numNext == 0)
+                    return;
+                for (int k = used; k < l.pendingCount; ++k)
+                    if (const auto& e = l.pending[(size_t) k]; e.kind == 0 && e.time < duck.next[0]
+                                                                   && (double) (duck.next[0] - (e.time - offsetSamples)) <= sameHitMs * 0.001 * rate + 1.0)
+                        duck.startBefore (e.time);
+            };
+            joinNextHit();
             for (;;)
             {
                 const auto noteTime = used < l.pendingCount ? l.pending[(size_t) used].time : noEvent;
@@ -1027,6 +1039,7 @@ namespace dovaky::sampler
                 {
                     // L'autre frappe : les notes tenues se taisent, et reviendront en phase avec lui
                     duck.take();
+                    joinNextHit();
                     if (turns)
                         for (auto& v : l.engine.allVoices())
                             if (v.isActive() && ! v.isReleasing())
@@ -1217,9 +1230,9 @@ namespace dovaky::sampler
         if (isLayerOn())
             advance = juce::jmax (advance, -heardOffsetMs (1));
         int samples = (int) std::round (advance * 0.001 * rate);
-        // Le relais : savoir qu'un coup arrive avant de jouer ce moment-la (un bloc d'avance)
+        // Le relais : savoir qu'un coup arrive avant de jouer ce moment-la (un bloc d'avance), meme s'il suit la note de peu
         if (isLinked() && linkParam (ids::linkCut))
-            samples += maxBlock.load() + (int) std::ceil (relayPreMs * 0.001 * rate);
+            samples += maxBlock.load() + (int) std::ceil ((relayPreMs + sameHitMs) * 0.001 * rate);
         if (samples != latency.load())
         {
             latency = samples;

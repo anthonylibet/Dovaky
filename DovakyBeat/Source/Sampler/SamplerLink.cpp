@@ -133,6 +133,7 @@ namespace dovaky::sampler
         if (numNext == 0)
             return;
         last = juce::jmax (last, next[0]);
+        silentFrom = noStart;
         for (int k = 1; k < numNext; ++k)
             next[(size_t) k - 1] = next[(size_t) k];
         --numNext;
@@ -148,7 +149,7 @@ namespace dovaky::sampler
     {
         float g = last == never ? 1.0f : rise ((double) (time - last), at, fade);
         if (numNext > 0)
-            g *= (float) juce::jlimit (0.0, 1.0, (double) (next[0] - time) / juce::jmax (1.0, pre));
+            g *= (float) juce::jlimit (0.0, 1.0, (double) (juce::jmin (next[0], silentFrom) - time) / juce::jmax (1.0, pre));
         return g;
     }
 
